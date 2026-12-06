@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuantaPay (QTP) — System &amp; Multi-Cloud Blueprint v1.0</title>
+  <style>
+    :root {
+      --bg: #070b14; --card: #0f172a; --card2: #111c33; --border: #1f304d;
+      --fg: #ecf2fa; --muted: #8ea1be; --cyan: #38bdf8; --emerald: #34d399;
+      --amber: #fbbf24; --violet: #a78bfa; --red: #f87171;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: var(--sans); background: var(--bg); color: var(--fg);
+      line-height: 1.62; -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 36px 24px 72px; }
+    header {
+      border-bottom: 1px solid var(--border); padding-bottom: 24px; margin-bottom: 30px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px;
+    }
+    .eyebrow { font-family: var(--mono); font-size: 12px; color: var(--emerald); letter-spacing: 0.08em; text-transform: uppercase; }
+    h1 { margin: 6px 0 6px; font-size: clamp(26px, 3.6vw, 38px); letter-spacing: -0.03em; line-height: 1.15; }
+    .sub { color: var(--muted); font-size: 15px; max-width: 720px; margin: 0; }
+    .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      font-family: var(--mono); font-size: 11.5px; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(56,189,248,0.09); color: var(--cyan);
+    }
+    .pill.green { background: rgba(52,211,153,0.1); color: var(--emerald); border-color: rgba(52,211,153,0.3); }
+    .pill.amber { background: rgba(251,191,36,0.1); color: var(--amber); border-color: rgba(251,191,36,0.3); }
+    h2 {
+      margin: 38px 0 14px; font-size: 20px; letter-spacing: -0.02em;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .num {
+      font-family: var(--mono); font-size: 12px; padding: 2px 8px; border-radius: 6px;
+      background: rgba(56,189,248,0.14); color: var(--cyan); border: 1px solid rgba(56,189,248,0.3);
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 15.5px; color: var(--cyan); }
+    .card p { margin: 0; font-size: 13.8px; color: var(--muted); }
+    .card ul { margin: 8px 0 0; padding-left: 18px; font-size: 13.5px; color: #cad6e8; }
+    .card li { margin-bottom: 4px; }
+    .diagram-card {
+      background: #0a1120; border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+      overflow-x: auto;
+    }
+    table {
+      width: 100%; border-collapse: collapse; font-size: 13.5px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    }
+    th, td { text-align: left; padding: 10px 13px; border-bottom: 1px solid var(--border); }
+    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); background: rgba(7,11,20,0.65); }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: var(--mono); font-size: 12.5px; }
+    .ok { color: var(--emerald); font-weight: 600; }
+    pre {
+      margin: 10px 0 0; padding: 13px 15px; border-radius: 9px; overflow-x: auto;
+      background: #050811; border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #cbd5e1;
+    }
+    .print-btn {
+      font-family: var(--sans); font-size: 13px; font-weight: 600; padding: 8px 14px;
+      border-radius: 8px; border: 1px solid var(--border); background: var(--card2);
+      color: var(--fg); cursor: pointer;
+    }
+    .print-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+    footer {
+      margin-top: 46px; padding-top: 20px; border-top: 1px solid var(--border);
+      font-size: 12.5px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    }
+    @media print {
+      body { background: #fff; color: #0f172a; }
+      .card, .diagram-card, table { background: #fff; border-color: #cbd5e1; break-inside: avoid; }
+      th { background: #f1f5f9; color: #334155; }
+      pre { background: #f8fafc; color: #0f172a; border-color: #cbd5e1; }
+      .print-btn { display: none; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow">QuantaPay (QTP) · Architecture &amp; Deployment Blueprint v1.0</div>
+      <h1>System Architecture, Cryptography &amp; Multi-Cloud Runbook</h1>
+      <p class="sub">Complete technical blueprint for the zero-dependency Go 1.27 post-quantum, zero-knowledge cryptocurrency live across Oracle Cloud, Google Cloud, Cloudflare, and GitHub.</p>
+    </div>
+    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:10px;">
+      <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
+      <div class="pills">
+        <span class="pill green">FIPS 202 / 203 / 204</span>
+        <span class="pill">Goldilocks zk-STARK</span>
+        <span class="pill amber">21,000,000 QTP Cap</span>
+      </div>
+    </div>
+  </header>
+
+  <h2><span class="num">01</span> Multi-Cloud Live Production Topology</h2>
+  <div class="diagram-card">
+    <svg viewBox="0 0 1040 370" width="100%" role="img" aria-label="QuantaPay Multi-Cloud Architecture Diagram">
+      <defs>
+        <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L9,5 L0,9 z" fill="#38bdf8"/>
+        </marker>
+        <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,1 L9,5 L0,9 z" fill="#34d399"/>
+        </marker>
+      </defs>
+
+      <!-- Cloudflare Edge Box -->
+      <rect x="20" y="18" width="1000" height="86" rx="12" fill="#101b30" stroke="#38bdf8" stroke-width="1.5"/>
+      <text x="40" y="42" fill="#38bdf8" font-size="13" font-weight="700" font-family="sans-serif">CLOUDFLARE GLOBAL EDGE ($0/mo)</text>
+      <rect x="40" y="54" width="295" height="36" rx="7" fill="#070b14" stroke="#1f304d"/>
+      <text x="54" y="76" fill="#ecf2fa" font-size="12" font-family="monospace">https://quantapay.org (Workers Static)</text>
+      <rect x="355" y="54" width="320" height="36" rx="7" fill="#070b14" stroke="#1f304d"/>
+      <text x="369" y="76" fill="#34d399" font-size="12" font-family="monospace">https://explorer.quantapay.org (Tunnel)</text>
+      <rect x="695" y="54" width="305" height="36" rx="7" fill="#070b14" stroke="#fbbf24" stroke-dasharray="4 3"/>
+      <text x="709" y="76" fill="#fbbf24" font-size="12" font-family="monospace">seed1/2/3.quantapay.org (DNS Only)</text>
+
+      <!-- OCI Region Box -->
+      <rect x="20" y="148" width="585" height="202" rx="12" fill="#0e1729" stroke="#2a4066" stroke-width="1.5"/>
+      <text x="40" y="173" fill="#ecf2fa" font-size="13" font-weight="700" font-family="sans-serif">ORACLE CLOUD (OCI) · US-SANJOSE-1 · quantapay-vcn</text>
+      <text x="40" y="191" fill="#8ea1be" font-size="11" font-family="monospace">Firewall Ingress: TCP 22 (SSH) &amp; TCP 9000 (PQ TLS P2P) ONLY · Zero HTTP Ports</text>
+
+      <!-- Node 1 -->
+      <rect x="40" y="208" width="258" height="122" rx="9" fill="#070b14" stroke="#34d399" stroke-width="1.5"/>
+      <text x="54" y="230" fill="#34d399" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node1 (Validator)</text>
+      <text x="54" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed1.quantapay.org:9000</text>
+      <text x="54" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">E5.Flex · 1 OCPU · 8 GB · Ubuntu</text>
+      <text x="54" y="285" fill="#38bdf8" font-size="11" font-family="monospace">RPC: 127.0.0.1:8080 (loopback)</text>
+      <text x="54" y="303" fill="#fbbf24" font-size="11" font-family="monospace">cloudflared → HTTPS Explorer</text>
+      <text x="54" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">/var/lib/pqpay/{node.key,state.json}</text>
+
+      <!-- Node 2 -->
+      <rect x="330" y="208" width="255" height="122" rx="9" fill="#070b14" stroke="#38bdf8" stroke-width="1.5"/>
+      <text x="344" y="230" fill="#38bdf8" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node2 (Relay)</text>
+      <text x="344" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed2.quantapay.org:9000</text>
+      <text x="344" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">E5.Flex · 1 OCPU · 8 GB · Ubuntu</text>
+      <text x="344" y="285" fill="#34d399" font-size="11" font-family="monospace">Peers: seed1.quantapay.org:9000</text>
+      <text x="344" y="303" fill="#8ea1be" font-size="11" font-family="monospace">Snapshot Fast-Sync + Live Gossip</text>
+      <text x="344" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">RPC: 127.0.0.1:8080 (loopback)</text>
+
+      <!-- GCP Region Box -->
+      <rect x="645" y="148" width="375" height="202" rx="12" fill="#0e1729" stroke="#2a4066" stroke-width="1.5"/>
+      <text x="665" y="173" fill="#ecf2fa" font-size="13" font-weight="700" font-family="sans-serif">GOOGLE CLOUD (GCP) · US-WEST1 ($0/mo)</text>
+      <text x="665" y="191" fill="#8ea1be" font-size="11" font-family="monospace">Always Free e2-micro · Firewall: TCP 9000 only</text>
+
+      <!-- Node 3 -->
+      <rect x="665" y="208" width="335" height="122" rx="9" fill="#070b14" stroke="#a78bfa" stroke-width="1.5"/>
+      <text x="679" y="230" fill="#a78bfa" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node3 (Cross-Cloud Relay)</text>
+      <text x="679" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed3.quantapay.org:9000 · us-west1-b</text>
+      <text x="679" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">e2-micro · 1 GB RAM + 2 GB Swap · 30 GB HDD</text>
+      <text x="679" y="285" fill="#34d399" font-size="11" font-family="monospace">Peers: seed1 + seed2 (Full Triangle Mesh)</text>
+      <text x="679" y="303" fill="#8ea1be" font-size="11" font-family="monospace">X25519MLKEM768 PQ TLS 1.3 · ML-DSA-87 Auth</text>
+      <text x="679" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">Verified Poseidon Merkle Root Parity</text>
+
+      <!-- Connections -->
+      <!-- Tunnel -->
+      <line x1="510" y1="90" x2="170" y2="208" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-green)"/>
+      <text x="242" y="136" fill="#34d399" font-size="11" font-family="monospace">Encrypted CF Tunnel → 127.0.0.1:8080</text>
+      <!-- Node1 <-> Node2 -->
+      <line x1="298" y1="268" x2="330" y2="268" stroke="#38bdf8" stroke-width="2" marker-start="url(#arr-cyan)" marker-end="url(#arr-cyan)"/>
+      <!-- Node2 <-> Node3 -->
+      <line x1="585" y1="268" x2="665" y2="268" stroke="#38bdf8" stroke-width="2" marker-start="url(#arr-cyan)" marker-end="url(#arr-cyan)"/>
+      <text x="595" y="258" fill="#38bdf8" font-size="10" font-family="monospace">PQ TLS 1.3</text>
+      <!-- Node1 <-> Node3 bottom arc -->
+      <path d="M170,330 Q495,368 830,330" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="4 3" marker-start="url(#arr-cyan)" marker-end="url(#arr-cyan)"/>
+      <text x="412" y="362" fill="#38bdf8" font-size="10.5" font-family="monospace">Cross-Cloud X25519MLKEM768 + Dandelion++ Mesh</text>
+    </svg>
+  </div>
+
+  <h2><span class="num">02</span> Six-Layer Protocol Stack (15 Pure-Go Packages)</h2>
+  <div class="grid-3">
+    <div class="card">
+      <h3>1. Post-Quantum Core</h3>
+      <p><span class="mono">pkg/pqcrypto</span> · <span class="mono">pkg/merkle</span></p>
+      <ul>
+        <li>FIPS 204 <strong>ML-DSA-87 / ML-DSA-65</strong></li>
+        <li>FIPS 203 <strong>ML-KEM-1024</strong> + AES-256-GCM</li>
+        <li>FIPS 202 SHA3-256 &amp; 1-byte ViewTag</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>2. Goldilocks zk-STARKs</h3>
+      <p><span class="mono">pkg/stark</span> · <span class="mono">pkg/zkpool</span></p>
+      <ul>
+        <li>p = 2<sup>64</sup>&minus;2<sup>32</sup>+1, F<sub>p&sup2;</sub> 128-bit FRI</li>
+        <li>35-constraint ShieldedAIR + 30r Poseidon</li>
+        <li>~250ms prove · ~11ms verify · 28.5 KB/tx</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>3. Consensus &amp; P2P Mesh</h3>
+      <p><span class="mono">pkg/consensus</span> · <span class="mono">pkg/p2p</span></p>
+      <ul>
+        <li>Snowman PoS + 50% equivocation slash</li>
+        <li>Dandelion++ stem/fluff cycle-safe gossip</li>
+        <li>50-blk paginated + verified snapshot sync</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>4. Monetary Constitution</h3>
+      <p><span class="mono">pkg/monetary</span></p>
+      <ul>
+        <li>Immutable <strong>21,000,000 QTP</strong> cap, 0% premine</li>
+        <li>Epoch-0 80/20 Founder Stream (0% Yr 4+)</li>
+        <li>Fee Smoothing Vault (20% tip / 80% vault)</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>5. Note-Predicate Contracts</h3>
+      <p><span class="mono">pkg/contracts</span> · <span class="mono">pkg/ledger</span></p>
+      <ul>
+        <li>Gas-bounded (10k) non-Turing VM</li>
+        <li>Timelock, M-of-N Multisig, HTLC, Escrow</li>
+        <li>23,068 parallel UTXO verifies/sec</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>6. ZK Democracy &amp; Daemon</h3>
+      <p><span class="mono">pkg/governance</span> · <span class="mono">pkg/runtime</span> · <span class="mono">pkg/node</span></p>
+      <ul>
+        <li>Private STARK quadratic votes (w&sup2; &le; v)</li>
+        <li>ML-DSA-87 Citizen Veto + forkless swap</li>
+        <li>Atomic fsync store + Bearer-locked RPC</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2><span class="num">03</span> Tokenomics &amp; Security Matrix</h2>
+  <div class="grid-2">
+    <table>
+      <thead><tr><th>Monetary Rule</th><th>Specification</th></tr></thead>
+      <tbody>
+        <tr><td>Hard Cap</td><td class="mono ok">21,000,000 QTP (Constitutional)</td></tr>
+        <tr><td>Genesis Pre-mine</td><td class="mono ok">0% (0 QTP)</td></tr>
+        <tr><td>Lifetime Split (21M)</td><td class="mono ok">90% Validators (18.9M) / 10% Founder (2.1M)</td></tr>
+        <tr><td>Years 0–4 (Epoch 0 · 50%)</td><td class="mono">80% / 20% per block (20% &times; 50% = 10% total)</td></tr>
+        <tr><td>Year 4+ (Epoch 1+ Forever)</td><td class="mono ok">100% Validators / 0% Founder</td></tr>
+        <tr><td>Fee Smoothing Vault</td><td class="mono">20% Tip + 80% Vault (0.05%/blk)</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Security Layer</th><th>Active Control</th></tr></thead>
+      <tbody>
+        <tr><td>HTTP Transport</td><td class="mono ok">TLS 1.3 via CF Tunnel (zero VM HTTP ports)</td></tr>
+        <tr><td>RPC Listener</td><td class="mono">127.0.0.1:8080 loopback-only</td></tr>
+        <tr><td>Wallet &amp; Writes</td><td class="mono ok">Constant-time Bearer API token, no CORS</td></tr>
+        <tr><td>P2P Transport</td><td class="mono">X25519MLKEM768 + ML-DSA-87 EKM binding</td></tr>
+        <tr><td>OS Isolation</td><td class="mono">systemd ProtectSystem=strict, 0600 keys</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2><span class="num">04</span> Day-2 Operations &amp; Fast Recovery Runbook</h2>
+  <div class="grid-2">
+    <div class="card">
+      <h3>Deploy / Join a New Sync Node (Linux amd64/arm64)</h3>
+<pre><code>git clone https://github.com/quantapay/quantapay.git &amp;&amp; cd quantapay
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pqpayd ./cmd/pqpayd
+sudo bash deploy/oci/setup-oci.sh ./pqpayd
+sudo systemctl stop pqpayd &amp;&amp; sudo rm -f /var/lib/pqpay/state.json
+sudo sed -i 's|^PQPAY_PEERS=.*|PQPAY_PEERS=seed1.quantapay.org:9000,seed2.quantapay.org:9000,seed3.quantapay.org:9000|' /etc/pqpay/pqpayd.env
+sudo sed -i 's|^PQPAY_EXTRA_FLAGS=.*|PQPAY_EXTRA_FLAGS=|' /etc/pqpay/pqpayd.env
+sudo systemctl start pqpayd</code></pre>
+    </div>
+    <div class="card">
+      <h3>Rotate API Token &amp; Verify Health</h3>
+<pre><code># Rotate Bearer token on any node
+sudo sed -i "s/^PQPAY_API_TOKEN=.*/PQPAY_API_TOKEN=$(openssl rand -hex 24)/" /etc/pqpay/pqpayd.env
+sudo systemctl restart pqpayd
+
+# Inspect live status &amp; PQ TLS curve
+curl -s http://127.0.0.1:8080/api/status
+
+# Backup / migrate node (only 2 files!)
+sudo tar -czf pqpay-backup.tar.gz /var/lib/pqpay/node.key /var/lib/pqpay/state.json /etc/pqpay/pqpayd.env</code></pre>
+    </div>
+  </div>
+
+  <footer>
+    <span>QuantaPay (QTP) Blueprint v1.0 · https://quantapay.org · https://github.com/quantapay/quantapay</span>
+    <span>MIT License · Open Research Testnet (Audit required before mainnet)</span>
+  </footer>
+</div>
+</body>
+</html>

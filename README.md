@@ -18,7 +18,7 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineere
 - **Hard-Capped 21M Monetary Constitution**:
   - **21,000,000 QTP** immutable supply cap (`10^8` atomic units per QTP) and **0% Genesis pre-mine**.
   - ~88-year smooth 4-year halving emission schedule.
-  - **Zcash-Style Epoch-0 Streaming Founders' Reward**: 80% validators / 20% protocol development during Epoch 0 (= exact `2,100,000 QTP` / 10% streamed over 4 years), locking permanently to **0%** from Epoch 1 onward.
+  - **Zcash-Style Streaming Founders' Reward (90% / 10% Lifetime Split)**: Across all `21,000,000 QTP`, **90% (`18.9M QTP`)** goes to validators and **10% (`2.1M QTP`)** funds protocol development. Because Epoch 0 (Years 0–4) mints the first 50% of total supply, each Epoch-0 block splits **80% validators / 20% founder** (`20% × 50% = 10%` of total supply), then locks permanently to **100% validators / 0% founder** from Epoch 1 (Year 4) onward.
   - **Zero-Inflation Fee Smoothing Vault**: Transaction fees split **20%** immediate proposer tip + **80%** smoothed vault releasing `0.05%/block` (mainnet) to sustain predictable validator yield after subsidies fade.
 - **Fast Consensus & Multi-Cloud Fast-Sync**: Avalanche **Snowman** metastable PoS with ML-DSA-65 voting and 50% Byzantine equivocation slashing, paginated 50-block catch-up sync, and **Verified State Snapshot Fast-Sync** (verifying ML-DSA-65 signed tip headers and deterministically rebuilding the Poseidon Merkle root).
 - **Private Note-Predicate Smart Contracts**: Gas-bounded (`MaxGas = 10,000`) deterministic VM supporting Timelocks, M-of-N ML-DSA Multisig, SHA-3 HTLC Atomic Swaps, 2-of-3 Mediated Escrow, Covenant Vaults, and hard-capped confidential tokens.
