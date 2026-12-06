@@ -1,0 +1,21 @@
+# Compiled binaries & build outputs
+/pqpay
+/pqpayd
+/pqpay-*
+/pqpayd-*
+/dist/
+*.tar.gz
+*.zip
+
+# Node runtime state & secrets (NEVER commit!)
+pqpay-data/
+**/node.key
+**/state.json
+**/*.env
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

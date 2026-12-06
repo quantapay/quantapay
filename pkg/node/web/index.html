@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuantaPay (QTP) — Post-Quantum ZK Testnet Explorer</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --card: #131a26; --border: #233044;
+      --fg: #e6edf7; --muted: #8b9bb4; --accent: #38bdf8;
+      --green: #34d399; --amber: #fbbf24; --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 16px 48px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); display: inline-block; }
+    .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.1); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px; }
+    .val { font-size: 20px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    h2 { margin: 0 0 10px; font-size: 15px; color: var(--fg); }
+    input, select, button { font: inherit; font-size: 13px; border-radius: 6px; padding: 8px 10px; border: 1px solid var(--border); background: #0d1420; color: var(--fg); }
+    input, select { width: 100%; margin-bottom: 8px; }
+    button { background: var(--accent); color: #05111c; font-weight: 600; border: none; cursor: pointer; }
+    button.sec { background: transparent; color: var(--accent); border: 1px solid var(--border); }
+    button.danger { background: rgba(248,113,113,0.15); color: var(--red); border: 1px solid rgba(248,113,113,0.35); }
+    button:hover { opacity: 0.9; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); font-family: ui-monospace, monospace; }
+    th { color: var(--muted); font-family: inherit; font-size: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
+    .out { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: #0a0f18; border: 1px solid var(--border); font-size: 12px; font-family: ui-monospace, monospace; white-space: pre-wrap; display: none; }
+    .ok { color: var(--green); } .err { color: var(--red); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1><span class="dot"></span> QuantaPay (QTP) Testnet Explorer &amp; ZK Wallet</h1>
+      <div class="sub">Post-Quantum (ML-DSA-87 / ML-KEM-1024 / Goldilocks zk-STARK) · Hard Cap 21M QTP · Zcash Epoch-0 80/20 Stream</div>
+    </div>
+    <div class="row">
+      <span id="tls-badge" class="pill">PQ TLS 1.3</span>
+      <span id="auth-badge" class="pill">Explorer Mode</span>
+      <input id="api-token" type="password" placeholder="API Token (unlocks wallet)" oninput="refresh()" style="width:200px;margin:0;" />
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Block Height</div>
+      <div id="st-height" class="val">-</div>
+      <div id="st-root" class="sub mono">Root: -</div>
+    </div>
+    <div class="card">
+      <div class="label">Total Minted / 21M Cap</div>
+      <div id="st-minted" class="val">-</div>
+      <div id="st-founder" class="sub">Founder Stream (20% Ep0): -</div>
+      <div id="st-vault" class="sub">Fee Smoothing Vault: -</div>
+    </div>
+    <div class="card">
+      <div class="label">Forkless Runtime</div>
+      <div id="st-runtime" class="val">-</div>
+      <div id="st-algos" class="sub">PQ Algos: -</div>
+    </div>
+    <div class="card">
+      <div class="label">P2P Network &amp; Mempool</div>
+      <div id="st-peers" class="val">-</div>
+      <div id="st-mempool" class="sub">Mempool: 0 | Dandelion++</div>
+    </div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <h2>Node Shielded Wallet (ML-KEM-1024 ViewTag)</h2>
+      <div class="label">Decrypted Balance</div>
+      <div id="w-bal" class="val" style="color:var(--green)">-</div>
+      <div id="w-notes" class="sub">Unspent ZK notes: -</div>
+      <div class="label" style="margin-top:10px">Receiving Stealth Address (qtpzk1...)</div>
+      <div id="w-addr" class="mono" style="background:#0a0f18;padding:8px;border-radius:6px;max-height:74px;overflow:auto;border:1px solid var(--border);">-</div>
+      <div class="row" style="margin-top:10px">
+        <button class="sec" onclick="genAddr()">New Test Recipient Address</button>
+      </div>
+      <div id="new-addr-out" class="out"></div>
+    </div>
+
+    <div class="card">
+      <h2>Send Full Zero-Knowledge Payment (zk-STARK)</h2>
+      <input id="tx-to" placeholder="Recipient qtpzk1... address" />
+      <div class="row">
+        <input id="tx-amt" type="number" step="0.01" value="1.0" placeholder="Amount (QTP)" style="flex:1" />
+        <input id="tx-memo" placeholder="Encrypted Memo (ML-KEM-1024)" style="flex:2" />
+      </div>
+      <button onclick="sendTx()">Generate Goldilocks zk-STARK &amp; Send</button>
+      <div id="tx-out" class="out"></div>
+    </div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <h2>Bicameral ZK Democracy &amp; Forkless Upgrades</h2>
+      <input id="gov-title" value="Add FN-DSA-512 &amp; Lower Min Fee" placeholder="Proposal title" />
+      <div class="row">
+        <input id="gov-fee" type="number" value="2500" placeholder="New Min Fee (atomic)" style="flex:1" />
+        <button onclick="submitProp(false)">Propose Forkless Upgrade</button>
+        <button class="danger" onclick="submitProp(true)">Test 42M Inflation Attack</button>
+      </div>
+      <div id="gov-out" class="out"></div>
+      <div id="prop-list" style="margin-top:12px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Recent Finalized ZK Blocks</h2>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>#</th><th>Root</th><th>Txs</th><th>Validator</th><th>Founder (20%)</th></tr></thead>
+          <tbody id="blk-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+function authHeaders() {
+  const tok = document.getElementById('api-token').value.trim();
+  const h = {'Content-Type': 'application/json'};
+  if (tok) h['Authorization'] = 'Bearer ' + tok;
+  return h;
+}
+function showOut(id, txt, isErr) {
+  const el = document.getElementById(id);
+  el.style.display = 'block';
+  el.className = 'out ' + (isErr ? 'err' : 'ok');
+  el.textContent = txt;
+}
+
+async function refresh() {
+  try {
+    const [st, blks, props, walResp] = await Promise.all([
+      fetch('/api/status').then(r => r.json()),
+      fetch('/api/blocks').then(r => r.json()),
+      fetch('/api/proposals').then(r => r.json()),
+      fetch('/api/wallet', {headers: authHeaders()}),
+    ]);
+    document.getElementById('st-height').textContent = '#' + st.height;
+    document.getElementById('st-root').textContent = 'Poseidon Root: ' + st.state_root.slice(0, 16) + '...';
+    document.getElementById('st-minted').textContent = st.total_minted_qtp;
+    document.getElementById('st-founder').textContent = 'Founder Stream (Ep0 20%): ' + st.founder_minted_qtp;
+    document.getElementById('st-vault').textContent = 'Fee Smoothing Vault: ' + st.fee_vault_qtp;
+    document.getElementById('st-runtime').textContent = 'v' + st.runtime_version + ' (' + st.min_tx_fee + ' fee)';
+    document.getElementById('st-algos').textContent = st.active_pq_algorithms.map(a => a.name.split(' ')[0]).join(', ');
+    document.getElementById('st-peers').textContent = st.peer_count + ' peers';
+    document.getElementById('st-mempool').textContent = 'Mempool: ' + st.mempool_size + ' | ' + st.p2p_addr;
+    document.getElementById('tls-badge').textContent = 'TLS: ' + st.pq_tls_curve;
+
+    const authBadge = document.getElementById('auth-badge');
+    if (walResp.ok) {
+      const wal = await walResp.json();
+      document.getElementById('w-bal').textContent = wal.balance_qtp;
+      document.getElementById('w-bal').style.color = 'var(--green)';
+      document.getElementById('w-notes').textContent = 'Unspent ZK notes: ' + wal.unspent_notes;
+      document.getElementById('w-addr').textContent = wal.address;
+      authBadge.textContent = st.auth_required ? 'Wallet Unlocked' : 'Open Local Mode';
+      authBadge.style.color = 'var(--green)';
+    } else {
+      document.getElementById('w-bal').textContent = 'Locked (API Token Required)';
+      document.getElementById('w-bal').style.color = 'var(--amber)';
+      document.getElementById('w-notes').textContent = 'Public Explorer read-only mode — enter API Token above to inspect wallet or transact.';
+      document.getElementById('w-addr').textContent = 'Hidden until authenticated';
+      authBadge.textContent = 'Public Read-Only';
+      authBadge.style.color = 'var(--amber)';
+    }
+
+    const tb = document.getElementById('blk-body');
+    tb.innerHTML = (blks.blocks || []).slice(0, 10).map(b =>
+      `<tr><td>#${b.height}</td><td>${b.new_root}</td><td>${b.tx_count}</td><td>${b.validator_pay}</td><td>${b.founder_pay}</td></tr>`
+    ).join('') || '<tr><td colspan="5" style="color:var(--muted)">Waiting for first block...</td></tr>';
+
+    const pl = document.getElementById('prop-list');
+    pl.innerHTML = (props.proposals || []).map(p => {
+      const canTally = st.height >= p.end_height;
+      return `
+      <div style="border-top:1px solid var(--border);padding:8px 0;font-size:12px;">
+        <div><strong>#${p.id} ${p.title}</strong> — <span style="color:var(--accent)">${p.status}</span> (v${p.target_version}, fee=${p.target_min_fee})</div>
+        <div class="sub">YES: ${p.yes_weight} | NO: ${p.no_weight} | Voting ends #${p.end_height}${p.activation_height ? ' | Activates forklessly #' + p.activation_height : ''}</div>
+        <div class="row" style="margin-top:6px">
+          ${p.status === 'ACTIVE' ? `
+            ${!canTally ? `<button class="sec" onclick="voteProp(${p.id},'yes')">ZK Vote YES</button>` : ''}
+            <button class="sec" onclick="tallyProp(${p.id})">${canTally ? 'Tally Now' : 'Tally (at #' + p.end_height + ')'}</button>
+          ` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {}
+}
+
+async function genAddr() {
+  const r = await fetch('/api/wallet/new', {method: 'POST', headers: authHeaders()});
+  const d = await r.json();
+  if (!r.ok) return showOut('new-addr-out', d.error, true);
+  document.getElementById('tx-to').value = d.address;
+  showOut('new-addr-out', 'Generated & filled recipient!\nSeed: ' + d.seed_hex + '\nAddr: ' + d.address.slice(0, 44) + '...', false);
+}
+
+async function sendTx() {
+  showOut('tx-out', 'Generating Goldilocks zk-STARK proof (~250ms)...', false);
+  const body = {
+    to: document.getElementById('tx-to').value.trim(),
+    amount_qtp: parseFloat(document.getElementById('tx-amt').value),
+    memo: document.getElementById('tx-memo').value,
+  };
+  const r = await fetch('/api/tx/send', {method: 'POST', headers: authHeaders(), body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) return showOut('tx-out', 'Error: ' + d.error, true);
+  showOut('tx-out', `Sent via Dandelion++!\nSigHash: ${d.tx_sighash.slice(0,24)}...\nProof: ${d.proof_kb} KB | Prove time: ${d.prove_ms} ms\n(Amount & LeafIndex HIDDEN on-chain)`, false);
+  refresh();
+}
+
+async function submitProp(attackCap) {
+  const body = attackCap
+    ? {title: 'Evil: Double Supply to 42M', new_max_supply: 4200000000000000}
+    : {title: document.getElementById('gov-title').value, new_min_fee: parseInt(document.getElementById('gov-fee').value, 10), add_falcon: true};
+  const r = await fetch('/api/gov/propose', {method: 'POST', headers: authHeaders(), body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) return showOut('gov-out', 'BLOCKED: ' + d.error, true);
+  showOut('gov-out', `Proposal #${d.proposal_id} opened! Voting ends at block #${d.end_height}`, false);
+  refresh();
+}
+
+async function voteProp(id, choice) {
+  showOut('gov-out', 'Generating ZK-STARK quadratic ballot (~300ms)...', false);
+  const r = await fetch('/api/gov/vote', {method: 'POST', headers: authHeaders(), body: JSON.stringify({proposal_id: id, choice})});
+  const d = await r.json();
+  if (!r.ok) return showOut('gov-out', 'Vote error: ' + d.error, true);
+  showOut('gov-out', `Private ZK Vote cast! Nullifier=${d.vote_nullifier} | QuadraticWeight=${d.quadratic_weight} | Prove=${d.prove_ms} ms`, false);
+  refresh();
+}
+
+async function tallyProp(id) {
+  const r = await fetch('/api/gov/tally', {method: 'POST', headers: authHeaders(), body: JSON.stringify({proposal_id: id})});
+  const d = await r.json();
+  if (!r.ok) return showOut('gov-out', 'Tally error: ' + d.error, true);
+  const msg = d.status === 'QUEUED_TIMELOCK'
+    ? `Proposal #${d.proposal_id} -> ${d.status} (Activates forklessly at block #${d.activation_height})`
+    : `Proposal #${d.proposal_id} -> ${d.status}`;
+  showOut('gov-out', msg, d.status !== 'QUEUED_TIMELOCK');
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

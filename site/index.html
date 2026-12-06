@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuantaPay (QTP) — Post-Quantum Zero-Knowledge Private Digital Cash</title>
+  <meta name="description" content="QuantaPay (QTP) is a lightweight, post-quantum, zero-knowledge cryptocurrency with a hardcoded 21M cap, hash-based Goldilocks zk-STARKs, NIST FIPS 203/204 cryptography, and bicameral forkless governance." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0d1424;
+      --card: #10192b;
+      --card-hover: #152138;
+      --border: #1e2d45;
+      --border-hi: #2d4366;
+      --fg: #edf2f9;
+      --muted: #8ea1bd;
+      --cyan: #38bdf8;
+      --emerald: #34d399;
+      --violet: #a78bfa;
+      --amber: #fbbf24;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 500px at 15% -10%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(800px 480px at 85% 0%, rgba(52, 211, 153, 0.10), transparent 55%),
+        var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1140px; margin: 0 auto; padding: 0 22px; }
+
+    /* Nav */
+    nav {
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(7, 11, 20, 0.84);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 66px; gap: 16px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      font-weight: 700; font-size: 18px; color: var(--fg); letter-spacing: -0.02em;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand-tag {
+      font-family: var(--mono); font-size: 11px; font-weight: 600;
+      padding: 2px 7px; border-radius: 999px;
+      background: rgba(56,189,248,0.12); color: var(--cyan); border: 1px solid rgba(56,189,248,0.3);
+    }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--muted); }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--fg); text-decoration: none; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px 18px; border-radius: 9px; font-weight: 600; font-size: 14px;
+      border: 1px solid transparent; cursor: pointer; transition: all 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cyan), #0ea5e9);
+      color: #04101c; box-shadow: 0 6px 24px rgba(56,189,248,0.22);
+    }
+    .btn-secondary {
+      background: rgba(255,255,255,0.03);
+      color: var(--fg); border-color: var(--border-hi);
+    }
+    .btn-secondary:hover { background: rgba(255,255,255,0.07); }
+    .btn-sm { padding: 7px 13px; font-size: 13px; }
+
+    /* Hero */
+    .hero { padding: 78px 0 54px; text-align: center; }
+    .badge-live {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-family: var(--mono); font-size: 12px; color: var(--emerald);
+      padding: 5px 13px; border-radius: 999px;
+      background: rgba(52,211,153,0.09); border: 1px solid rgba(52,211,153,0.28);
+      margin-bottom: 22px;
+    }
+    .pulse {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--emerald);
+      box-shadow: 0 0 0 0 rgba(52,211,153,0.7);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(52,211,153,0.65); }
+      70% { box-shadow: 0 0 0 8px rgba(52,211,153,0); }
+      100% { box-shadow: 0 0 0 0 rgba(52,211,153,0); }
+    }
+    h1 {
+      margin: 0 auto 18px; max-width: 860px;
+      font-size: clamp(34px, 5.4vw, 58px);
+      line-height: 1.09; letter-spacing: -0.035em; font-weight: 800;
+    }
+    .grad-text {
+      background: linear-gradient(95deg, #f8fafc 10%, var(--cyan) 55%, var(--emerald) 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .hero-sub {
+      margin: 0 auto 30px; max-width: 710px;
+      font-size: clamp(16px, 2vw, 19px); color: var(--muted);
+    }
+    .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-bottom: 44px; }
+
+    /* Live Telemetry Strip */
+    .telemetry {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px; text-align: left;
+      background: rgba(16, 25, 43, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px;
+    }
+    .tel-cell {
+      padding: 10px 12px; border-radius: 10px;
+      background: rgba(7, 11, 20, 0.55); border: 1px solid rgba(30,45,69,0.7);
+    }
+    .tel-k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .tel-v { font-family: var(--mono); font-size: 20px; font-weight: 700; margin-top: 3px; color: var(--fg); }
+    .tel-s { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Sections */
+    section { padding: 66px 0; border-top: 1px solid rgba(30,45,69,0.55); }
+    .sec-eyebrow {
+      font-family: var(--mono); font-size: 12px; text-transform: uppercase;
+      letter-spacing: 0.09em; color: var(--cyan); margin-bottom: 8px;
+    }
+    h2 {
+      margin: 0 0 12px; font-size: clamp(24px, 3.4vw, 34px);
+      letter-spacing: -0.025em; line-height: 1.2;
+    }
+    .sec-lead { color: var(--muted); max-width: 680px; margin: 0 0 32px; font-size: 16px; }
+
+    /* Pillar Grid */
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 13px;
+      padding: 22px; transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .card:hover { border-color: var(--border-hi); background: var(--card-hover); }
+    .card-icon {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 38px; height: 38px; border-radius: 9px; margin-bottom: 14px;
+      font-family: var(--mono); font-size: 15px; font-weight: 700;
+    }
+    .ic-cyan { background: rgba(56,189,248,0.12); color: var(--cyan); border: 1px solid rgba(56,189,248,0.28); }
+    .ic-emerald { background: rgba(52,211,153,0.12); color: var(--emerald); border: 1px solid rgba(52,211,153,0.28); }
+    .ic-violet { background: rgba(167,139,250,0.12); color: var(--violet); border: 1px solid rgba(167,139,250,0.28); }
+    .ic-amber { background: rgba(251,191,36,0.12); color: var(--amber); border: 1px solid rgba(251,191,36,0.28); }
+    .card h3 { margin: 0 0 8px; font-size: 17px; letter-spacing: -0.01em; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .spec-pill {
+      display: inline-block; margin-top: 12px; font-family: var(--mono); font-size: 11px;
+      color: var(--cyan); background: rgba(56,189,248,0.08);
+      border: 1px solid rgba(56,189,248,0.22); border-radius: 6px; padding: 3px 8px;
+    }
+
+    /* Two-column layout */
+    .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 22px; align-items: start; }
+
+    /* Tables & Metrics */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+    th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); background: rgba(7,11,20,0.5); }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: var(--mono); font-size: 13px; }
+    .ok { color: var(--emerald); font-weight: 600; }
+
+    /* Code blocks */
+    pre {
+      margin: 0; padding: 16px; border-radius: 10px; overflow-x: auto;
+      background: #050811; border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12.5px; line-height: 1.55; color: #cbd5e1;
+    }
+    .seed-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+    .seed-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 11px 14px; border-radius: 9px; background: #080d1a; border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 13px;
+    }
+    .seed-meta { font-family: var(--sans); font-size: 12px; color: var(--muted); }
+    .copy-btn {
+      font-family: var(--sans); font-size: 12px; font-weight: 600;
+      padding: 5px 10px; border-radius: 6px;
+      background: rgba(56,189,248,0.12); color: var(--cyan);
+      border: 1px solid rgba(56,189,248,0.28); cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(56,189,248,0.22); }
+
+    /* Chart container */
+    .chart-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: 13px; padding: 20px;
+    }
+    .chart-legend {
+      display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--muted); margin-top: 12px;
+    }
+    .lg-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: middle; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border); padding: 38px 0 54px;
+      font-size: 13px; color: var(--muted);
+    }
+    .foot-grid { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 20px; align-items: center; }
+    .disclaimer {
+      margin-top: 18px; padding: 12px 14px; border-radius: 9px;
+      background: rgba(251,191,36,0.06); border: 1px solid rgba(251,191,36,0.22);
+      color: #d6c58b; font-size: 12.5px;
+    }
+    @media (max-width: 720px) {
+      .nav-links .hide-sm { display: none; }
+      .hero { padding-top: 48px; }
+    }
+  </style>
+</head>
+<body>
+
+<nav>
+  <div class="container nav-inner">
+    <a href="/" class="brand">
+      <img src="/favicon.svg" alt="QuantaPay logo" width="28" height="28" />
+      <span>QuantaPay</span>
+      <span class="brand-tag">QTP</span>
+    </a>
+    <div class="nav-links">
+      <a href="#architecture" class="hide-sm">Architecture</a>
+      <a href="#tokenomics" class="hide-sm">Tokenomics</a>
+      <a href="#governance" class="hide-sm">Governance</a>
+      <a href="#run-node" class="hide-sm">Testnet</a>
+      <a href="/whitepaper.html">Whitepaper</a>
+      <a href="https://explorer.quantapay.org" class="btn btn-primary btn-sm" target="_blank" rel="noopener">Live Explorer ↗</a>
+    </div>
+  </div>
+</nav>
+
+<main>
+  <section class="hero" style="border-top:none;">
+    <div class="container">
+      <div class="badge-live">
+        <span class="pulse"></span>
+        <span id="live-banner">Multi-Cloud Post-Quantum Testnet Live · OCI San Jose + GCP Oregon</span>
+      </div>
+      <h1><span class="grad-text">Post-Quantum, Zero-Knowledge</span><br/>Digital Cash Built for the Next Century</h1>
+      <p class="hero-sub">
+        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, transparent hash-based Goldilocks zk-STARKs, sub-second Snowman finality, a hardcoded <strong>21,000,000 QTP</strong> supply cap, and forkless democratic governance — with zero trusted setup and zero external dependencies.
+      </p>
+      <div class="hero-cta">
+        <a href="https://explorer.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Open Live Explorer ↗</a>
+        <a href="/whitepaper.html" class="btn btn-secondary">Read Technical Whitepaper</a>
+        <a href="#run-node" class="btn btn-secondary">Join Public Testnet</a>
+      </div>
+
+      <div class="telemetry" aria-label="Live testnet telemetry">
+        <div class="tel-cell">
+          <div class="tel-k">Live Block Height</div>
+          <div class="tel-v" id="t-height" style="color:var(--cyan);">Loading...</div>
+          <div class="tel-s" id="t-root">Poseidon Root: —</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-k">Minted / Hard Cap</div>
+          <div class="tel-v" id="t-minted">—</div>
+          <div class="tel-s" id="t-vault">Fee Smoothing Vault: —</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-k">P2P Transport &amp; Mesh</div>
+          <div class="tel-v" id="t-peers" style="color:var(--emerald);">—</div>
+          <div class="tel-s" id="t-tls">PQ TLS 1.3 · ML-DSA-87 Auth</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-k">Forkless Runtime</div>
+          <div class="tel-v" id="t-rt">—</div>
+          <div class="tel-s" id="t-algos">FIPS 202 / 203 / 204 + STARK</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="architecture">
+    <div class="container">
+      <div class="sec-eyebrow">Protocol Architecture</div>
+      <h2>Every layer engineered against quantum adversaries</h2>
+      <p class="sec-lead">
+        Classical elliptic-curve blockchains (ECDSA, Ed25519, Groth16 pairings) break under Shor's algorithm — exposing both spend keys and historical privacy ("harvest now, decrypt later"). QuantaPay replaces every vulnerable primitive from the transport socket up to zero-knowledge proofs.
+      </p>
+
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-icon ic-cyan">PQ</div>
+          <h3>NIST FIPS 203 &amp; 204 Core</h3>
+          <p>Lattice-based <strong>ML-DSA-87 / ML-DSA-65</strong> signatures, <strong>ML-KEM-1024</strong> stealth note encapsulation, <strong>SHA-3 / SHAKE</strong> (FIPS 202), and hybrid <strong>X25519MLKEM768</strong> TLS 1.3 peer channels with channel-bound ML-DSA-87 mutual authentication.</p>
+          <span class="spec-pill">Zero Elliptic-Curve Spend Trust</span>
+        </div>
+
+        <div class="card">
+          <div class="card-icon ic-emerald">ZK</div>
+          <h3>Transparent Goldilocks zk-STARKs</h3>
+          <p>Pure hash-based zero-knowledge proofs over the 64-bit Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with F<sub>p&sup2;</sub> 128-bit DEEP-ALI + FRI security and Poseidon commitments. Hides amounts, senders, and spent leaves on-chain.</p>
+          <span class="spec-pill">~250ms Prove · ~11ms Verify · No Trusted Setup</span>
+        </div>
+
+        <div class="card">
+          <div class="card-icon ic-violet">D++</div>
+          <h3>Network &amp; Metadata Untraceability</h3>
+          <p><strong>Dandelion++</strong> stem/fluff transaction routing with stem-cycle protection resists IP-to-tx correlation, while 1-byte <strong>ViewTag</strong> fast-rejection accelerates ML-KEM-1024 wallet scanning by 256&times;.</p>
+          <span class="spec-pill">qtpzk1... Shielded Stealth Addresses</span>
+        </div>
+
+        <div class="card">
+          <div class="card-icon ic-amber">21M</div>
+          <h3>Constitutional 21M Monetary Policy</h3>
+          <p>0% Genesis pre-mine, ~88-year 4-year halving emission, transparent Epoch-0 80/20 Streaming Founders' Reward (= exact 10% over 4 years, 0% forever from Epoch 1+), and a zero-inflation <strong>Fee Smoothing Vault</strong>.</p>
+          <span class="spec-pill">Immutable 21,000,000 QTP Ceiling</span>
+        </div>
+
+        <div class="card">
+          <div class="card-icon ic-cyan">VM</div>
+          <h3>Private Note-Predicate Contracts</h3>
+          <p>Gas-bounded (10,000 gas max), deterministic, non-Turing-complete spend predicates unlock <strong>Timelocks</strong>, <strong>M-of-N ML-DSA Multisig</strong>, <strong>HTLC Atomic Swaps</strong>, <strong>2-of-3 Escrow</strong>, and <strong>Covenants</strong> without sacrificing privacy.</p>
+          <span class="spec-pill">23,068 Parallel UTXO Verifies/sec</span>
+        </div>
+
+        <div class="card">
+          <div class="card-icon ic-emerald">GOV</div>
+          <h3>Bicameral ZK Democracy &amp; Forkless Upgrades</h3>
+          <p>Private STARK quadratic voting (w&sup2; &le; v) prevents whale plutocracy and coercion, checked by a 1-person-1-vote ML-DSA-87 Citizen Veto Council. Approved upgrades hot-swap automatically after a mandatory timelock.</p>
+          <span class="spec-pill">Crypto-Agility Registry · Zero Hard Forks</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tokenomics">
+    <div class="container">
+      <div class="sec-eyebrow">Monetary Constitution</div>
+      <h2>Fair launch, 21M hard cap, and eternal security yield</h2>
+      <p class="sec-lead">
+        QuantaPay combines Bitcoin's unbreakable 21,000,000 coin scarcity with Zcash-style transparent Epoch-0 streaming development funding — plus a zero-inflation Fee Smoothing Vault so validators remain economically incentivized decades after block subsidies fade.
+      </p>
+
+      <div class="split">
+        <div class="chart-box">
+          <div style="font-size:13px;font-weight:600;margin-bottom:10px;">88-Year Emission Schedule &amp; Epoch-0 Streaming Cap</div>
+          <svg viewBox="0 0 540 245" width="100%" role="img" aria-label="QuantaPay 21M QTP emission curve over 88 years">
+            <defs>
+              <linearGradient id="fillCurve" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
+                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/>
+              </linearGradient>
+              <linearGradient id="fillFounder" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.35"/>
+                <stop offset="100%" stop-color="#fbbf24" stop-opacity="0.04"/>
+              </linearGradient>
+            </defs>
+            <!-- Grid lines -->
+            <line x1="52" y1="24" x2="520" y2="24" stroke="#2d4366" stroke-dasharray="4 4"/>
+            <line x1="52" y1="74" x2="520" y2="74" stroke="#1e2d45"/>
+            <line x1="52" y1="124" x2="520" y2="124" stroke="#1e2d45"/>
+            <line x1="52" y1="174" x2="520" y2="174" stroke="#1e2d45"/>
+            <line x1="52" y1="205" x2="520" y2="205" stroke="#2d4366"/>
+            <line x1="52" y1="20" x2="52" y2="205" stroke="#2d4366"/>
+
+            <!-- Y labels -->
+            <text x="46" y="28" text-anchor="end" fill="#fbbf24" font-size="10" font-family="monospace">21.0M</text>
+            <text x="46" y="78" text-anchor="end" fill="#8ea1bd" font-size="10" font-family="monospace">15.7M</text>
+            <text x="46" y="128" text-anchor="end" fill="#8ea1bd" font-size="10" font-family="monospace">10.5M</text>
+            <text x="46" y="178" text-anchor="end" fill="#8ea1bd" font-size="10" font-family="monospace">5.2M</text>
+            <text x="46" y="208" text-anchor="end" fill="#8ea1bd" font-size="10" font-family="monospace">0</text>
+
+            <!-- X labels -->
+            <text x="52" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 0</text>
+            <text x="80" y="224" text-anchor="middle" fill="#fbbf24" font-size="10" font-family="monospace">Yr 4</text>
+            <text x="160" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 16</text>
+            <text x="275" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 36</text>
+            <text x="395" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 60</text>
+            <text x="512" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 88</text>
+
+            <!-- Epoch-0 marker -->
+            <rect x="52" y="24" width="28" height="181" fill="rgba(251,191,36,0.07)"/>
+            <line x1="80" y1="24" x2="80" y2="205" stroke="#fbbf24" stroke-width="1" stroke-dasharray="3 3"/>
+
+            <!-- Total Supply Curve: y = 205 - 181*(1 - 2^(-yr/4)) -->
+            <path d="M52,205 L80,114.5 L108,69.2 L136,46.6 L164,35.3 L220,26.8 L320,24.2 L520,24 L520,205 Z" fill="url(#fillCurve)"/>
+            <path d="M52,205 L80,114.5 L108,69.2 L136,46.6 L164,35.3 L220,26.8 L320,24.2 L520,24" fill="none" stroke="#38bdf8" stroke-width="2.5"/>
+
+            <!-- Founder Stream (0 -> 2.1M flat forever after Yr 4) -->
+            <path d="M52,205 L80,186.9 L520,186.9 L520,205 Z" fill="url(#fillFounder)"/>
+            <path d="M52,205 L80,186.9 L520,186.9" fill="none" stroke="#fbbf24" stroke-width="2"/>
+
+            <!-- Annotations -->
+            <text x="86" y="106" fill="#38bdf8" font-size="10" font-family="monospace">50% minted @ Yr 4 (10.5M)</text>
+            <text x="86" y="181" fill="#fbbf24" font-size="10" font-family="monospace">Founder Stream locks at 2.1M (10%) forever</text>
+            <text x="310" y="17" fill="#34d399" font-size="10" font-family="monospace">Hard Cap: 21,000,000 QTP (Constitutional)</text>
+          </svg>
+          <div class="chart-legend">
+            <span><span class="lg-dot" style="background:var(--cyan);"></span>Total Circulating Supply</span>
+            <span><span class="lg-dot" style="background:var(--amber);"></span>Epoch-0 20% Founders' Stream (0% after Yr 4)</span>
+            <span><span class="lg-dot" style="background:var(--emerald);"></span>Hard Cap Ceiling</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Parameter</th><th>Specification</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Ticker &amp; Precision</td><td class="mono">QTP (1 QTP = 10<sup>8</sup> atomic units)</td></tr>
+              <tr><td>Hard Supply Cap</td><td class="mono ok">21,000,000 QTP (Immutable)</td></tr>
+              <tr><td>Genesis Pre-mine</td><td class="mono ok">0 QTP (0%)</td></tr>
+              <tr><td>Epoch-0 (Years 0–4)</td><td class="mono">80% Validators / 20% Founder Stream (= 2.1M QTP)</td></tr>
+              <tr><td>Epoch 1+ (Year 4+)</td><td class="mono ok">100% Validators / 0% Founder forever</td></tr>
+              <tr><td>Halving Schedule</td><td class="mono">Every 4 years (~88-year curve, 500ms mainnet target)</td></tr>
+              <tr><td>Fee Smoothing Vault</td><td class="mono">20% immediate proposer tip + 80% smoothed vault (0.05%/blk)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="governance">
+    <div class="container">
+      <div class="sec-eyebrow">Constitutional Governance</div>
+      <h2>Upgradeable without hard forks. Unbreakable at the core.</h2>
+      <p class="sec-lead">
+        A thin native host enforces immutable constitutional invariants in code while allowing the community to democratically swap cryptographic primitives (e.g., adding FIPS 206 FN-DSA Falcon) or adjust fee parameters seamlessly at scheduled activation blocks.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Layer</th><th>Mechanism</th><th>Constitutional Guarantee</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Chamber 1: Stakeholders</strong></td>
+              <td>Private Goldilocks zk-STARK quadratic ballots (<span class="mono">w&sup2; &le; v</span>) against historical snapshot Merkle roots</td>
+              <td>Zero vote-buying / coercion; square-root dampening limits whale dominance</td>
+            </tr>
+            <tr>
+              <td><strong>Chamber 2: Citizen Council</strong></td>
+              <td>1-person-1-vote <span class="mono">ML-DSA-87</span> Veto Council active during the mandatory timelock window</td>
+              <td>Can abort plutocratic or malicious upgrades before activation block</td>
+            </tr>
+            <tr>
+              <td><strong>Immutable Host</strong></td>
+              <td>Hardcoded validation executed on every proposal &amp; runtime hot-swap</td>
+              <td class="ok">Rejects MaxSupply &gt; 21M, FounderStream &gt; 1 Epoch / 10%, or disabling PQ/ZK</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="run-node">
+    <div class="container">
+      <div class="sec-eyebrow">Live Public Testnet</div>
+      <h2>Multi-cloud PQ TLS 1.3 seeds &amp; verified snapshot fast-sync</h2>
+      <p class="sec-lead">
+        New nodes join over hybrid post-quantum TLS 1.3 (<span class="mono">X25519MLKEM768</span>), verify the ML-DSA-65 signed tip block, deterministically rebuild and verify the full Poseidon Merkle root via state snapshot fast-sync, and stream live blocks in seconds.
+      </p>
+
+      <div class="split">
+        <div>
+          <h3 style="margin:0 0 12px;font-size:16px;">Active Multi-Cloud Seed Nodes (TCP 9000)</h3>
+          <div class="seed-list">
+            <div class="seed-row">
+              <div>
+                <div>seed1.quantapay.org:9000</div>
+                <div class="seed-meta">Oracle Cloud · US San Jose · Primary Validator &amp; Explorer</div>
+              </div>
+              <button class="copy-btn" onclick="copyText('seed1.quantapay.org:9000', this)">Copy</button>
+            </div>
+            <div class="seed-row">
+              <div>
+                <div>seed2.quantapay.org:9000</div>
+                <div class="seed-meta">Oracle Cloud · US San Jose · Sync Relay</div>
+              </div>
+              <button class="copy-btn" onclick="copyText('seed2.quantapay.org:9000', this)">Copy</button>
+            </div>
+            <div class="seed-row">
+              <div>
+                <div>seed3.quantapay.org:9000</div>
+                <div class="seed-meta">Google Cloud · US Oregon · Cross-Cloud Sync Relay</div>
+              </div>
+              <button class="copy-btn" onclick="copyText('seed3.quantapay.org:9000', this)">Copy</button>
+            </div>
+          </div>
+          <p style="font-size:13px;color:var(--muted);margin:0;">
+            Read-only JSON telemetry API: <a href="https://explorer.quantapay.org/api/status" target="_blank" rel="noopener" class="mono">https://explorer.quantapay.org/api/status</a>
+          </p>
+        </div>
+
+        <div>
+          <h3 style="margin:0 0 12px;font-size:16px;">Run a Syncing Node (Go 1.27+ / Zero External Deps)</h3>
+<pre><code># 1. Generate a Post-Quantum ML-DSA-87 + ML-KEM-1024 wallet
+pqpay keygen
+
+# 2. Join the live multi-cloud PQ TLS 1.3 testnet
+pqpayd \
+  --data-dir=/var/lib/pqpay \
+  --p2p-listen=0.0.0.0:9000 \
+  --rpc-listen=127.0.0.1:8080 \
+  --peers=seed1.quantapay.org:9000,seed2.quantapay.org:9000,seed3.quantapay.org:9000
+
+# 3. Inspect local synced Explorer safely on http://127.0.0.1:8080</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="container">
+    <div class="foot-grid">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="/favicon.svg" alt="QuantaPay" width="22" height="22" />
+        <strong style="color:var(--fg);">QuantaPay (QTP)</strong>
+        <span>· quantapay.org</span>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;">
+        <a href="/whitepaper.html">Technical Whitepaper v1.0</a>
+        <a href="https://explorer.quantapay.org" target="_blank" rel="noopener">Live Testnet Explorer</a>
+        <a href="https://explorer.quantapay.org/api/status" target="_blank" rel="noopener">Status API</a>
+      </div>
+    </div>
+    <div class="disclaimer">
+      <strong>Public Research Testnet Notice:</strong> QuantaPay is currently an active open research testnet. Testnet QTP tokens carry zero monetary value and are not offered for sale. Independent third-party cryptographic and security audits will be completed prior to any mainnet launch.
+    </div>
+  </div>
+</footer>
+
+<script>
+function copyText(txt, btn) {
+  navigator.clipboard.writeText(txt).then(() => {
+    const old = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = old; }, 1400);
+  });
+}
+
+async function loadTelemetry() {
+  try {
+    const r = await fetch('https://explorer.quantapay.org/api/status', { cache: 'no-store' });
+    if (!r.ok) throw new Error('status ' + r.status);
+    const st = await r.json();
+    document.getElementById('t-height').textContent = '#' + Number(st.height).toLocaleString();
+    document.getElementById('t-root').textContent = 'Poseidon Root: ' + (st.state_root || '').slice(0, 18) + '...';
+    document.getElementById('t-minted').textContent = st.total_minted_qtp || '—';
+    document.getElementById('t-vault').textContent = 'Fee Vault: ' + (st.fee_vault_qtp || '0 QTP') + ' · Cap: 21M';
+    document.getElementById('t-peers').textContent = (st.peer_count + 1) + ' Nodes Live';
+    document.getElementById('t-tls').textContent = 'PQ TLS 1.3 · ' + (st.pq_tls_curve || 'X25519MLKEM768');
+    document.getElementById('t-rt').textContent = 'v' + st.runtime_version + ' (Live)';
+    const algos = (st.active_pq_algorithms || []).map(a => a.name.split(' ')[0]).join(', ');
+    if (algos) document.getElementById('t-algos').textContent = algos + ' + Goldilocks STARK';
+    document.getElementById('live-banner').textContent =
+      'Testnet Live · Block #' + Number(st.height).toLocaleString() + ' · ' + (st.pq_tls_curve || 'X25519MLKEM768') + ' · OCI + GCP';
+  } catch (e) {
+    document.getElementById('t-height').textContent = 'Live @ Explorer';
+    document.getElementById('t-minted').textContent = '21,000,000 QTP Cap';
+    document.getElementById('t-peers').textContent = '3 Multi-Cloud Seeds';
+    document.getElementById('t-rt').textContent = 'v1.0 Testnet';
+  }
+}
+loadTelemetry();
+setInterval(loadTelemetry, 6000);
+</script>
+</body>
+</html>

@@ -1,0 +1,249 @@
+// Package monetary enforces pqpay's strict 21M hard-capped supply schedule,
+// Zcash-style Epoch-0 streaming founders' reward (20% of Epoch-0 subsidy = 10%
+// of total supply over 4 years, 0% pre-mine, 0% after Epoch 0), and post-emission
+// validator fee recycling with overflow-safe integer math.
+package monetary
+
+import (
+	"errors"
+	"fmt"
+	"math/bits"
+)
+
+const (
+	// Ticker is the canonical currency symbol for QuantaPay.
+	Ticker = "QTP"
+
+	// AtomicUnitsPerCoin defines 1 QTP = 10^8 atomic units.
+	AtomicUnitsPerCoin uint64 = 100_000_000
+
+	// DefaultMaxSupply is strictly capped at 21,000,000 QTP.
+	DefaultMaxSupply uint64 = 21_000_000 * AtomicUnitsPerCoin
+
+	// DefaultFounderShareBps routes 20% (2000 bps) of Epoch-0 block subsidy
+	// (which emits 50% of total supply) to the founder/core-dev stream, yielding
+	// exactly 10% of MaxSupply over 4 years with zero Genesis pre-mine.
+	DefaultFounderShareBps uint64 = 2_000
+)
+
+// Policy defines deterministic coin issuance, Epoch-0 founder streaming, and
+// Fee Smoothing Vault rules (zero inflation, smooth post-cap validator yield).
+type Policy struct {
+	MaxSupply           uint64
+	InitialReward       uint64 // Block reward in atomic units during Epoch 0
+	HalvingInterval     uint64 // Number of blocks per halving epoch (~4 years on mainnet -> ~88y emission)
+	FounderStreamEpochs uint64 // Epochs with founder subsidy split (1 = Epoch 0 only; 0 = disabled)
+	FounderShareBps     uint64 // Basis points (out of 10,000) of block subsidy routed to founder
+	FounderMaxTotal     uint64 // Hard cap on cumulative founder reward (e.g., 10% of MaxSupply)
+	FeeImmediateBps     uint64 // Basis points of tx fees paid immediately to block proposer (anti-empty-block incentive); 0 = 100% immediate when VaultReleaseBps==0
+	FeeVaultReleaseBps  uint64 // Basis points of Fee Smoothing Vault released per block (0 = vault disabled, 100% immediate)
+}
+
+// MainnetPolicy targets ~500ms blocks with 4-year halvings (~88-year emission curve
+// strictly capped at 21M PQP), 0% pre-mine, Zcash-style 20% Epoch-0 founders' stream (=10% total),
+// and a Fee Smoothing Vault (20% immediate proposer tip + 80% smoothed at 0.05%/block).
+func MainnetPolicy() Policy {
+	return Policy{
+		MaxSupply:           DefaultMaxSupply,
+		InitialReward:       4_161_900, // 0.04161900 PQP per 500ms block (~22 halvings = ~88 years)
+		HalvingInterval:     252_288_000,
+		FounderStreamEpochs: 1,
+		FounderShareBps:     DefaultFounderShareBps,
+		FounderMaxTotal:     DefaultMaxSupply / 10, // Strictly <= 2,100,000 PQP (10%)
+		FeeImmediateBps:     2_000,                 // 20% immediate proposer incentive
+		FeeVaultReleaseBps:  5,                     // 0.05% smooth per-block vault release
+	}
+}
+
+// DevnetPolicy uses generous block rewards and fast halvings for local devnets/tests.
+// Fee Smoothing Vault is off (100% immediate fees) so existing unit tests stay deterministic.
+func DevnetPolicy() Policy {
+	return Policy{
+		MaxSupply:       DefaultMaxSupply,
+		InitialReward:   50 * AtomicUnitsPerCoin,
+		HalvingInterval: 210_000,
+	}
+}
+
+// DevnetStreamingPolicy mirrors MainnetPolicy's 80/20 Epoch-0 founder stream on fast devnet parameters.
+func DevnetStreamingPolicy() Policy {
+	p := DevnetPolicy()
+	p.FounderStreamEpochs = 1
+	p.FounderShareBps = DefaultFounderShareBps
+	p.FounderMaxTotal = p.MaxSupply / 10
+	return p
+}
+
+// DevnetFullEconomicsPolicy enables BOTH the 80/20 Epoch-0 founder stream AND the
+// Fee Smoothing Vault (20% immediate tip + 80% smoothed at 5% per block for fast devnet observation).
+func DevnetFullEconomicsPolicy() Policy {
+	p := DevnetStreamingPolicy()
+	p.FeeImmediateBps = 2_000    // 20% immediate proposer tip
+	p.FeeVaultReleaseBps = 500   // 5% smooth vault release per block on devnet
+	return p
+}
+
+// ComputeFeeSmoothing calculates exact zero-inflation fee accounting for one block:
+//   - immediateTip goes directly to the block proposer (prevents empty-block free-riding)
+//   - remainder deposits into the Fee Smoothing Vault
+//   - vaultRelease pays out smoothly every block (even on quiet/post-cap blocks!)
+// Conservation invariant: immediateTip + vaultRelease + (newVault - oldVault) == totalFees.
+func (p Policy) ComputeFeeSmoothing(oldVault, totalFees uint64) (validatorFeePayout, newVault uint64, err error) {
+	if p.FeeVaultReleaseBps == 0 {
+		// Vault disabled: 100% of fees go immediately to validator.
+		return totalFees, oldVault, nil
+	}
+	immBps := p.FeeImmediateBps
+	if immBps > 10_000 {
+		immBps = 10_000
+	}
+	relBps := p.FeeVaultReleaseBps
+	if relBps > 10_000 {
+		relBps = 10_000
+	}
+
+	immediateTip := (totalFees * immBps) / 10_000
+	deposit := totalFees - immediateTip
+	vaultAfterDeposit, carry := bits.Add64(oldVault, deposit, 0)
+	if carry != 0 {
+		return 0, 0, errors.New("fee smoothing vault overflow")
+	}
+
+	var vaultRelease uint64
+	if vaultAfterDeposit > 0 {
+		vaultRelease = (vaultAfterDeposit * relBps) / 10_000
+		if vaultRelease == 0 {
+			vaultRelease = 1 // Drain sub-threshold dust cleanly without trapping units forever
+		}
+	}
+	newVault = vaultAfterDeposit - vaultRelease
+	validatorFeePayout, carry = bits.Add64(immediateTip, vaultRelease, 0)
+	if carry != 0 {
+		return 0, 0, errors.New("validator fee payout overflow")
+	}
+	return validatorFeePayout, newVault, nil
+}
+
+// BlockReward returns the exact maximum newly minted coins permitted at height,
+// strictly clamped so total minted coins can NEVER exceed MaxSupply.
+func (p Policy) BlockReward(height uint64, alreadyMinted uint64) uint64 {
+	if height == 0 || alreadyMinted >= p.MaxSupply || p.HalvingInterval == 0 {
+		return 0
+	}
+	epoch := (height - 1) / p.HalvingInterval
+	if epoch >= 64 {
+		return 0
+	}
+	scheduled := p.InitialReward >> epoch
+	remaining := p.MaxSupply - alreadyMinted
+	if scheduled > remaining {
+		return remaining
+	}
+	return scheduled
+}
+
+// BlockSubsidySplit splits BlockReward(height, alreadyMinted) into validatorSubsidy
+// and founderSubsidy under the Zcash-style Epoch-0 streaming rule.
+// Validators always keep 100% of transaction fees (added outside this split).
+func (p Policy) BlockSubsidySplit(height, alreadyMinted, founderAlreadyMinted uint64) (validatorSubsidy, founderSubsidy uint64) {
+	total := p.BlockReward(height, alreadyMinted)
+	if total == 0 || p.FounderStreamEpochs == 0 || p.FounderShareBps == 0 || p.HalvingInterval == 0 {
+		return total, 0
+	}
+	epoch := (height - 1) / p.HalvingInterval
+	if epoch >= p.FounderStreamEpochs {
+		return total, 0
+	}
+	bps := p.FounderShareBps
+	if bps > 10_000 {
+		bps = 10_000
+	}
+	founderSubsidy = (total * bps) / 10_000
+	if p.FounderMaxTotal > 0 {
+		if founderAlreadyMinted >= p.FounderMaxTotal {
+			founderSubsidy = 0
+		} else if rem := p.FounderMaxTotal - founderAlreadyMinted; founderSubsidy > rem {
+			founderSubsidy = rem
+		}
+	}
+	return total - founderSubsidy, founderSubsidy
+}
+
+// MaxCoinbase returns total BlockReward + totalFees with overflow protection.
+func (p Policy) MaxCoinbase(height, alreadyMinted, totalFees uint64) (uint64, error) {
+	reward := p.BlockReward(height, alreadyMinted)
+	sum, carry := bits.Add64(reward, totalFees, 0)
+	if carry != 0 {
+		return 0, errors.New("coinbase reward + fees overflow")
+	}
+	return sum, nil
+}
+
+// ValidateCoinbase checks a single-output coinbase payout against the hard cap.
+func (p Policy) ValidateCoinbase(height, alreadyMinted, coinbaseValue, totalFees uint64) (newlyMinted uint64, err error) {
+	totalNewly, _, err := p.ValidateCoinbaseSplit(height, alreadyMinted, 0, coinbaseValue, 0, totalFees)
+	return totalNewly, err
+}
+
+// ValidateCoinbaseSplit enforces both the global 21M hard cap and the Epoch-0
+// streaming founders' reward cap (without fee smoothing vault; feePayout == totalFees).
+func (p Policy) ValidateCoinbaseSplit(
+	height, alreadyMinted, founderAlreadyMinted,
+	validatorCoinbase, founderCoinbase, totalFees uint64,
+) (newlyMinted, founderMinted uint64, err error) {
+	return p.ValidateCoinbaseWithVault(height, alreadyMinted, founderAlreadyMinted, validatorCoinbase, founderCoinbase, totalFees)
+}
+
+// ValidateCoinbaseWithVault enforces the global 21M hard cap and Epoch-0 founder split
+// given the exact non-inflationary fee payout (immediateTip + vaultRelease) for this block.
+func (p Policy) ValidateCoinbaseWithVault(
+	height, alreadyMinted, founderAlreadyMinted,
+	validatorCoinbase, founderCoinbase, validatorFeePayout uint64,
+) (newlyMinted, founderMinted uint64, err error) {
+	valSub, fndSub := p.BlockSubsidySplit(height, alreadyMinted, founderAlreadyMinted)
+
+	if founderCoinbase > fndSub {
+		return 0, 0, fmt.Errorf("founder reward violation at height %d: got %d, max allowed %d",
+			height, founderCoinbase, fndSub)
+	}
+	maxValPayout, carry := bits.Add64(valSub, validatorFeePayout, 0)
+	if carry != 0 {
+		return 0, 0, errors.New("validator subsidy + fees overflow")
+	}
+	if validatorCoinbase > maxValPayout {
+		return 0, 0, fmt.Errorf("validator coinbase violation at height %d: got %d, max allowed %d (subsidy %d + feePayout %d)",
+			height, validatorCoinbase, maxValPayout, valSub, validatorFeePayout)
+	}
+
+	var valNewly uint64
+	if validatorCoinbase > validatorFeePayout {
+		valNewly = validatorCoinbase - validatorFeePayout
+	}
+	newlyMinted, carry = bits.Add64(valNewly, founderCoinbase, 0)
+	if carry != 0 {
+		return 0, 0, errors.New("total newly minted overflow")
+	}
+	newTotal, carry := bits.Add64(alreadyMinted, newlyMinted, 0)
+	if carry != 0 || newTotal > p.MaxSupply {
+		return 0, 0, fmt.Errorf("hard supply cap exceeded: %d > %d", newTotal, p.MaxSupply)
+	}
+	if p.FounderMaxTotal > 0 {
+		newFounder, carry := bits.Add64(founderAlreadyMinted, founderCoinbase, 0)
+		if carry != 0 || newFounder > p.FounderMaxTotal {
+			return 0, 0, fmt.Errorf("founder cap exceeded: %d > %d", newFounder, p.FounderMaxTotal)
+		}
+	}
+	return newlyMinted, founderCoinbase, nil
+}
+
+// FormatQTP formats atomic units as a fixed-precision decimal QTP string.
+func FormatQTP(atomic uint64) string {
+	whole := atomic / AtomicUnitsPerCoin
+	frac := atomic % AtomicUnitsPerCoin
+	return fmt.Sprintf("%d.%08d %s", whole, frac, Ticker)
+}
+
+// FormatPQP is an alias for FormatQTP preserved for compatibility.
+func FormatPQP(atomic uint64) string {
+	return FormatQTP(atomic)
+}

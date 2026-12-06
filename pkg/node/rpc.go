@@ -1,0 +1,376 @@
+package node
+
+import (
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"pqpay/pkg/governance"
+	"pqpay/pkg/monetary"
+	"pqpay/pkg/pqcrypto"
+	pqruntime "pqpay/pkg/runtime"
+	"pqpay/pkg/stark"
+	"pqpay/pkg/zkpool"
+)
+
+//go:embed web/index.html
+var webFS embed.FS
+
+func (d *Daemon) startRPC() error {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", d.handleIndex)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/api/status", withPublicCORS(d.handleStatus))
+	mux.HandleFunc("/api/blocks", withPublicCORS(d.handleBlocks))
+	mux.HandleFunc("/api/proposals", withPublicCORS(d.handleProposals))
+
+	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
+	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
+	mux.HandleFunc("/api/wallet/new", d.requireAuth(d.handleNewWallet))
+	mux.HandleFunc("/api/tx/send", d.requireAuth(d.handleSendTx))
+	mux.HandleFunc("/api/gov/propose", d.requireAuth(d.handlePropose))
+	mux.HandleFunc("/api/gov/vote", d.requireAuth(d.handleVote))
+	mux.HandleFunc("/api/gov/tally", d.requireAuth(d.handleTally))
+
+	ln, err := net.Listen("tcp", d.cfg.RPCListen)
+	if err != nil {
+		return fmt.Errorf("listen RPC %s: %w", d.cfg.RPCListen, err)
+	}
+	d.httpSrv = &http.Server{
+		Addr:              ln.Addr().String(),
+		Handler:           withSecurityHeaders(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		if err := d.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("[pqpayd] RPC server error: %v", err)
+		}
+	}()
+	return nil
+}
+
+func withPublicCORS(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (d *Daemon) requireBearer(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if d.cfg.APIToken != "" {
+			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(d.cfg.APIToken)) != 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing Bearer API token"})
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (d *Daemon) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return d.requireBearer(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+			return
+		}
+		next(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (d *Daemon) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		http.Error(w, "UI unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(data)
+}
+
+func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
+	rt := d.host.ActiveRuntime()
+	curves := d.net.NegotiatedCurves()
+	curveName := "PQ-TLS-1.3 (waiting for peers)"
+	if len(curves) > 0 {
+		curveName = curves[0].String()
+	}
+	d.mu.Lock()
+	memSize := len(d.mempool)
+	d.mu.Unlock()
+
+	pol := d.pool.Policy()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"brand":                "QuantaPay",
+		"ticker":               monetary.Ticker,
+		"height":               d.pool.Height(),
+		"state_root":           d.pool.Root().Hex(),
+		"total_minted":         d.pool.TotalMinted(),
+		"total_minted_qtp":     monetary.FormatQTP(d.pool.TotalMinted()),
+		"founder_minted":       d.pool.FounderMinted(),
+		"founder_minted_qtp":   monetary.FormatQTP(d.pool.FounderMinted()),
+		"fee_vault":            d.pool.FeeVaultBalance(),
+		"fee_vault_qtp":        monetary.FormatQTP(d.pool.FeeVaultBalance()),
+		"max_supply":           pol.MaxSupply,
+		"max_supply_qtp":       monetary.FormatQTP(pol.MaxSupply),
+		"founder_stream_rule":  "Zcash Epoch-0 20% (=10% total over 4y, 0% pre-mine)",
+		"fee_smoothing_rule":   fmt.Sprintf("%d%% immediate tip / %d%% smoothed vault (%.2f%%/block)", pol.FeeImmediateBps/100, (10000-pol.FeeImmediateBps)/100, float64(pol.FeeVaultReleaseBps)/100.0),
+		"peer_count":           d.net.PeerCount(),
+		"p2p_addr":             d.net.Addr(),
+		"pq_tls_curve":         curveName,
+		"mempool_size":         memSize,
+		"validator":            d.cfg.Validator,
+		"uptime_sec":           int(time.Since(d.started).Seconds()),
+		"runtime_version":      rt.Version,
+		"runtime_name":         rt.Name,
+		"min_tx_fee":           rt.MinTxFee,
+		"active_pq_algorithms": rt.Crypto.SigAlgorithms,
+		"stark_version":        rt.Crypto.ActiveSTARKVersion,
+		"auth_required":        d.cfg.APIToken != "",
+	})
+}
+
+func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
+	blocks := d.pool.RecentBlocks(20)
+	type blockDTO struct {
+		Height        uint64 `json:"height"`
+		Timestamp     string `json:"timestamp"`
+		NewRoot       string `json:"new_root"`
+		TxCount       int    `json:"tx_count"`
+		ValidatorPay  string `json:"validator_pay"`
+		FounderPay    string `json:"founder_pay"`
+		PrivacyStatus string `json:"privacy_status"`
+	}
+	out := make([]blockDTO, 0, len(blocks))
+	for _, b := range blocks {
+		out = append(out, blockDTO{
+			Height:        b.Height,
+			Timestamp:     time.Unix(b.TimestampUnix, 0).UTC().Format(time.RFC3339),
+			NewRoot:       b.NewRoot.Short(),
+			TxCount:       len(b.Txs),
+			ValidatorPay:  monetary.FormatQTP(b.ValidatorPay),
+			FounderPay:    monetary.FormatQTP(b.FounderPay),
+			PrivacyStatus: "Amounts/Senders/Leaves HIDDEN (Goldilocks zk-STARK)",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"blocks": out})
+}
+
+func (d *Daemon) handleWallet(w http.ResponseWriter, r *http.Request) {
+	_, _ = d.wallet.Scan(d.pool)
+	notes := d.wallet.UnspentNotes()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"address":       d.wallet.Address().Encode(),
+		"balance":       d.wallet.Balance(),
+		"balance_qtp":   monetary.FormatQTP(d.wallet.Balance()),
+		"unspent_notes": len(notes),
+	})
+}
+
+func (d *Daemon) handleNewWallet(w http.ResponseWriter, r *http.Request) {
+	id, err := pqcrypto.GenerateIdentity()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	zw := zkpool.NewZKWallet(id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"seed_hex": hex.EncodeToString(id.Seed[:]),
+		"address":  zw.Address().Encode(),
+	})
+}
+
+func (d *Daemon) handleSendTx(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		To        string  `json:"to"`
+		AmountQTP float64 `json:"amount_qtp"`
+		AmountPQP float64 `json:"amount_pqp"`
+		Memo      string  `json:"memo"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
+		return
+	}
+	amt := req.AmountQTP
+	if amt <= 0 {
+		amt = req.AmountPQP
+	}
+	if amt <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount_qtp must be > 0"})
+		return
+	}
+	atomic := uint64(math.Round(amt * float64(monetary.AtomicUnitsPerCoin)))
+	tx, proveDur, err := d.SendPrivatePayment(req.To, atomic, []byte(req.Memo))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	sh := tx.SigHash()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      "submitted_via_dandelion",
+		"tx_sighash":  hex.EncodeToString(sh[:]),
+		"nullifiers":  len(tx.Nullifiers),
+		"outputs":     len(tx.OutCommitments),
+		"proof_kb":    math.Round(float64(len(tx.ProofBytes))/102.4) / 10.0,
+		"prove_ms":    proveDur.Milliseconds(),
+		"fee_atomic":  tx.Fee,
+	})
+}
+
+func (d *Daemon) handleProposals(w http.ResponseWriter, r *http.Request) {
+	type propDTO struct {
+		ID               uint64 `json:"id"`
+		Title            string `json:"title"`
+		Status           string `json:"status"`
+		YesWeight        uint64 `json:"yes_weight"`
+		NoWeight         uint64 `json:"no_weight"`
+		EndHeight        uint64 `json:"end_height"`
+		ActivationHeight uint64 `json:"activation_height"`
+		TargetVersion    uint32 `json:"target_version"`
+		TargetMinFee     uint64 `json:"target_min_fee"`
+	}
+	out := make([]propDTO, 0)
+	for id := uint64(1); id <= 100; id++ {
+		p, ok := d.gov.GetProposal(id)
+		if !ok {
+			break
+		}
+		out = append(out, propDTO{
+			ID:               p.ID,
+			Title:            p.Title,
+			Status:           p.Status.String(),
+			YesWeight:        p.YesWeight,
+			NoWeight:         p.NoWeight,
+			EndHeight:        p.EndHeight,
+			ActivationHeight: p.ActivationHeight,
+			TargetVersion:    p.Bundle.Version,
+			TargetMinFee:     p.Bundle.MinTxFee,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proposals": out})
+}
+
+func (d *Daemon) handlePropose(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title        string `json:"title"`
+		NewMinFee    uint64 `json:"new_min_fee"`
+		NewMaxSupply uint64 `json:"new_max_supply"` // Optional: lets users test Constitutional 21M rejection!
+		AddFalcon    bool   `json:"add_falcon"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	next := d.host.ActiveRuntime()
+	next.Version++
+	next.Name = fmt.Sprintf("quantapay-v%d.0-gov-upgrade", next.Version)
+	if req.NewMinFee > 0 {
+		next.MinTxFee = req.NewMinFee
+	}
+	if req.NewMaxSupply > 0 {
+		next.Policy.MaxSupply = req.NewMaxSupply
+	}
+	if req.AddFalcon {
+		next.Crypto.SigAlgorithms = append(next.Crypto.SigAlgorithms, pqruntime.AlgorithmSpec{
+			ID: 3, Name: "FN-DSA-512 (FIPS 206 Falcon)", PostQuantum: true, Active: true,
+		})
+	}
+	p, err := d.SubmitUpgradeProposal(req.Title, governance.TierStandard, next)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proposal_id": p.ID,
+		"end_height":  p.EndHeight,
+		"status":      p.Status.String(),
+	})
+}
+
+func (d *Daemon) handleVote(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProposalID uint64 `json:"proposal_id"`
+		Choice     string `json:"choice"` // "yes", "no", "abstain"
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	choice := stark.VoteYes
+	switch strings.ToLower(req.Choice) {
+	case "no":
+		choice = stark.VoteNo
+	case "abstain":
+		choice = stark.VoteAbstain
+	}
+	ballot, proveDur, err := d.CastPrivateVote(req.ProposalID, choice)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"vote_nullifier":   ballot.Public.VoteNullifier.Short(),
+		"quadratic_weight": ballot.Public.VoteWeight,
+		"prove_ms":         proveDur.Milliseconds(),
+	})
+}
+
+func (d *Daemon) handleTally(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProposalID uint64 `json:"proposal_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	st, err := d.gov.TallyProposal(req.ProposalID, d.pool.Height())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	p, _ := d.gov.GetProposal(req.ProposalID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proposal_id":       p.ID,
+		"status":            st.String(),
+		"activation_height": p.ActivationHeight,
+	})
+}
