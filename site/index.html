@@ -241,6 +241,7 @@
       <a href="#governance" class="hide-sm">Governance</a>
       <a href="#run-node" class="hide-sm">Testnet</a>
       <a href="/whitepaper.html">Whitepaper</a>
+      <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">GitHub ↗</a>
       <a href="https://explorer.quantapay.org" class="btn btn-primary btn-sm" target="_blank" rel="noopener">Live Explorer ↗</a>
     </div>
   </div>
@@ -260,7 +261,7 @@
       <div class="hero-cta">
         <a href="https://explorer.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Open Live Explorer ↗</a>
         <a href="/whitepaper.html" class="btn btn-secondary">Read Technical Whitepaper</a>
-        <a href="#run-node" class="btn btn-secondary">Join Public Testnet</a>
+        <a href="https://github.com/quantapay/quantapay" class="btn btn-secondary" target="_blank" rel="noopener">GitHub Source ↗</a>
       </div>
 
       <div class="telemetry" aria-label="Live testnet telemetry">
@@ -507,17 +508,20 @@
 
         <div>
           <h3 style="margin:0 0 12px;font-size:16px;">Run a Syncing Node (Go 1.27+ / Zero External Deps)</h3>
-<pre><code># 1. Generate a Post-Quantum ML-DSA-87 + ML-KEM-1024 wallet
-pqpay keygen
+<pre><code># 1. Clone &amp; build (Go 1.27+, zero external dependencies)
+git clone https://github.com/quantapay/quantapay.git &amp;&amp; cd quantapay
+go build -trimpath -ldflags="-s -w" -o pqpay  ./cmd/pqpay
+go build -trimpath -ldflags="-s -w" -o pqpayd ./cmd/pqpayd
 
-# 2. Join the live multi-cloud PQ TLS 1.3 testnet
-pqpayd \
-  --data-dir=/var/lib/pqpay \
+# 2. Generate a Post-Quantum ML-DSA-87 + ML-KEM-1024 wallet
+./pqpay keygen
+
+# 3. Join the live multi-cloud PQ TLS 1.3 testnet
+./pqpayd \
+  --data-dir=./pqpay-data \
   --p2p-listen=0.0.0.0:9000 \
   --rpc-listen=127.0.0.1:8080 \
-  --peers=seed1.quantapay.org:9000,seed2.quantapay.org:9000,seed3.quantapay.org:9000
-
-# 3. Inspect local synced Explorer safely on http://127.0.0.1:8080</code></pre>
+  --peers=seed1.quantapay.org:9000,seed2.quantapay.org:9000,seed3.quantapay.org:9000</code></pre>
         </div>
       </div>
     </div>
@@ -534,6 +538,7 @@ pqpayd \
       </div>
       <div style="display:flex;gap:18px;flex-wrap:wrap;">
         <a href="/whitepaper.html">Technical Whitepaper v1.0</a>
+        <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">GitHub (MIT)</a>
         <a href="https://explorer.quantapay.org" target="_blank" rel="noopener">Live Testnet Explorer</a>
         <a href="https://explorer.quantapay.org/api/status" target="_blank" rel="noopener">Status API</a>
       </div>
