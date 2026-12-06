@@ -1,0 +1,74 @@
+# 3-Node pqpay Testnet on a single OCI Always Free Ampere A1 VM (4 OCPU / 24 GB RAM)
+# Usage:
+#   PQPAY_API_TOKEN=change-me docker compose -f deploy/oci/docker-compose.yml up -d --build
+#   Open Web Explorer: http://<OCI_PUBLIC_IP>:8080
+services:
+  node1:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: pqpay-node1
+    restart: unless-stopped
+    environment:
+      - PQPAY_API_TOKEN=${PQPAY_API_TOKEN:-}
+    command:
+      - "--data-dir=/var/lib/pqpay"
+      - "--p2p-listen=0.0.0.0:9000"
+      - "--rpc-listen=0.0.0.0:8080"
+      - "--validator"
+      - "--block-interval=5s"
+      - "--founder-addr=${PQPAY_FOUNDER_ADDR:-}"
+    ports:
+      - "9000:9000"
+      - "8080:8080"
+    volumes:
+      - node1_data:/var/lib/pqpay
+
+  node2:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: pqpay-node2
+    restart: unless-stopped
+    depends_on:
+      - node1
+    environment:
+      - PQPAY_API_TOKEN=${PQPAY_API_TOKEN:-}
+    command:
+      - "--data-dir=/var/lib/pqpay"
+      - "--p2p-listen=0.0.0.0:9000"
+      - "--rpc-listen=0.0.0.0:8080"
+      - "--peers=node1:9000"
+      - "--founder-addr=${PQPAY_FOUNDER_ADDR:-}"
+    ports:
+      - "9001:9000"
+      - "8081:8080"
+    volumes:
+      - node2_data:/var/lib/pqpay
+
+  node3:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: pqpay-node3
+    restart: unless-stopped
+    depends_on:
+      - node1
+    environment:
+      - PQPAY_API_TOKEN=${PQPAY_API_TOKEN:-}
+    command:
+      - "--data-dir=/var/lib/pqpay"
+      - "--p2p-listen=0.0.0.0:9000"
+      - "--rpc-listen=0.0.0.0:8080"
+      - "--peers=node1:9000,node2:9000"
+      - "--founder-addr=${PQPAY_FOUNDER_ADDR:-}"
+    ports:
+      - "9002:9000"
+      - "8082:8080"
+    volumes:
+      - node3_data:/var/lib/pqpay
+
+volumes:
+  node1_data:
+  node2_data:
+  node3_data:

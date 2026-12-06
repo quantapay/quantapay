@@ -1,0 +1,31 @@
+[Unit]
+Description=pqpayd — Post-Quantum Zero-Knowledge Private Payments Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pqpay
+Group=pqpay
+EnvironmentFile=/etc/pqpay/pqpayd.env
+ExecStart=/usr/local/bin/pqpayd \
+  --data-dir=/var/lib/pqpay \
+  --p2p-listen=0.0.0.0:9000 \
+  --rpc-listen=${PQPAY_RPC_LISTEN} \
+  --peers=${PQPAY_PEERS} \
+  --block-interval=${PQPAY_BLOCK_INTERVAL} \
+  --founder-addr=${PQPAY_FOUNDER_ADDR} \
+  ${PQPAY_EXTRA_FLAGS}
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Systemd sandboxing & privilege hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pqpay
+
+[Install]
+WantedBy=multi-user.target

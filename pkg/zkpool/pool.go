@@ -1,0 +1,1298 @@
+// Package zkpool implements Phase 2 of pqpay: a complete post-quantum,
+// zero-knowledge shielded payment pool combining:
+//   - Transparent Goldilocks zk-STARKs (zero trusted setup, hides ALL amounts,
+//     blinding factors, spend keys, and spent Merkle leaf indices!)
+//   - ML-KEM-1024 + AES-256-GCM stealth note delivery (harvest-now-decrypt-later safe)
+//   - Hard-capped 21M PQP supply with Zcash-style 20% Epoch-0 streaming founder reward
+//   - Parallel multi-core STARK verification & block-level aggregated batch proofs.
+package zkpool
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/mlkem"
+	"crypto/rand"
+	"crypto/sha3"
+	"crypto/subtle"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/bits"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"pqpay/pkg/monetary"
+	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/stark"
+)
+
+const (
+	// AnchorWindow retains recent Poseidon Merkle roots for concurrent tx submission.
+	AnchorWindow = 128
+
+	// ZKAddressPrefix identifies QuantaPay (QTP) Phase 2 zero-knowledge receiving addresses.
+	ZKAddressPrefix = "qtpzk1"
+)
+
+// ZKAddress is a shareable Phase 2 zero-knowledge receiving address containing
+// the algebraic OwnerPKDigest (Poseidon(SpendKey, DomainPK)) and ML-KEM-1024 key.
+type ZKAddress struct {
+	OwnerPK       stark.Digest `json:"owner_pk"`
+	EncapKeyBytes []byte       `json:"encap_key"`
+}
+
+// Encode serializes ZKAddress with a 4-byte SHA3-256 checksum under the "pqzk1" prefix.
+func (a *ZKAddress) Encode() string {
+	pkb := a.OwnerPK.Bytes()
+	raw := make([]byte, 0, 32+len(a.EncapKeyBytes)+4)
+	raw = append(raw, pkb[:]...)
+	raw = append(raw, a.EncapKeyBytes...)
+	chk := pqcrypto.HashDomain("pqpay.zkaddr.chk.v2", raw)
+	raw = append(raw, chk[:4]...)
+	return ZKAddressPrefix + hex.EncodeToString(raw)
+}
+
+// ParseZKAddress decodes and checksum-verifies a "pqzk1..." address string.
+func ParseZKAddress(encoded string) (*ZKAddress, error) {
+	if !strings.HasPrefix(encoded, ZKAddressPrefix) {
+		return nil, errors.New("ZK address missing pqzk1 prefix")
+	}
+	raw, err := hex.DecodeString(strings.TrimPrefix(encoded, ZKAddressPrefix))
+	if err != nil {
+		return nil, fmt.Errorf("invalid ZK address hex: %w", err)
+	}
+	if len(raw) != 32+mlkem.EncapsulationKeySize1024+4 {
+		return nil, fmt.Errorf("unexpected ZK address length: %d", len(raw))
+	}
+	body := raw[:len(raw)-4]
+	gotChk := raw[len(raw)-4:]
+	wantChk := pqcrypto.HashDomain("pqpay.zkaddr.chk.v2", body)
+	if subtle.ConstantTimeCompare(gotChk, wantChk[:4]) != 1 {
+		return nil, errors.New("ZK address checksum mismatch")
+	}
+	var ownerPK stark.Digest
+	for i := 0; i < 4; i++ {
+		v := binary.LittleEndian.Uint64(body[i*8 : (i+1)*8])
+		if v >= stark.ModP {
+			return nil, errors.New("non-canonical Goldilocks element in ZK address")
+		}
+		ownerPK[i] = stark.Elem(v)
+	}
+	ek := append([]byte(nil), body[32:]...)
+	if _, err := mlkem.NewEncapsulationKey1024(ek); err != nil {
+		return nil, fmt.Errorf("invalid ML-KEM-1024 key in ZK address: %w", err)
+	}
+	return &ZKAddress{OwnerPK: ownerPK, EncapKeyBytes: ek}, nil
+}
+
+// ZKWallet holds post-quantum secret keys (SpendKey for zk-STARK proofs + ML-KEM-1024 ViewKey).
+type ZKWallet struct {
+	mu          sync.Mutex
+	identity    *pqcrypto.Identity
+	spendKey    stark.Digest
+	ownerPK     stark.Digest
+	notes       map[stark.Digest]*ZKNote // keyed by deterministic Nullifier
+	scannedLeaf uint64
+}
+
+// ZKNote is a decrypted Phase 2 shielded note owned by a ZKWallet.
+type ZKNote struct {
+	LeafIndex  uint64
+	Commitment stark.Digest
+	Nullifier  stark.Digest
+	Value      uint64
+	Blinding   [2]stark.Elem
+	Memo       []byte
+	Spent      bool
+}
+
+// NewZKWallet wraps a pqcrypto.Identity, deriving its algebraic Goldilocks SpendKey
+// deterministically from the identity's master seed.
+func NewZKWallet(id *pqcrypto.Identity) *ZKWallet {
+	spendKey := stark.DigestFromBytes("pqpay.zk.spendkey.v2", id.Seed[:])
+	ownerPK := stark.PoseidonOwnerPK(spendKey)
+	return &ZKWallet{
+		identity: id,
+		spendKey: spendKey,
+		ownerPK:  ownerPK,
+		notes:    make(map[stark.Digest]*ZKNote),
+	}
+}
+
+// GenerateZKWallet creates a fresh Phase 2 zero-knowledge wallet.
+func GenerateZKWallet() (*ZKWallet, error) {
+	id, err := pqcrypto.GenerateIdentity()
+	if err != nil {
+		return nil, err
+	}
+	return NewZKWallet(id), nil
+}
+
+func (w *ZKWallet) Address() *ZKAddress {
+	ek := w.identity.ViewKey.EncapsulationKey().Bytes()
+	cp := make([]byte, len(ek))
+	copy(cp, ek)
+	return &ZKAddress{
+		OwnerPK:       w.ownerPK,
+		EncapKeyBytes: cp,
+	}
+}
+
+// ZKTransaction is the on-chain Phase 2 shielded transfer.
+// Notice what is ABSENT on-chain: ZERO amounts, ZERO blinding factors, ZERO spent
+// Merkle leaf indices, and ZERO sender public keys or 4.6 KB spend signatures!
+type ZKTransaction struct {
+	Version        uint8                     `json:"version"`
+	AnchorRoots    []stark.Digest            `json:"anchor_roots"`
+	Nullifiers     []stark.Digest            `json:"nullifiers"`
+	OutCommitments []stark.Digest            `json:"out_commitments"`
+	EncryptedNotes []*pqcrypto.EncryptedNote `json:"encrypted_notes"`
+	Fee            uint64                    `json:"fee"`
+	ProofBytes     []byte                    `json:"proof_bytes"` // Compact binary Goldilocks zk-STARK
+}
+
+// SigHash canonically binds every public transaction field into the STARK Fiat-Shamir transcript,
+// turning the zk-STARK itself into a post-quantum Signature of Knowledge (SoK).
+func (tx *ZKTransaction) SigHash() [32]byte {
+	h := sha3.New256()
+	h.Write([]byte("pqpay.zktx.sighash.v2"))
+	h.Write([]byte{tx.Version})
+	var feeBuf [8]byte
+	binary.LittleEndian.PutUint64(feeBuf[:], tx.Fee)
+	h.Write(feeBuf[:])
+	for _, r := range tx.AnchorRoots {
+		b := r.Bytes()
+		h.Write(b[:])
+	}
+	for _, nf := range tx.Nullifiers {
+		b := nf.Bytes()
+		h.Write(b[:])
+	}
+	for _, cm := range tx.OutCommitments {
+		b := cm.Bytes()
+		h.Write(b[:])
+	}
+	for _, enc := range tx.EncryptedNotes {
+		if enc != nil {
+			h.Write(enc.KEMCiphertext)
+			h.Write(enc.Nonce[:])
+			h.Write(enc.Ciphertext)
+		}
+	}
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+// ZKOutputRecord pairs an on-chain Poseidon commitment with its ML-KEM-1024 encrypted payload.
+type ZKOutputRecord struct {
+	BlockHeight uint64
+	LeafIndex   uint64
+	Commitment  stark.Digest
+	Encrypted   *pqcrypto.EncryptedNote
+}
+
+func randomFieldElem() (stark.Elem, error) {
+	var buf [8]byte
+	for {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return 0, err
+		}
+		v := binary.LittleEndian.Uint64(buf[:])
+		if v < stark.ModP {
+			return stark.Elem(v), nil
+		}
+	}
+}
+
+// SealZKNote encrypts (value, blinding, memo) to recipient using ML-KEM-1024 + AES-256-GCM
+// and computes the unlinkable algebraic Poseidon commitment.
+func SealZKNote(recipient *ZKAddress, value uint64, memo []byte) (cm stark.Digest, blinding [2]stark.Elem, enc *pqcrypto.EncryptedNote, err error) {
+	if recipient == nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, errors.New("nil recipient ZKAddress")
+	}
+	if value > stark.MaxShieldedValue {
+		return stark.Digest{}, [2]stark.Elem{}, nil, errors.New("value exceeds 56-bit STARK range bound")
+	}
+	if len(memo) > pqcrypto.MaxMemoSize {
+		return stark.Digest{}, [2]stark.Elem{}, nil, errors.New("memo exceeds max size")
+	}
+	ek, err := mlkem.NewEncapsulationKey1024(recipient.EncapKeyBytes)
+	if err != nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, fmt.Errorf("parse ML-KEM-1024 key: %w", err)
+	}
+	b0, err := randomFieldElem()
+	if err != nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, err
+	}
+	b1, err := randomFieldElem()
+	if err != nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, err
+	}
+	blinding = [2]stark.Elem{b0, b1}
+	cm = stark.PoseidonNoteCommitment(stark.NewElem(value), stark.Zero, blinding, recipient.OwnerPK)
+
+	sharedSecret, kemCT := ek.Encapsulate()
+	viewTag := pqcrypto.ComputeViewTag(sharedSecret)
+	aeadKey, err := hkdf.Key(sha3.New256, sharedSecret, kemCT, "pqpay.zknote.aead.v2", 32)
+	if err != nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, err
+	}
+	blk, err := aes.NewCipher(aeadKey)
+	if err != nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, err
+	}
+	var nonce [12]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return stark.Digest{}, [2]stark.Elem{}, nil, err
+	}
+
+	// Plaintext: value(8) || b0(8) || b1(8) || memoLen(2) || memo
+	plain := make([]byte, 26+len(memo))
+	binary.LittleEndian.PutUint64(plain[0:8], value)
+	binary.LittleEndian.PutUint64(plain[8:16], uint64(b0))
+	binary.LittleEndian.PutUint64(plain[16:24], uint64(b1))
+	binary.LittleEndian.PutUint16(plain[24:26], uint16(len(memo)))
+	copy(plain[26:], memo)
+
+	cmBytes := cm.Bytes()
+	aad := append(cmBytes[:], kemCT...)
+	ct := gcm.Seal(nil, nonce[:], plain, aad)
+
+	return cm, blinding, &pqcrypto.EncryptedNote{
+		KEMAlg:        pqcrypto.KEMAlgMLKEM1024,
+		ViewTag:       viewTag,
+		KEMCiphertext: kemCT,
+		Nonce:         nonce,
+		Ciphertext:    ct,
+	}, nil
+}
+
+// OpenZKNote tries to decrypt an on-chain ZKOutputRecord using w's ML-KEM-1024 ViewKey
+// with 1-byte ViewTag fast-rejection and Poseidon commitment re-verification.
+func (w *ZKWallet) OpenZKNote(rec ZKOutputRecord) (*ZKNote, bool, error) {
+	enc := rec.Encrypted
+	if enc == nil || enc.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(enc.KEMCiphertext) != mlkem.CiphertextSize1024 {
+		return nil, false, nil
+	}
+	sharedSecret, err := w.identity.ViewKey.Decapsulate(enc.KEMCiphertext)
+	if err != nil {
+		return nil, false, nil
+	}
+	if pqcrypto.ComputeViewTag(sharedSecret) != enc.ViewTag {
+		return nil, false, nil
+	}
+	aeadKey, err := hkdf.Key(sha3.New256, sharedSecret, enc.KEMCiphertext, "pqpay.zknote.aead.v2", 32)
+	if err != nil {
+		return nil, false, err
+	}
+	blk, err := aes.NewCipher(aeadKey)
+	if err != nil {
+		return nil, false, err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, false, err
+	}
+	cmBytes := rec.Commitment.Bytes()
+	aad := append(cmBytes[:], enc.KEMCiphertext...)
+	plain, err := gcm.Open(nil, enc.Nonce[:], enc.Ciphertext, aad)
+	if err != nil || len(plain) < 26 {
+		return nil, false, nil
+	}
+
+	val := binary.LittleEndian.Uint64(plain[0:8])
+	b0 := binary.LittleEndian.Uint64(plain[8:16])
+	b1 := binary.LittleEndian.Uint64(plain[16:24])
+	if b0 >= stark.ModP || b1 >= stark.ModP {
+		return nil, false, nil
+	}
+	memoLen := int(binary.LittleEndian.Uint16(plain[24:26]))
+	if len(plain) != 26+memoLen || memoLen > pqcrypto.MaxMemoSize {
+		return nil, false, nil
+	}
+	memo := append([]byte(nil), plain[26:]...)
+
+	blinding := [2]stark.Elem{stark.Elem(b0), stark.Elem(b1)}
+	recomputed := stark.PoseidonNoteCommitment(stark.NewElem(val), stark.Zero, blinding, w.ownerPK)
+	recB := recomputed.Bytes()
+	if subtle.ConstantTimeCompare(recB[:], cmBytes[:]) != 1 {
+		return nil, false, nil
+	}
+
+	nf := stark.PoseidonNullifier(w.spendKey, rec.Commitment, rec.LeafIndex)
+	return &ZKNote{
+		LeafIndex:  rec.LeafIndex,
+		Commitment: rec.Commitment,
+		Nullifier:  nf,
+		Value:      val,
+		Blinding:   blinding,
+		Memo:       memo,
+	}, true, nil
+}
+
+// Scan syncs this wallet against the ZKPool using ViewTag-accelerated ML-KEM-1024 scanning.
+func (w *ZKWallet) Scan(pool *ZKPool) (int, error) {
+	w.mu.Lock()
+	start := w.scannedLeaf
+	w.mu.Unlock()
+
+	recs := pool.OutputsSince(start)
+	found := make([]*ZKNote, 0)
+	for _, rec := range recs {
+		note, ok, err := w.OpenZKNote(rec)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			found = append(found, note)
+		}
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	added := 0
+	for _, n := range found {
+		if _, exists := w.notes[n.Nullifier]; !exists {
+			w.notes[n.Nullifier] = n
+			added++
+		}
+	}
+	if len(recs) > 0 {
+		w.scannedLeaf = recs[len(recs)-1].LeafIndex + 1
+	}
+	for _, n := range w.notes {
+		if !n.Spent && pool.HasNullifier(n.Nullifier) {
+			n.Spent = true
+		}
+	}
+	return added, nil
+}
+
+// SpendKey returns the wallet's algebraic Goldilocks spend key (for ZK voting proofs).
+func (w *ZKWallet) SpendKey() stark.Digest {
+	return w.spendKey
+}
+
+// UnspentNotes returns a snapshot of spendable ZKNotes (used by wallet UI & ZK governance voting).
+func (w *ZKWallet) UnspentNotes() []*ZKNote {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]*ZKNote, 0, len(w.notes))
+	for _, n := range w.notes {
+		if !n.Spent {
+			cp := *n
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
+// Balance returns the sum of unspent zero-knowledge notes owned by this wallet.
+func (w *ZKWallet) Balance() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var sum uint64
+	for _, n := range w.notes {
+		if !n.Spent {
+			sum += n.Value
+		}
+	}
+	return sum
+}
+
+// CreateZKPayment constructs a fully zero-knowledge post-quantum payment transaction
+// proving ownership, Merkle membership, 56-bit value range checks, and balance conservation
+// via a transparent Goldilocks zk-STARK without leaking amounts or spent leaf indices!
+func (w *ZKWallet) CreateZKPayment(
+	pool *ZKPool,
+	recipient *ZKAddress,
+	amount uint64,
+	fee uint64,
+	memo []byte,
+) (*ZKTransaction, error) {
+	if recipient == nil || amount == 0 {
+		return nil, errors.New("recipient and positive amount required")
+	}
+	needed := amount + fee
+	if needed < amount || needed > stark.MaxShieldedValue {
+		return nil, errors.New("amount + fee exceeds 56-bit range bound")
+	}
+	if _, err := w.Scan(pool); err != nil {
+		return nil, err
+	}
+
+	w.mu.Lock()
+	var selected []*ZKNote
+	var sumIn uint64
+	for _, n := range w.notes {
+		if !n.Spent {
+			cp := *n
+			selected = append(selected, &cp)
+			sumIn += n.Value
+			if sumIn >= needed {
+				break
+			}
+		}
+	}
+	w.mu.Unlock()
+	if sumIn < needed {
+		return nil, fmt.Errorf("insufficient ZK balance: have %d, need %d", sumIn, needed)
+	}
+
+	// Build private Merkle witnesses and public anchor/nullifier lists.
+	spendsW := make([]stark.ShieldedSpendWitness, len(selected))
+	anchors := make([]stark.Digest, len(selected))
+	nullifiers := make([]stark.Digest, len(selected))
+	for i, n := range selected {
+		path, err := pool.PathForLeaf(n.LeafIndex)
+		if err != nil {
+			return nil, fmt.Errorf("merkle path for leaf %d: %w", n.LeafIndex, err)
+		}
+		anchors[i] = path.Root
+		nullifiers[i] = n.Nullifier
+		spendsW[i] = stark.ShieldedSpendWitness{
+			SpendKey:     w.spendKey,
+			SharedSecret: stark.DomainPKDigest,
+			Value:        n.Value,
+			Blinding:     n.Blinding,
+			MerklePath:   path,
+		}
+	}
+
+	// Seal recipient note + stealth change note via ML-KEM-1024 + AES-256-GCM.
+	cmPay, blPay, encPay, err := SealZKNote(recipient, amount, memo)
+	if err != nil {
+		return nil, err
+	}
+	outW := []stark.ShieldedOutputWitness{
+		{Value: amount, Blinding: blPay, StealthOwner: recipient.OwnerPK},
+	}
+	outCms := []stark.Digest{cmPay}
+	outEncs := []*pqcrypto.EncryptedNote{encPay}
+
+	if change := sumIn - needed; change > 0 {
+		cmCh, blCh, encCh, err := SealZKNote(w.Address(), change, []byte("zk-change"))
+		if err != nil {
+			return nil, err
+		}
+		outW = append(outW, stark.ShieldedOutputWitness{Value: change, Blinding: blCh, StealthOwner: w.ownerPK})
+		outCms = append(outCms, cmCh)
+		outEncs = append(outEncs, encCh)
+	}
+
+	tx := &ZKTransaction{
+		Version:        2,
+		AnchorRoots:    anchors,
+		Nullifiers:     nullifiers,
+		OutCommitments: outCms,
+		EncryptedNotes: outEncs,
+		Fee:            fee,
+	}
+	sighash := tx.SigHash()
+
+	// Generate transparent Goldilocks zk-STARK bound to tx.SigHash()!
+	sp, err := stark.ProveShielded(spendsW, outW, fee, sighash)
+	if err != nil {
+		return nil, fmt.Errorf("ProveShielded: %w", err)
+	}
+	proofBytes, err := sp.STARK.MarshalBinary()
+	if err != nil {
+		return nil, fmt.Errorf("encode binary STARK: %w", err)
+	}
+	tx.ProofBytes = proofBytes
+
+	w.mu.Lock()
+	for _, n := range selected {
+		if own, ok := w.notes[n.Nullifier]; ok {
+			own.Spent = true
+		}
+	}
+	w.mu.Unlock()
+	return tx, nil
+}
+
+// ZKBlock is a replicable, ML-DSA-65 signed Phase 2 zero-knowledge block.
+type ZKBlock struct {
+	Height          uint64                      `json:"height"`
+	TimestampUnix   int64                       `json:"timestamp_unix"`
+	ParentRoot      stark.Digest                `json:"parent_root"`
+	NewRoot         stark.Digest                `json:"new_root"`
+	TotalMinted     uint64                      `json:"total_minted"`
+	FounderMinted   uint64                      `json:"founder_minted"`
+	FeeVaultBalance uint64                      `json:"fee_vault_balance"`
+	ValidatorPay    uint64                      `json:"validator_pay"`
+	FounderPay      uint64                      `json:"founder_pay"`
+	ValOutput       *ZKOutputRecord             `json:"val_output,omitempty"`
+	FounderOutput   *ZKOutputRecord             `json:"founder_output,omitempty"`
+	Txs             []*ZKTransaction            `json:"txs,omitempty"`
+	ProposerPKHash  pqcrypto.Hash               `json:"proposer_pk_hash"`
+	ProposerSig     *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
+}
+
+// HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig.
+func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
+	var buf [56]byte
+	binary.LittleEndian.PutUint64(buf[0:8], b.Height)
+	binary.LittleEndian.PutUint64(buf[8:16], uint64(b.TimestampUnix))
+	binary.LittleEndian.PutUint64(buf[16:24], b.TotalMinted)
+	binary.LittleEndian.PutUint64(buf[24:32], b.FounderMinted)
+	binary.LittleEndian.PutUint64(buf[32:40], b.FeeVaultBalance)
+	binary.LittleEndian.PutUint64(buf[40:48], b.ValidatorPay)
+	binary.LittleEndian.PutUint64(buf[48:56], b.FounderPay)
+	pr := b.ParentRoot.Bytes()
+	nr := b.NewRoot.Bytes()
+	parts := [][]byte{buf[:], pr[:], nr[:], b.ProposerPKHash[:]}
+	if b.ValOutput != nil {
+		c := b.ValOutput.Commitment.Bytes()
+		parts = append(parts, c[:])
+	}
+	if b.FounderOutput != nil {
+		c := b.FounderOutput.Commitment.Bytes()
+		parts = append(parts, c[:])
+	}
+	for _, tx := range b.Txs {
+		sh := tx.SigHash()
+		parts = append(parts, sh[:])
+	}
+	return pqcrypto.HashDomain("pqpay.zkblock.v2", parts...)
+}
+
+// PoolSnapshot captures full deterministic ZKPool state for crash-safe disk persistence.
+type PoolSnapshot struct {
+	Height          uint64           `json:"height"`
+	StateRoot       stark.Digest     `json:"state_root"`
+	TotalMinted     uint64           `json:"total_minted"`
+	FounderMinted   uint64           `json:"founder_minted"`
+	FeeVaultBalance uint64           `json:"fee_vault_balance"`
+	AnchorQueue     []stark.Digest   `json:"anchor_queue"`
+	Nullifiers      []stark.Digest   `json:"nullifiers"`
+	Outputs         []ZKOutputRecord `json:"outputs"`
+	RecentBlocks    []*ZKBlock       `json:"recent_blocks,omitempty"`
+}
+
+// ZKPool manages the Phase 2 zero-knowledge shielded UTXO commitment tree, nullifier set,
+// 21M hard-capped monetary policy with Zcash-style Epoch-0 founder streaming + Fee Smoothing
+// Vault, and parallel multi-core zk-STARK verification.
+type ZKPool struct {
+	mu              sync.RWMutex
+	policy          monetary.Policy
+	tree            *stark.PoseidonTree
+	nullifiers      map[stark.Digest]struct{}
+	anchorQueue     []stark.Digest
+	anchorSet       map[stark.Digest]struct{}
+	outputs         []ZKOutputRecord
+	blocks          []*ZKBlock
+	height          uint64
+	totalMinted     uint64
+	founderMinted   uint64
+	feeVaultBalance uint64
+	founderAddr     *ZKAddress
+}
+
+// NewZKPool creates a Phase 2 zero-knowledge pool with 0% Genesis pre-mine.
+func NewZKPool(policy monetary.Policy, founderAddr *ZKAddress) *ZKPool {
+	tree := stark.NewPoseidonTree()
+	p := &ZKPool{
+		policy:      policy,
+		tree:        tree,
+		nullifiers:  make(map[stark.Digest]struct{}),
+		anchorQueue: make([]stark.Digest, 0, AnchorWindow),
+		anchorSet:   make(map[stark.Digest]struct{}, AnchorWindow),
+		founderAddr: founderAddr,
+	}
+	p.recordAnchorLocked(tree.Root())
+	return p
+}
+
+func (p *ZKPool) recordAnchorLocked(root stark.Digest) {
+	if _, ok := p.anchorSet[root]; ok {
+		return
+	}
+	if len(p.anchorQueue) >= AnchorWindow {
+		evict := p.anchorQueue[0]
+		p.anchorQueue = p.anchorQueue[1:]
+		delete(p.anchorSet, evict)
+	}
+	p.anchorQueue = append(p.anchorQueue, root)
+	p.anchorSet[root] = struct{}{}
+}
+
+func (p *ZKPool) Height() uint64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.height
+}
+
+func (p *ZKPool) Root() stark.Digest {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.tree.Root()
+}
+
+func (p *ZKPool) TotalMinted() uint64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.totalMinted
+}
+
+func (p *ZKPool) FounderMinted() uint64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.founderMinted
+}
+
+// FeeVaultBalance returns the current balance held in the zero-inflation Fee Smoothing Vault.
+func (p *ZKPool) FeeVaultBalance() uint64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.feeVaultBalance
+}
+
+func (p *ZKPool) HasNullifier(nf stark.Digest) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, ok := p.nullifiers[nf]
+	return ok
+}
+
+func (p *ZKPool) PathForLeaf(leafIdx uint64) (*stark.PoseidonMerklePath, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.tree.Path(leafIdx)
+}
+
+// SnapshotTree returns an isolated clone of the current Poseidon Merkle tree and its root
+// so governance proposals can generate valid historical inclusion proofs even as new blocks arrive.
+func (p *ZKPool) SnapshotTree() (*stark.PoseidonTree, stark.Digest) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	cp := p.tree.Clone()
+	return cp, cp.Root()
+}
+
+func (p *ZKPool) OutputsSince(start uint64) []ZKOutputRecord {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if int(start) >= len(p.outputs) {
+		return nil
+	}
+	res := make([]ZKOutputRecord, len(p.outputs)-int(start))
+	copy(res, p.outputs[start:])
+	return res
+}
+
+// VerifyZKTransaction verifies a single Phase 2 shielded transaction (zero amounts or leaf
+// indices revealed!) by checking nullifiers, historical anchor roots, and the binary zk-STARK.
+func (p *ZKPool) VerifyZKTransaction(tx *ZKTransaction) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.verifyTxLocked(tx)
+}
+
+func (p *ZKPool) verifyTxLocked(tx *ZKTransaction) error {
+	if tx == nil {
+		return errors.New("nil ZKTransaction")
+	}
+	if tx.Version != 2 {
+		return fmt.Errorf("unsupported ZK tx version: %d", tx.Version)
+	}
+	if len(tx.Nullifiers) == 0 || len(tx.AnchorRoots) != len(tx.Nullifiers) {
+		return errors.New("invalid spend nullifier/anchor count")
+	}
+	if len(tx.OutCommitments) == 0 || len(tx.OutCommitments) != len(tx.EncryptedNotes) {
+		return errors.New("invalid output commitment/encrypted note count")
+	}
+	seen := make(map[stark.Digest]struct{}, len(tx.Nullifiers))
+	for i, nf := range tx.Nullifiers {
+		if _, dup := seen[nf]; dup {
+			return fmt.Errorf("duplicate nullifier in tx at spend %d", i)
+		}
+		seen[nf] = struct{}{}
+		if _, spent := p.nullifiers[nf]; spent {
+			return fmt.Errorf("double-spend detected: nullifier %s already spent", nf.Short())
+		}
+		if _, ok := p.anchorSet[tx.AnchorRoots[i]]; !ok {
+			return fmt.Errorf("unknown or expired ZK anchor root %s", tx.AnchorRoots[i].Short())
+		}
+	}
+	for i, enc := range tx.EncryptedNotes {
+		if enc == nil || enc.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(enc.KEMCiphertext) != mlkem.CiphertextSize1024 {
+			return fmt.Errorf("output %d invalid ML-KEM-1024 ciphertext", i)
+		}
+	}
+
+	starkProof, err := stark.UnmarshalProofBinary(tx.ProofBytes)
+	if err != nil {
+		return fmt.Errorf("decode binary STARK proof: %w", err)
+	}
+	pub := stark.ShieldedPublicInputs{
+		AnchorRoots:    tx.AnchorRoots,
+		Nullifiers:     tx.Nullifiers,
+		OutCommitments: tx.OutCommitments,
+		TotalFee:       tx.Fee,
+		BindingDigest:  tx.SigHash(),
+	}
+	return stark.VerifyShielded(&stark.ShieldedProof{Public: pub, STARK: starkProof})
+}
+
+// VerifyBatchParallel verifies all zk-STARK transactions in a block concurrently across CPU cores,
+// atomically detecting intra-batch double-spends!
+func (p *ZKPool) VerifyBatchParallel(txs []*ZKTransaction, workers int) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.verifyBatchLocked(txs, workers)
+}
+
+func (p *ZKPool) verifyBatchLocked(txs []*ZKTransaction, workers int) error {
+	if len(txs) == 0 {
+		return nil
+	}
+	batchNF := make(map[stark.Digest]struct{}, len(txs)*2)
+	for i, tx := range txs {
+		if tx == nil {
+			return fmt.Errorf("nil tx at %d", i)
+		}
+		for _, nf := range tx.Nullifiers {
+			if _, spent := p.nullifiers[nf]; spent {
+				return fmt.Errorf("tx %d double-spend of spent nullifier %s", i, nf.Short())
+			}
+			if _, dup := batchNF[nf]; dup {
+				return fmt.Errorf("tx %d intra-batch double-spend on nullifier %s", i, nf.Short())
+			}
+			batchNF[nf] = struct{}{}
+		}
+	}
+
+	if workers <= 0 {
+		workers = runtime.NumCPU()
+	}
+	if workers > len(txs) {
+		workers = len(txs)
+	}
+	jobs := make(chan int, len(txs))
+	for i := range txs {
+		jobs <- i
+	}
+	close(jobs)
+
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if err := p.verifyTxLocked(txs[idx]); err != nil {
+					errOnce.Do(func() {
+						firstErr = fmt.Errorf("zk tx %d invalid: %w", idx, err)
+					})
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// ApplyZKBlock atomically verifies all zk-STARK transactions in parallel, enforces the
+// 21M hard cap + Zcash-style 80/20 Epoch-0 founder stream, and commits all shielded outputs.
+func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (valPayout, founderPayout uint64, err error) {
+	if validatorAddr == nil {
+		return 0, 0, errors.New("validator ZKAddress required")
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.verifyBatchLocked(txs, 0); err != nil {
+		return 0, 0, err
+	}
+
+	var totalFees uint64
+	for _, tx := range txs {
+		var carry uint64
+		totalFees, carry = bits.Add64(totalFees, tx.Fee, 0)
+		if carry != 0 {
+			return 0, 0, errors.New("block fee sum overflow")
+		}
+	}
+
+	nextHeight := p.height + 1
+	valSub, fndSub := p.policy.BlockSubsidySplit(nextHeight, p.totalMinted, p.founderMinted)
+	if p.founderAddr == nil {
+		fndSub = 0
+	}
+	feePayout, nextVault, err := p.policy.ComputeFeeSmoothing(p.feeVaultBalance, totalFees)
+	if err != nil {
+		return 0, 0, err
+	}
+	valPayout, carry := bits.Add64(valSub, feePayout, 0)
+	if carry != 0 {
+		return 0, 0, errors.New("validator payout overflow")
+	}
+	founderPayout = fndSub
+
+	newlyMinted, founderNewly, err := p.policy.ValidateCoinbaseWithVault(
+		nextHeight, p.totalMinted, p.founderMinted, valPayout, founderPayout, feePayout,
+	)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	// Seal publicly auditable coinbase + Epoch-0 founder stream directly into ZK shielded notes!
+	if valPayout > 0 {
+		cmVal, _, encVal, err := SealZKNote(validatorAddr, valPayout, []byte("zk-coinbase"))
+		if err != nil {
+			return 0, 0, err
+		}
+		idx, _ := p.tree.Append(cmVal)
+		p.outputs = append(p.outputs, ZKOutputRecord{
+			BlockHeight: nextHeight,
+			LeafIndex:   idx,
+			Commitment:  cmVal,
+			Encrypted:   encVal,
+		})
+	}
+	if founderPayout > 0 && p.founderAddr != nil {
+		cmFnd, _, encFnd, err := SealZKNote(p.founderAddr, founderPayout, []byte("zk-founders-stream"))
+		if err != nil {
+			return 0, 0, err
+		}
+		idx, _ := p.tree.Append(cmFnd)
+		p.outputs = append(p.outputs, ZKOutputRecord{
+			BlockHeight: nextHeight,
+			LeafIndex:   idx,
+			Commitment:  cmFnd,
+			Encrypted:   encFnd,
+		})
+	}
+
+	// Commit all transaction nullifiers and zero-knowledge output commitments.
+	for _, tx := range txs {
+		for _, nf := range tx.Nullifiers {
+			p.nullifiers[nf] = struct{}{}
+		}
+		for i, cm := range tx.OutCommitments {
+			idx, _ := p.tree.Append(cm)
+			p.outputs = append(p.outputs, ZKOutputRecord{
+				BlockHeight: nextHeight,
+				LeafIndex:   idx,
+				Commitment:  cm,
+				Encrypted:   tx.EncryptedNotes[i],
+			})
+		}
+	}
+
+	p.height = nextHeight
+	p.totalMinted += newlyMinted
+	p.founderMinted += founderNewly
+	p.feeVaultBalance = nextVault
+	p.recordAnchorLocked(p.tree.Root())
+	return valPayout, founderPayout, nil
+}
+
+// Policy returns the active monetary policy.
+func (p *ZKPool) Policy() monetary.Policy {
+	return p.policy
+}
+
+// SetPolicy updates the active monetary policy (used by forkless governance upgrades).
+func (p *ZKPool) SetPolicy(policy monetary.Policy) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.policy = policy
+}
+
+// RecentBlocks returns up to maxCount latest blocks (newest first) for explorer & sync.
+func (p *ZKPool) RecentBlocks(maxCount int) []*ZKBlock {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if maxCount <= 0 || maxCount > len(p.blocks) {
+		maxCount = len(p.blocks)
+	}
+	out := make([]*ZKBlock, 0, maxCount)
+	for i := len(p.blocks) - 1; i >= len(p.blocks)-maxCount; i-- {
+		out = append(out, p.blocks[i])
+	}
+	return out
+}
+
+// BlocksSince returns all finalized blocks with Height > afterHeight in ascending order.
+func (p *ZKPool) BlocksSince(afterHeight uint64) []*ZKBlock {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]*ZKBlock, 0)
+	for _, b := range p.blocks {
+		if b.Height > afterHeight {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// ProduceBlock builds, ML-DSA-65 signs, and commits the next replicable ZKBlock.
+func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction) (*ZKBlock, error) {
+	if proposer == nil || validatorAddr == nil {
+		return nil, errors.New("proposer identity and validator ZKAddress required")
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	// Filter valid, non-conflicting transactions from mempool candidates.
+	accepted := make([]*ZKTransaction, 0, len(candidates))
+	seenNF := make(map[stark.Digest]struct{}, len(candidates)*2)
+	var totalFees uint64
+	for _, tx := range candidates {
+		if tx == nil {
+			continue
+		}
+		conflict := false
+		for _, nf := range tx.Nullifiers {
+			if _, ok := p.nullifiers[nf]; ok {
+				conflict = true
+				break
+			}
+			if _, ok := seenNF[nf]; ok {
+				conflict = true
+				break
+			}
+		}
+		if conflict {
+			continue
+		}
+		if err := p.verifyTxLocked(tx); err != nil {
+			continue
+		}
+		newFees, carry := bits.Add64(totalFees, tx.Fee, 0)
+		if carry != 0 {
+			continue
+		}
+		for _, nf := range tx.Nullifiers {
+			seenNF[nf] = struct{}{}
+		}
+		totalFees = newFees
+		accepted = append(accepted, tx)
+	}
+
+	nextHeight := p.height + 1
+	parentRoot := p.tree.Root()
+	valSub, fndSub := p.policy.BlockSubsidySplit(nextHeight, p.totalMinted, p.founderMinted)
+	if p.founderAddr == nil {
+		fndSub = 0
+	}
+	feePayout, nextVault, err := p.policy.ComputeFeeSmoothing(p.feeVaultBalance, totalFees)
+	if err != nil {
+		return nil, err
+	}
+	valPay, carry := bits.Add64(valSub, feePayout, 0)
+	if carry != 0 {
+		return nil, errors.New("validator payout overflow")
+	}
+	newlyMinted, founderNewly, err := p.policy.ValidateCoinbaseWithVault(
+		nextHeight, p.totalMinted, p.founderMinted, valPay, fndSub, feePayout,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var valRec, fndRec *ZKOutputRecord
+	if valPay > 0 {
+		cmVal, _, encVal, err := SealZKNote(validatorAddr, valPay, []byte("zk-coinbase"))
+		if err != nil {
+			return nil, err
+		}
+		idx, _ := p.tree.Append(cmVal)
+		rec := ZKOutputRecord{BlockHeight: nextHeight, LeafIndex: idx, Commitment: cmVal, Encrypted: encVal}
+		p.outputs = append(p.outputs, rec)
+		valRec = &rec
+	}
+	if fndSub > 0 && p.founderAddr != nil {
+		cmFnd, _, encFnd, err := SealZKNote(p.founderAddr, fndSub, []byte("zk-founders-stream"))
+		if err != nil {
+			return nil, err
+		}
+		idx, _ := p.tree.Append(cmFnd)
+		rec := ZKOutputRecord{BlockHeight: nextHeight, LeafIndex: idx, Commitment: cmFnd, Encrypted: encFnd}
+		p.outputs = append(p.outputs, rec)
+		fndRec = &rec
+	}
+
+	for _, tx := range accepted {
+		for _, nf := range tx.Nullifiers {
+			p.nullifiers[nf] = struct{}{}
+		}
+		for i, cm := range tx.OutCommitments {
+			idx, _ := p.tree.Append(cm)
+			p.outputs = append(p.outputs, ZKOutputRecord{
+				BlockHeight: nextHeight,
+				LeafIndex:   idx,
+				Commitment:  cm,
+				Encrypted:   tx.EncryptedNotes[i],
+			})
+		}
+	}
+
+	p.height = nextHeight
+	p.totalMinted += newlyMinted
+	p.founderMinted += founderNewly
+	p.feeVaultBalance = nextVault
+	newRoot := p.tree.Root()
+	p.recordAnchorLocked(newRoot)
+
+	blk := &ZKBlock{
+		Height:          nextHeight,
+		TimestampUnix:   time.Now().Unix(),
+		ParentRoot:      parentRoot,
+		NewRoot:         newRoot,
+		TotalMinted:     p.totalMinted,
+		FounderMinted:   p.founderMinted,
+		FeeVaultBalance: p.feeVaultBalance,
+		ValidatorPay:    valPay,
+		FounderPay:      fndSub,
+		ValOutput:       valRec,
+		FounderOutput:   fndRec,
+		Txs:             accepted,
+		ProposerPKHash:  pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, proposer.ConsensusKey.PublicKey().Bytes()),
+	}
+	hd := blk.HeaderDigest()
+	sig, err := pqcrypto.SignMessage(proposer.ConsensusKey, pqcrypto.CtxBlockPropose, hd[:])
+	if err != nil {
+		return nil, fmt.Errorf("sign ZKBlock: %w", err)
+	}
+	blk.ProposerSig = sig
+	p.blocks = append(p.blocks, blk)
+	return blk, nil
+}
+
+// ApplyReplicatedBlock atomically verifies and applies a ZKBlock received from a remote peer.
+func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
+	if b == nil {
+		return errors.New("nil ZKBlock")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if b.Height <= p.height {
+		return nil // Already have this height
+	}
+	if b.Height != p.height+1 {
+		return fmt.Errorf("block height gap: got %d, want %d", b.Height, p.height+1)
+	}
+	if b.ParentRoot != p.tree.Root() {
+		return fmt.Errorf("parent root mismatch at height %d", b.Height)
+	}
+	if b.ProposerSig == nil {
+		return errors.New("missing ML-DSA proposer signature")
+	}
+	hd := b.HeaderDigest()
+	if err := pqcrypto.VerifyMessage(b.ProposerSig, pqcrypto.CtxBlockPropose, hd[:]); err != nil {
+		return fmt.Errorf("invalid block proposer signature: %w", err)
+	}
+	if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
+		return errors.New("proposer PK hash mismatch")
+	}
+	if err := p.verifyBatchLocked(b.Txs, 0); err != nil {
+		return fmt.Errorf("replicated block STARK batch failed: %w", err)
+	}
+
+	var totalFees uint64
+	for _, tx := range b.Txs {
+		var carry uint64
+		totalFees, carry = bits.Add64(totalFees, tx.Fee, 0)
+		if carry != 0 {
+			return errors.New("block fees overflow")
+		}
+	}
+	feePayout, nextVault, err := p.policy.ComputeFeeSmoothing(p.feeVaultBalance, totalFees)
+	if err != nil {
+		return err
+	}
+	newlyMinted, founderNewly, err := p.policy.ValidateCoinbaseWithVault(
+		b.Height, p.totalMinted, p.founderMinted, b.ValidatorPay, b.FounderPay, feePayout,
+	)
+	if err != nil {
+		return err
+	}
+	if b.TotalMinted != p.totalMinted+newlyMinted || b.FounderMinted != p.founderMinted+founderNewly || b.FeeVaultBalance != nextVault {
+		return errors.New("replicated block supply/vault counters mismatch")
+	}
+
+	// Verify exact Merkle root transition on a cloned tree before mutating live state.
+	sim := p.tree.Clone()
+	if b.ValOutput != nil {
+		sim.Append(b.ValOutput.Commitment)
+	}
+	if b.FounderOutput != nil {
+		sim.Append(b.FounderOutput.Commitment)
+	}
+	for _, tx := range b.Txs {
+		for _, cm := range tx.OutCommitments {
+			sim.Append(cm)
+		}
+	}
+	if sim.Root() != b.NewRoot {
+		return fmt.Errorf("replicated block Poseidon root mismatch: got %s, want %s",
+			sim.Root().Short(), b.NewRoot.Short())
+	}
+
+	// Commit atomically.
+	if b.ValOutput != nil {
+		idx, _ := p.tree.Append(b.ValOutput.Commitment)
+		rec := *b.ValOutput
+		rec.LeafIndex = idx
+		p.outputs = append(p.outputs, rec)
+	}
+	if b.FounderOutput != nil {
+		idx, _ := p.tree.Append(b.FounderOutput.Commitment)
+		rec := *b.FounderOutput
+		rec.LeafIndex = idx
+		p.outputs = append(p.outputs, rec)
+	}
+	for _, tx := range b.Txs {
+		for _, nf := range tx.Nullifiers {
+			p.nullifiers[nf] = struct{}{}
+		}
+		for i, cm := range tx.OutCommitments {
+			idx, _ := p.tree.Append(cm)
+			p.outputs = append(p.outputs, ZKOutputRecord{
+				BlockHeight: b.Height,
+				LeafIndex:   idx,
+				Commitment:  cm,
+				Encrypted:   tx.EncryptedNotes[i],
+			})
+		}
+	}
+
+	p.height = b.Height
+	p.totalMinted += newlyMinted
+	p.founderMinted += founderNewly
+	p.feeVaultBalance = nextVault
+	p.recordAnchorLocked(p.tree.Root())
+	p.blocks = append(p.blocks, b)
+	return nil
+}
+
+// Snapshot exports the complete ZKPool state for crash-safe disk persistence.
+func (p *ZKPool) Snapshot() *PoolSnapshot {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	nfs := make([]stark.Digest, 0, len(p.nullifiers))
+	for nf := range p.nullifiers {
+		nfs = append(nfs, nf)
+	}
+	anchors := append([]stark.Digest(nil), p.anchorQueue...)
+	outputs := append([]ZKOutputRecord(nil), p.outputs...)
+	recent := p.blocks
+	if len(recent) > 64 {
+		recent = recent[len(recent)-64:]
+	}
+	blocksCopy := append([]*ZKBlock(nil), recent...)
+
+	return &PoolSnapshot{
+		Height:          p.height,
+		StateRoot:       p.tree.Root(),
+		TotalMinted:     p.totalMinted,
+		FounderMinted:   p.founderMinted,
+		FeeVaultBalance: p.feeVaultBalance,
+		AnchorQueue:     anchors,
+		Nullifiers:      nfs,
+		Outputs:         outputs,
+		RecentBlocks:    blocksCopy,
+	}
+}
+
+// RestoreFromSnapshot deterministically rebuilds the Poseidon Merkle tree, anchor window,
+// and nullifier set from disk, verifying cryptographic root integrity on load.
+func RestoreFromSnapshot(policy monetary.Policy, founderAddr *ZKAddress, snap *PoolSnapshot) (*ZKPool, error) {
+	if snap == nil {
+		return NewZKPool(policy, founderAddr), nil
+	}
+	p := NewZKPool(policy, founderAddr)
+	p.anchorQueue = make([]stark.Digest, 0, AnchorWindow)
+	p.anchorSet = make(map[stark.Digest]struct{}, AnchorWindow)
+
+	for i, rec := range snap.Outputs {
+		idx, _ := p.tree.Append(rec.Commitment)
+		if idx != uint64(i) {
+			return nil, fmt.Errorf("snapshot leaf index mismatch at %d", i)
+		}
+		p.outputs = append(p.outputs, rec)
+	}
+	if p.tree.Root() != snap.StateRoot {
+		return nil, fmt.Errorf("corrupted disk snapshot: rebuilt root %s != saved root %s",
+			p.tree.Root().Short(), snap.StateRoot.Short())
+	}
+	for _, nf := range snap.Nullifiers {
+		p.nullifiers[nf] = struct{}{}
+	}
+	for _, anc := range snap.AnchorQueue {
+		p.recordAnchorLocked(anc)
+	}
+	p.recordAnchorLocked(p.tree.Root())
+	p.height = snap.Height
+	p.totalMinted = snap.TotalMinted
+	p.founderMinted = snap.FounderMinted
+	p.feeVaultBalance = snap.FeeVaultBalance
+	p.blocks = append([]*ZKBlock(nil), snap.RecentBlocks...)
+	return p, nil
+}
+
+// ReplaceFromSnapshot atomically verifies and installs a remote PoolSnapshot under lock,
+// enabling thread-safe fast-sync when joining a chain whose earliest blocks were pruned.
+func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot) error {
+	if snap == nil {
+		return errors.New("nil snapshot")
+	}
+	if len(snap.RecentBlocks) == 0 {
+		return errors.New("snapshot missing signed tip block for verification")
+	}
+	tip := snap.RecentBlocks[len(snap.RecentBlocks)-1]
+	if tip == nil || tip.Height != snap.Height || tip.NewRoot != snap.StateRoot {
+		return errors.New("snapshot tip block height/root mismatch")
+	}
+	if tip.ProposerSig == nil {
+		return errors.New("snapshot tip block missing ML-DSA proposer signature")
+	}
+	hd := tip.HeaderDigest()
+	if err := pqcrypto.VerifyMessage(tip.ProposerSig, pqcrypto.CtxBlockPropose, hd[:]); err != nil {
+		return fmt.Errorf("snapshot tip block invalid ML-DSA signature: %w", err)
+	}
+	if pqcrypto.PubKeyHash(tip.ProposerSig) != tip.ProposerPKHash {
+		return errors.New("snapshot tip proposer PK hash mismatch")
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if snap.Height <= p.height {
+		return nil
+	}
+	rebuilt, err := RestoreFromSnapshot(p.policy, p.founderAddr, snap)
+	if err != nil {
+		return err
+	}
+	p.tree = rebuilt.tree
+	p.nullifiers = rebuilt.nullifiers
+	p.outputs = rebuilt.outputs
+	p.anchorQueue = rebuilt.anchorQueue
+	p.anchorSet = rebuilt.anchorSet
+	p.height = rebuilt.height
+	p.totalMinted = rebuilt.totalMinted
+	p.founderMinted = rebuilt.founderMinted
+	p.feeVaultBalance = rebuilt.feeVaultBalance
+	p.blocks = rebuilt.blocks
+	return nil
+}

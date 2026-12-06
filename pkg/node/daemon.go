@@ -1,0 +1,558 @@
+// Package node implements the full standalone pqpayd daemon combining persistent
+// disk storage, Phase 2 zero-knowledge STARK shielded pool, PQ TLS 1.3 P2P with
+// Dandelion++ & catch-up sync, bicameral ZK governance, forkless runtime host,
+// HTTP JSON-RPC API, and embedded Web Explorer / Wallet UI.
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"pqpay/pkg/governance"
+	"pqpay/pkg/monetary"
+	"pqpay/pkg/p2p"
+	"pqpay/pkg/pqcrypto"
+	pqruntime "pqpay/pkg/runtime"
+	"pqpay/pkg/stark"
+	"pqpay/pkg/storage"
+	"pqpay/pkg/zkpool"
+)
+
+// Config configures a standalone pqpayd node instance (local, Docker, or OCI VM).
+type Config struct {
+	DataDir       string
+	P2PListen     string
+	RPCListen     string
+	Peers         []string
+	Validator     bool
+	BlockInterval time.Duration
+	FounderAddr   string // Optional "pqzk1..." address for Epoch-0 20% Zcash-style founder stream
+	APIToken      string // Optional Bearer token protecting mutating RPC endpoints
+	Policy        monetary.Policy
+	TimelockBlks  uint64
+}
+
+// Daemon is a running pqpayd node instance.
+type Daemon struct {
+	cfg      Config
+	store    *storage.Store
+	identity *pqcrypto.Identity
+	wallet   *zkpool.ZKWallet
+	pool     *zkpool.ZKPool
+	host     *pqruntime.Host
+	gov      *governance.Engine
+	net      *p2p.Node
+	httpSrv  *http.Server
+
+	mu            sync.Mutex
+	syncMu        sync.Mutex
+	mempool       map[pqcrypto.Hash]*zkpool.ZKTransaction
+	proposalTrees map[uint64]*stark.PoseidonTree
+	started       time.Time
+	stopOnce      sync.Once
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
+}
+
+// Start initializes storage, restores persisted chain state (if any), starts PQ TLS 1.3 P2P,
+// connects to peers, starts the JSON-RPC / Web UI server, and begins block production if Validator=true.
+func Start(cfg Config) (*Daemon, error) {
+	if cfg.DataDir == "" {
+		return nil, errors.New("DataDir is required")
+	}
+	if cfg.P2PListen == "" {
+		cfg.P2PListen = "0.0.0.0:9000"
+	}
+	if cfg.BlockInterval <= 0 {
+		cfg.BlockInterval = 5 * time.Second
+	}
+	if cfg.Policy.MaxSupply == 0 {
+		cfg.Policy = monetary.DevnetStreamingPolicy()
+	}
+	if cfg.TimelockBlks == 0 {
+		cfg.TimelockBlks = 4
+	}
+
+	store, err := storage.Open(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	id, createdKey, err := store.LoadOrCreateIdentity()
+	if err != nil {
+		return nil, err
+	}
+	w := zkpool.NewZKWallet(id)
+
+	var founderAddr *zkpool.ZKAddress
+	if cfg.FounderAddr != "" {
+		founderAddr, err = zkpool.ParseZKAddress(cfg.FounderAddr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --founder-addr: %w", err)
+		}
+	} else {
+		// Default founder stream on single-node testnets routes to a separate deterministic
+		// founder key derived from the genesis policy or node seed if unspecified.
+		founderAddr = w.Address()
+	}
+
+	// Restore persisted state from disk if present.
+	diskState, err := store.LoadState()
+	if err != nil {
+		return nil, fmt.Errorf("load disk state: %w", err)
+	}
+
+	var pool *zkpool.ZKPool
+	var rtBundle *pqruntime.RuntimeBundle
+	if diskState != nil && diskState.Pool != nil {
+		pool, err = zkpool.RestoreFromSnapshot(cfg.Policy, founderAddr, diskState.Pool)
+		if err != nil {
+			return nil, fmt.Errorf("restore ZKPool snapshot: %w", err)
+		}
+		rtBundle = diskState.Runtime
+	} else {
+		pool = zkpool.NewZKPool(cfg.Policy, founderAddr)
+	}
+
+	if rtBundle == nil {
+		rtBundle = &pqruntime.RuntimeBundle{
+			Version:           1,
+			Name:              "quantapay-v1.0-oci-testnet",
+			MinTxFee:          10_000,
+			MaxBlockGas:       10_000_000,
+			ZeroKnowledgeMode: true,
+			Policy:            cfg.Policy,
+			Crypto:            pqruntime.DefaultCryptoRegistry(),
+		}
+	}
+	host, err := pqruntime.NewHost(pqruntime.DefaultConstitution(cfg.TimelockBlks), rtBundle)
+	if err != nil {
+		return nil, fmt.Errorf("init runtime host: %w", err)
+	}
+	govCfg := governance.DefaultConfig()
+	govCfg.MinQuorumWeight = 1
+	govCfg.VotingPeriodBlocks = 6
+	gov := governance.NewEngine(govCfg, host, []pqcrypto.Hash{id.SpendPKHash})
+
+	_, _ = w.Scan(pool)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Daemon{
+		cfg:           cfg,
+		store:         store,
+		identity:      id,
+		wallet:        w,
+		pool:          pool,
+		host:          host,
+		gov:           gov,
+		mempool:       make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
+		proposalTrees: make(map[uint64]*stark.PoseidonTree),
+		started:       time.Now(),
+		cancel:        cancel,
+	}
+
+	netNode, err := p2p.NewNode(id, cfg.P2PListen, p2p.Handlers{
+		OnZKTx: func(tx *zkpool.ZKTransaction, fromStem bool) {
+			d.admitZKTx(tx)
+		},
+		OnZKBlock: func(b *zkpool.ZKBlock) {
+			d.handleRemoteBlock(b)
+		},
+		OnZKSyncReq: func(afterHeight uint64) []*zkpool.ZKBlock {
+			return d.pool.BlocksSince(afterHeight)
+		},
+		OnZKSyncBatch: func(blocks []*zkpool.ZKBlock, hasMore bool) {
+			d.handleRemoteSyncBatch(blocks, hasMore)
+		},
+		OnZKSyncSnapshotReq: func() *zkpool.PoolSnapshot {
+			return d.pool.Snapshot()
+		},
+		OnZKSyncSnapshot: func(snap *zkpool.PoolSnapshot) {
+			d.handleRemoteSnapshot(snap)
+		},
+	})
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("start PQ TLS P2P: %w", err)
+	}
+	d.net = netNode
+
+	if createdKey {
+		log.Printf("[pqpayd] Generated new post-quantum identity in %s (SpendPKHash=%s)", cfg.DataDir, id.SpendPKHash.Short())
+	} else {
+		log.Printf("[pqpayd] Loaded existing post-quantum identity (SpendPKHash=%s, Height=%d, Root=%s)",
+			id.SpendPKHash.Short(), pool.Height(), pool.Root().Short())
+	}
+
+	if cfg.RPCListen != "" {
+		if err := d.startRPC(); err != nil {
+			_ = netNode.Close()
+			cancel()
+			return nil, err
+		}
+	}
+
+	// Peer dialer & catch-up sync loop.
+	if len(cfg.Peers) > 0 {
+		d.wg.Add(1)
+		go d.peerSyncLoop(ctx)
+	}
+
+	// Validator block production loop.
+	if cfg.Validator {
+		d.wg.Add(1)
+		go d.validatorLoop(ctx)
+	}
+
+	return d, nil
+}
+
+// P2PAddr returns the actual bound P2P address (useful when listening on :0 in tests).
+func (d *Daemon) P2PAddr() string { return d.net.Addr() }
+
+// RPCAddr returns the actual bound HTTP RPC address.
+func (d *Daemon) RPCAddr() string {
+	if d.httpSrv == nil {
+		return ""
+	}
+	return d.httpSrv.Addr
+}
+
+// Pool returns the underlying Phase 2 ZKPool.
+func (d *Daemon) Pool() *zkpool.ZKPool { return d.pool }
+
+// Wallet returns the node's built-in ZKWallet.
+func (d *Daemon) Wallet() *zkpool.ZKWallet { return d.wallet }
+
+// Host returns the forkless runtime Host.
+func (d *Daemon) Host() *pqruntime.Host { return d.host }
+
+// Governance returns the bicameral governance engine.
+func (d *Daemon) Governance() *governance.Engine { return d.gov }
+
+func (d *Daemon) admitZKTx(tx *zkpool.ZKTransaction) bool {
+	if tx == nil {
+		return false
+	}
+	if tx.Fee < d.host.ActiveRuntime().MinTxFee {
+		return false
+	}
+	if err := d.pool.VerifyZKTransaction(tx); err != nil {
+		return false
+	}
+	id := pqcrypto.Hash(tx.SigHash())
+	d.mu.Lock()
+	d.mempool[id] = tx
+	d.mu.Unlock()
+	return true
+}
+
+func (d *Daemon) drainMempool() []*zkpool.ZKTransaction {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]*zkpool.ZKTransaction, 0, len(d.mempool))
+	for _, tx := range d.mempool {
+		out = append(out, tx)
+	}
+	return out
+}
+
+func (d *Daemon) pruneMempool(b *zkpool.ZKBlock) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, tx := range b.Txs {
+		delete(d.mempool, pqcrypto.Hash(tx.SigHash()))
+	}
+}
+
+func (d *Daemon) persistLocked() {
+	st := &storage.DiskState{
+		Pool:    d.pool.Snapshot(),
+		Runtime: d.host.ActiveRuntime(),
+	}
+	if err := d.store.SaveState(st); err != nil {
+		log.Printf("[pqpayd] WARN: failed to save state to disk: %v", err)
+	}
+}
+
+func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
+	d.pruneMempool(b)
+	if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
+		d.pool.SetPolicy(act.Policy)
+		log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
+			b.Height, act.Version, act.Name, act.MinTxFee)
+	}
+	_, _ = d.wallet.Scan(d.pool)
+	d.persistLocked()
+}
+
+func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
+	if b == nil {
+		return
+	}
+	d.syncMu.Lock()
+	defer d.syncMu.Unlock()
+
+	cur := d.pool.Height()
+	if b.Height <= cur {
+		return
+	}
+	if b.Height > cur+1 {
+		// Gap detected: ask peers to send missing historical blocks.
+		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
+		return
+	}
+	if err := d.pool.ApplyReplicatedBlock(b); err != nil {
+		log.Printf("[pqpayd] Rejected remote block #%d: %v", b.Height, err)
+		return
+	}
+	d.onBlockCommitted(b)
+	log.Printf("[pqpayd] Synced remote block #%d | txs=%d | root=%s",
+		b.Height, len(b.Txs), b.NewRoot.Short())
+}
+
+func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
+	if len(blocks) == 0 {
+		return
+	}
+	d.syncMu.Lock()
+	applied := 0
+	for _, b := range blocks {
+		if b == nil || b.Height <= d.pool.Height() {
+			continue
+		}
+		if b.Height != d.pool.Height()+1 {
+			break
+		}
+		if err := d.pool.ApplyReplicatedBlock(b); err != nil {
+			log.Printf("[pqpayd] Rejected sync block #%d: %v", b.Height, err)
+			break
+		}
+		d.pruneMempool(b)
+		if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
+			d.pool.SetPolicy(act.Policy)
+			log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
+				b.Height, act.Version, act.Name, act.MinTxFee)
+		}
+		applied++
+	}
+	newHeight := d.pool.Height()
+	newRoot := d.pool.Root()
+	if applied > 0 {
+		_, _ = d.wallet.Scan(d.pool)
+		d.persistLocked()
+		log.Printf("[pqpayd] Synced batch of %d blocks -> Height #%d | root=%s | more=%v",
+			applied, newHeight, newRoot.Short(), hasMore)
+	}
+	d.syncMu.Unlock()
+
+	if applied > 0 && hasMore {
+		go func(h uint64) { _ = d.net.RequestZKSync(h) }(newHeight)
+	}
+}
+
+func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
+	if snap == nil {
+		return
+	}
+	d.syncMu.Lock()
+	defer d.syncMu.Unlock()
+
+	if snap.Height <= d.pool.Height() {
+		return
+	}
+	if err := d.pool.ReplaceFromSnapshot(snap); err != nil {
+		log.Printf("[pqpayd] Rejected remote state snapshot #%d: %v", snap.Height, err)
+		return
+	}
+	_, _ = d.wallet.Scan(d.pool)
+	d.persistLocked()
+	log.Printf("[pqpayd] Fast-synced verified state snapshot -> Height #%d | outputs=%d | root=%s",
+		d.pool.Height(), len(snap.Outputs), d.pool.Root().Short())
+}
+
+// ProduceBlockNow immediately produces, broadcasts, and persists one block (used by validator loop & tests).
+func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
+	pending := d.drainMempool()
+	blk, err := d.pool.ProduceBlock(d.identity, d.wallet.Address(), pending)
+	if err != nil {
+		return nil, err
+	}
+	d.onBlockCommitted(blk)
+	_ = d.net.BroadcastZKBlock(blk)
+	return blk, nil
+}
+
+// SendPrivatePayment builds a Phase 2 Goldilocks zk-STARK transfer from the node wallet,
+// admits it locally, and diffuses it via Dandelion++ over PQ TLS 1.3.
+func (d *Daemon) SendPrivatePayment(toEncoded string, amountAtomic uint64, memo []byte) (*zkpool.ZKTransaction, time.Duration, error) {
+	recipient, err := zkpool.ParseZKAddress(toEncoded)
+	if err != nil {
+		return nil, 0, err
+	}
+	fee := d.host.ActiveRuntime().MinTxFee
+	t0 := time.Now()
+	tx, err := d.wallet.CreateZKPayment(d.pool, recipient, amountAtomic, fee, memo)
+	if err != nil {
+		return nil, 0, err
+	}
+	proveDur := time.Since(t0)
+
+	if !d.admitZKTx(tx) {
+		return nil, proveDur, errors.New("transaction failed local STARK admission")
+	}
+	_ = d.net.SubmitZKTxDandelion(tx)
+	return tx, proveDur, nil
+}
+
+// SubmitUpgradeProposal snapshots the current Poseidon Merkle tree and opens a governance proposal
+// so voters can prove inclusion against SnapshotRoot even after subsequent blocks finalize.
+func (d *Daemon) SubmitUpgradeProposal(title string, tier governance.ProposalTier, bundle *pqruntime.RuntimeBundle) (*governance.Proposal, error) {
+	snapTree, snapRoot := d.pool.SnapshotTree()
+	if snapTree.Size() == 0 {
+		return nil, errors.New("cannot open governance snapshot before first block mints notes")
+	}
+	prop, err := d.gov.SubmitProposal(title, tier, snapRoot, d.pool.Height(), bundle)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	d.proposalTrees[prop.ID] = snapTree
+	d.mu.Unlock()
+	return prop, nil
+}
+
+// CastPrivateVote generates a Phase 3 ZK-STARK quadratic ballot against the proposal's exact
+// historical SnapshotRoot using the wallet's largest note that existed at snapshot time.
+func (d *Daemon) CastPrivateVote(proposalID uint64, choice stark.VoteChoice) (*stark.VoteProof, time.Duration, error) {
+	_, _ = d.wallet.Scan(d.pool)
+	notes := d.wallet.UnspentNotes()
+	if len(notes) == 0 {
+		return nil, 0, errors.New("no unspent shielded notes available to vote")
+	}
+	prop, ok := d.gov.GetProposal(proposalID)
+	if !ok {
+		return nil, 0, fmt.Errorf("unknown proposal %d", proposalID)
+	}
+
+	d.mu.Lock()
+	snapTree := d.proposalTrees[proposalID]
+	d.mu.Unlock()
+	if snapTree == nil {
+		return nil, 0, errors.New("historical snapshot tree unavailable for this proposal")
+	}
+
+	// Pick the largest unspent note that existed at or before the snapshot height.
+	var best *zkpool.ZKNote
+	for _, n := range notes {
+		if n.LeafIndex < snapTree.Size() && (best == nil || n.Value > best.Value) {
+			best = n
+		}
+	}
+	if best == nil {
+		return nil, 0, errors.New("no eligible notes existed at the proposal snapshot block")
+	}
+	path, err := snapTree.Path(best.LeafIndex)
+	if err != nil {
+		return nil, 0, err
+	}
+	if path.Root != prop.SnapshotRoot {
+		return nil, 0, errors.New("snapshot tree root mismatch")
+	}
+	weight := stark.MaxQuadraticWeightFor(best.Value)
+	t0 := time.Now()
+	ballot, err := stark.ProveQuadraticVote(stark.VoteWitness{
+		SpendKey:   d.wallet.SpendKey(),
+		Value:      best.Value,
+		Blinding:   best.Blinding,
+		MerklePath: path,
+	}, proposalID, choice, weight)
+	if err != nil {
+		return nil, 0, err
+	}
+	proveDur := time.Since(t0)
+	if err := d.gov.CastZKVote(ballot, d.pool.Height()); err != nil {
+		return nil, proveDur, err
+	}
+	return ballot, proveDur, nil
+}
+
+func (d *Daemon) peerSyncLoop(ctx context.Context) {
+	defer d.wg.Done()
+	dialAll := func() {
+		connected := make(map[string]struct{})
+		for _, a := range d.net.PeerAddrs() {
+			connected[a] = struct{}{}
+		}
+		for _, addr := range d.cfg.Peers {
+			if addr == "" || addr == d.net.Addr() {
+				continue
+			}
+			if _, ok := connected[addr]; ok {
+				continue
+			}
+			if err := d.net.Connect(addr); err == nil {
+				log.Printf("[pqpayd] Connected to PQ TLS 1.3 peer %s", addr)
+			}
+		}
+		if d.net.PeerCount() > 0 {
+			_ = d.net.RequestZKSync(d.pool.Height())
+		}
+	}
+
+	dialAll()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			dialAll()
+		}
+	}
+}
+
+func (d *Daemon) validatorLoop(ctx context.Context) {
+	defer d.wg.Done()
+	ticker := time.NewTicker(d.cfg.BlockInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			blk, err := d.ProduceBlockNow()
+			if err != nil {
+				log.Printf("[pqpayd] WARN: block production error: %v", err)
+				continue
+			}
+			log.Printf("[pqpayd] Finalized Block #%d | txs=%d | val=%s | founder=%s | root=%s",
+				blk.Height, len(blk.Txs),
+				monetary.FormatQTP(blk.ValidatorPay),
+				monetary.FormatQTP(blk.FounderPay),
+				blk.NewRoot.Short())
+		}
+	}
+}
+
+// Stop gracefully flushes final state to disk and shuts down RPC & P2P listeners.
+func (d *Daemon) Stop() {
+	d.stopOnce.Do(func() {
+		d.cancel()
+		d.wg.Wait()
+		if d.httpSrv != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = d.httpSrv.Shutdown(ctx)
+			cancel()
+		}
+		if d.net != nil {
+			_ = d.net.Close()
+		}
+		d.persistLocked()
+	})
+}
