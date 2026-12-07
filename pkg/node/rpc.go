@@ -163,6 +163,13 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		consensusMode = fmt.Sprintf("Multi-Validator BFT (%d/%d ML-DSA-65 QC)", quorumReq, len(rosterHex))
 	}
 
+	founderEnforced := false
+	founderOwnerPK := ""
+	if fa := d.pool.FounderAddress(); fa != nil {
+		founderEnforced = true
+		founderOwnerPK = fa.OwnerPK.Hex()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"brand":                "QuantaPay",
 		"ticker":               monetary.Ticker,
@@ -172,6 +179,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"total_minted_qtp":     monetary.FormatQTP(d.pool.TotalMinted()),
 		"founder_minted":       d.pool.FounderMinted(),
 		"founder_minted_qtp":   monetary.FormatQTP(d.pool.FounderMinted()),
+		"founder_enforced":     founderEnforced,
+		"founder_owner_pk":     founderOwnerPK,
 		"fee_vault":            d.pool.FeeVaultBalance(),
 		"fee_vault_qtp":        monetary.FormatQTP(d.pool.FeeVaultBalance()),
 		"max_supply":           pol.MaxSupply,
