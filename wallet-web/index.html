@@ -255,7 +255,7 @@
     /* Print Styles — ONLY print the Shamir recovery cards cleanly */
     @media print {
       body { background: #fff !important; color: #000 !important; }
-      nav, .no-print, .tabs, #view-welcome, #tab-overview, #tab-send, #tab-security, #mnemonic-section, #vault-export-section { display: none !important; }
+      nav, .no-print, .tabs, #view-welcome, #tab-overview, #tab-send, #tab-vault, #tab-security, #mnemonic-section, #vault-export-section { display: none !important; }
       #view-wallet, #tab-recovery, #shamir-output-section { display: block !important; }
       .card, .share-card { background: #fff !important; border: 2px dashed #333 !important; color: #000 !important; break-inside: avoid; page-break-inside: avoid; margin-bottom: 18px !important; }
       .share-text { background: #f5f5f5 !important; color: #000 !important; border: 1px solid #333 !important; font-size: 11pt !important; }
@@ -439,7 +439,8 @@
       <div class="tabs no-print">
         <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
         <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
-        <button class="tab-btn" data-tab="recovery" onclick="switchTab('recovery')">Un-losable Recovery (Shamir)</button>
+        <button class="tab-btn" data-tab="recovery" onclick="switchTab('recovery')">Shamir Backup</button>
+        <button class="tab-btn" data-tab="vault" onclick="switchTab('vault')">Social Vault (2-of-3)</button>
         <button class="tab-btn" data-tab="security" onclick="switchTab('security')">Security &amp; Offline</button>
       </div>
 
@@ -451,8 +452,12 @@
               <h2>Shielded Balance (Local ViewKey Decryption)</h2>
               <div class="muted">Outputs are fetched anonymously and decrypted locally via 1-byte ViewTag + ML-KEM-1024.</div>
             </div>
-            <button id="btn-sync" class="btn btn-primary btn-sm" onclick="syncChainState()">↻ Sync Shielded Notes</button>
+            <div class="inline-row">
+              <button id="btn-faucet" class="btn btn-emerald btn-sm hidden" onclick="claimTestnetFaucet()">🚰 Claim 10 Free Testnet QTP</button>
+              <button id="btn-sync" class="btn btn-primary btn-sm" onclick="syncChainState()">↻ Sync Shielded Notes</button>
+            </div>
           </div>
+          <div id="faucet-status" class="banner banner-ok hidden" style="margin-bottom:14px;"></div>
           <div class="grid-4">
             <div class="stat-box">
               <div class="stat-label">Shielded Balance</div>
@@ -642,7 +647,56 @@
         </div>
       </section>
 
-      <!-- TAB 4: SECURITY, RPC & OFFLINE -->
+      <!-- TAB 4: POST-QUANTUM TIMELOCKED SOCIAL RECOVERY VAULT -->
+      <section id="tab-vault" class="hidden no-print">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Create Post-Quantum Timelocked Social Recovery Vault</h2>
+              <div class="muted">Backed by <span class="mono">ML-DSA-87</span> (NIST Level 5) signatures &amp; <span class="mono">pkg/contracts</span> deterministic VM bytecode. If you lose your device, <strong>M-of-N</strong> guardians can initiate recovery after a veto timelock—and your primary key can cancel rogue attempts immediately.</div>
+            </div>
+            <span class="pill pill-violet">ML-DSA-87 · Contracts VM</span>
+          </div>
+
+          <div class="grid-3">
+            <div class="form-row">
+              <label class="field-label">Vault Label</label>
+              <input id="vault-label" type="text" maxlength="64" placeholder="e.g. Main Savings Vault" value="My PQ Savings Vault" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Guardian Threshold (M)</label>
+              <input id="vault-threshold" type="number" min="2" max="7" value="2" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Owner Veto Timelock (Blocks)</label>
+              <input id="vault-delay" type="number" min="2" value="6" />
+            </div>
+          </div>
+
+          <div class="form-row">
+            <label class="field-label">Guardian ML-DSA-87 Spend PK Hashes (one 64-char hex hash per line, 2–7 guardians — copy from each guardian's <em>Overview</em> tab)</label>
+            <textarea id="vault-guardians" class="mono" rows="3" placeholder="64-char hex ML-DSA-87 Spend PK Hash #1&#10;64-char hex ML-DSA-87 Spend PK Hash #2&#10;64-char hex ML-DSA-87 Spend PK Hash #3"></textarea>
+          </div>
+
+          <div id="vault-create-err" class="banner banner-err hidden"></div>
+          <div id="vault-create-ok" class="banner banner-ok hidden"></div>
+          <button id="btn-create-vault" class="btn btn-primary" onclick="doCreateSocialVault()">Sign ML-DSA-87 &amp; Deploy Social Recovery Vault</button>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Live On-Chain PQ Social Recovery Vaults</h3>
+              <div class="muted">Approve recovery as a Guardian, veto as the Owner, or execute once the timelock unlocks.</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="refreshSocialVaults()">↻ Refresh Vaults</button>
+          </div>
+          <div id="vault-action-banner" class="banner hidden"></div>
+          <div id="vaults-list-container" class="muted">Loading vaults…</div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SECURITY, RPC & OFFLINE -->
       <section id="tab-security" class="hidden no-print">
         <div class="card">
           <div class="card-header">
@@ -1169,12 +1223,218 @@
 
     // ---------- Tabs ----------
     function switchTab(name) {
-      ['overview', 'send', 'recovery', 'security'].forEach(t => {
+      ['overview', 'send', 'recovery', 'vault', 'security'].forEach(t => {
         document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== name);
       });
       document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.tab === name);
       });
+      if (name === 'vault') refreshSocialVaults();
+    }
+
+    // ---------- Phase 5A: Public Rate-Limited Testnet Faucet ----------
+    async function checkFaucetAvailability() {
+      const btn = document.getElementById('btn-faucet');
+      try {
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const st = await fetch(`${base}/api/status`).then(r => r.json());
+        if (st && st.faucet_enabled) {
+          btn.textContent = `🚰 Claim ${st.faucet_amount_qtp || 10} Free Testnet QTP`;
+          btn.classList.remove('hidden');
+        } else {
+          btn.classList.add('hidden');
+        }
+      } catch {
+        btn.classList.add('hidden');
+      }
+    }
+
+    async function claimTestnetFaucet() {
+      if (!state.wallet) return;
+      const btn = document.getElementById('btn-faucet');
+      const banner = document.getElementById('faucet-status');
+      banner.classList.add('hidden');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Claiming Testnet QTP…';
+      try {
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/faucet`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ address: state.wallet.address }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        banner.className = 'banner banner-ok';
+        banner.innerHTML = `<strong>Dispensed ${escapeHtml(data.amount_formatted || (data.amount_qtp + ' QTP'))} via Dandelion++!</strong> <span class="mono" style="font-size:12px;">SigHash: ${escapeHtml((data.tx_sighash || '').slice(0, 20))}… · Proof ${data.proof_kb} KB</span> (auto-syncing in ~6s…)`;
+        banner.classList.remove('hidden');
+        showToast('Testnet QTP dispensed! Syncing in 6 seconds…');
+        setTimeout(() => syncChainState(), 6500);
+      } catch (e) {
+        banner.className = 'banner banner-err';
+        banner.textContent = e.message;
+        banner.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        checkFaucetAvailability();
+      }
+    }
+
+    // ---------- Phase 5B: Post-Quantum Timelocked Social Recovery Vaults ----------
+    async function doCreateSocialVault() {
+      const errEl = document.getElementById('vault-create-err');
+      const okEl = document.getElementById('vault-create-ok');
+      errEl.classList.add('hidden');
+      okEl.classList.add('hidden');
+      try {
+        const label = document.getElementById('vault-label').value.trim();
+        const threshold = parseInt(document.getElementById('vault-threshold').value, 10);
+        const delay = parseInt(document.getElementById('vault-delay').value, 10);
+        const guardians = document.getElementById('vault-guardians').value
+          .split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+        if (guardians.length < 2) throw new Error('Enter at least 2 guardian 64-char hex ML-DSA-87 Spend PK Hashes');
+        const nonce = Math.floor(Date.now() / 1000);
+        const signed = wasmCall('signCreateVault', state.wallet.seed_hex, label, JSON.stringify(guardians), threshold, delay, nonce);
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/vaults/create`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        okEl.innerHTML = `<strong>Social Recovery Vault Deployed!</strong> <span class="mono" style="font-size:12px;">ID: ${escapeHtml(data.vault.id)} · PredicateHash: ${escapeHtml(data.vault.predicate_hash.slice(0, 18))}…</span>`;
+        okEl.classList.remove('hidden');
+        showToast('PQ Social Recovery Vault created!');
+        refreshSocialVaults();
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    async function refreshSocialVaults() {
+      const box = document.getElementById('vaults-list-container');
+      try {
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const data = await fetch(`${base}/api/vaults`).then(r => r.json());
+        const list = data.vaults || [];
+        const curH = data.height || 0;
+        const myPK = state.wallet ? state.wallet.spend_pk_hash : '';
+        if (list.length === 0) {
+          box.innerHTML = '<div class="muted">No social recovery vaults deployed on this network yet. Create one above!</div>';
+          return;
+        }
+        box.innerHTML = list.map(v => {
+          const isOwner = v.owner_pk_hash === myPK;
+          const isGuardian = (v.guardians || []).includes(myPK);
+          const roleBadge = isOwner ? '<span class="pill pill-emerald">You: Owner</span>' : (isGuardian ? '<span class="pill pill-violet">You: Guardian</span>' : '<span class="pill">Observer</span>');
+          const statusBadge = v.status === 'ACTIVE' ? '<span class="pill pill-emerald">ACTIVE</span>' : '<span class="pill pill-amber">RECOVERY_PENDING</span>';
+          const pr = v.pending_recovery;
+          let prHtml = '';
+          if (pr) {
+            const approvals = Object.keys(pr.approvals || {}).length;
+            const unlocked = v.status === 'RECOVERY_PENDING' && curH >= pr.execute_after_height;
+            prHtml = `
+              <div class="banner banner-warn" style="margin-top:10px; margin-bottom:0;">
+                <strong>Pending Recovery:</strong> New Owner <span class="mono">${escapeHtml(pr.new_owner_pk_hash.slice(0, 16))}…</span> · Approvals: <strong>${approvals}/${v.guardian_threshold}</strong>
+                ${pr.execute_after_height ? ` · Timelock Unlock: <strong>#${pr.execute_after_height}</strong> (Current: #${curH})` : ''}
+                <div class="inline-row" style="margin-top:8px;">
+                  ${isOwner ? `<button class="btn btn-danger btn-sm" onclick="doCancelVault('${v.id}', ${pr.initiated_height})">✋ Owner Veto (Cancel Recovery)</button>` : ''}
+                  ${unlocked ? `<button class="btn btn-emerald btn-sm" onclick="doExecuteVault('${v.id}')">⚡ Execute Recovery (Run Contracts VM)</button>` : ''}
+                </div>
+              </div>
+            `;
+          }
+          const guardApproveHtml = isGuardian ? `
+            <div style="margin-top:10px;">
+              <button class="btn btn-secondary btn-sm" onclick="promptGuardianApprove('${v.id}')">Sign Guardian Recovery Approval (ML-DSA-87)</button>
+            </div>` : '';
+          return `
+            <div class="share-card">
+              <div class="share-card-top">
+                <div>
+                  <strong>${escapeHtml(v.label)}</strong> ${roleBadge} ${statusBadge}
+                  <div class="muted mono" style="font-size:11.5px; margin-top:4px;">
+                    Vault ID: ${escapeHtml(v.id)}<br/>
+                    Owner PK: ${escapeHtml(v.owner_pk_hash.slice(0, 20))}… · Policy: ${v.guardian_threshold}-of-${(v.guardians || []).length} · Timelock: ${v.delay_blocks} blocks · Predicate: ${escapeHtml((v.predicate_hash || '').slice(0, 14))}…
+                  </div>
+                </div>
+              </div>
+              ${prHtml}
+              ${guardApproveHtml}
+            </div>
+          `;
+        }).join('');
+      } catch (e) {
+        box.innerHTML = `<div class="banner banner-err">Failed to load vaults: ${escapeHtml(e.message)}</div>`;
+      }
+    }
+
+    async function promptGuardianApprove(vaultID) {
+      const newPK = prompt('Enter New Owner 64-char hex ML-DSA-87 Spend PK Hash:');
+      if (!newPK) return;
+      const newAddr = prompt('Enter New Owner qtpzk1... Stealth Address:');
+      if (!newAddr) return;
+      const banner = document.getElementById('vault-action-banner');
+      try {
+        const signed = wasmCall('signApproveVaultRecovery', state.wallet.seed_hex, vaultID, newPK.trim(), newAddr.trim());
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/vaults/approve`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        banner.className = 'banner banner-ok';
+        banner.textContent = `Guardian ML-DSA-87 approval recorded! Vault status: ${data.vault.status}`;
+        banner.classList.remove('hidden');
+        refreshSocialVaults();
+      } catch (e) {
+        banner.className = 'banner banner-err';
+        banner.textContent = e.message;
+        banner.classList.remove('hidden');
+      }
+    }
+
+    async function doCancelVault(vaultID, initiatedHeight) {
+      const banner = document.getElementById('vault-action-banner');
+      try {
+        const signed = wasmCall('signCancelVaultRecovery', state.wallet.seed_hex, vaultID, initiatedHeight);
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/vaults/cancel`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        banner.className = 'banner banner-ok';
+        banner.textContent = 'Owner ML-DSA-87 veto accepted by Contracts VM — pending recovery canceled!';
+        banner.classList.remove('hidden');
+        refreshSocialVaults();
+      } catch (e) {
+        banner.className = 'banner banner-err';
+        banner.textContent = e.message;
+        banner.classList.remove('hidden');
+      }
+    }
+
+    async function doExecuteVault(vaultID) {
+      const banner = document.getElementById('vault-action-banner');
+      try {
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/vaults/execute`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vault_id: vaultID }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        banner.className = 'banner banner-ok';
+        banner.textContent = `Recovery executed via pkg/contracts deterministic VM (gas=${data.vm_gas})! New owner active.`;
+        banner.classList.remove('hidden');
+        refreshSocialVaults();
+      } catch (e) {
+        banner.className = 'banner banner-err';
+        banner.textContent = e.message;
+        banner.classList.remove('hidden');
+      }
     }
 
     // ---------- Chain Sync & Local ViewKey Scanning ----------
@@ -1187,6 +1447,7 @@
       btn.innerHTML = '<span class="spinner"></span> Syncing…';
 
       try {
+        checkFaucetAvailability();
         const base = state.rpcUrl.replace(/\/+$/, '');
         let allOutputs = [];
         let since = 0, height = 0, root = '', minFee = 10000;

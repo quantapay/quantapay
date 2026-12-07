@@ -19,25 +19,31 @@ import (
 	"pqpay/pkg/p2p"
 	"pqpay/pkg/pqcrypto"
 	pqruntime "pqpay/pkg/runtime"
+	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
 	"pqpay/pkg/storage"
+	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
 )
 
 // Config configures a standalone pqpayd node instance (local, Docker, or OCI/GCP VM).
 type Config struct {
-	DataDir       string
-	P2PListen     string
-	RPCListen     string
-	Peers         []string
-	Validator     bool
-	Validators    []string // Optional multi-validator ML-DSA-65 ValidatorID hex roster for rotating-leader BFT
-	BlockInterval time.Duration
-	FounderAddr   string // Optional override for Epoch-0 20% Zcash-style founder stream (defaults to zkpool.CanonicalFounderAddress)
-	RewardAddr    string // Optional cold qtpzk1... payout address for this validator's 80% block rewards (defaults to node's own wallet)
-	APIToken      string // Optional Bearer token protecting wallet & admin RPC endpoints
-	Policy        monetary.Policy
-	TimelockBlks  uint64
+	DataDir          string
+	P2PListen        string
+	RPCListen        string
+	Peers            []string
+	Validator        bool
+	Validators       []string // Optional multi-validator ML-DSA-65 ValidatorID hex roster for rotating-leader BFT
+	BlockInterval    time.Duration
+	FounderAddr      string // Optional override for Epoch-0 20% Zcash-style founder stream (defaults to zkpool.CanonicalFounderAddress)
+	RewardAddr       string // Optional cold qtpzk1... payout address for this validator's 80% block rewards (defaults to node's own wallet)
+	APIToken         string // Optional Bearer token protecting wallet & admin RPC endpoints
+	Policy           monetary.Policy
+	TimelockBlks     uint64
+	FaucetAmountQTP  float64        // Optional opt-in testnet faucet payout per claim (0 = disabled)
+	FaucetCooldown   time.Duration  // Per-IP / per-address faucet cooldown (default 1h)
+	FaucetMaxPerHour int            // Global rolling 1h faucet cap (default 30)
+	StakingPolicy    staking.Policy // Optional validator staking parameters
 }
 
 // Daemon is a running pqpayd node instance.
@@ -48,11 +54,14 @@ type Daemon struct {
 	wallet     *zkpool.ZKWallet
 	rewardAddr *zkpool.ZKAddress
 	pool       *zkpool.ZKPool
-	host     *pqruntime.Host
-	gov      *governance.Engine
-	net      *p2p.Node
-	httpSrv  *http.Server
-	bft      *bftState
+	host       *pqruntime.Host
+	gov        *governance.Engine
+	vaults     *vault.Registry
+	staking    *staking.Registry
+	faucet     *faucetLimiter
+	net        *p2p.Node
+	httpSrv    *http.Server
+	bft        *bftState
 
 	mu            sync.Mutex
 	syncMu        sync.Mutex
@@ -163,6 +172,25 @@ func Start(cfg Config) (*Daemon, error) {
 		return nil, err
 	}
 
+	var vaultSnap *vault.Snapshot
+	var stakeSnap *staking.Snapshot
+	if diskState != nil {
+		vaultSnap = diskState.Vaults
+		stakeSnap = diskState.Staking
+	}
+	vaultReg := vault.Restore(vaultSnap)
+	stakePol := cfg.StakingPolicy
+	if stakePol.MinStakeAtomic == 0 {
+		stakePol = staking.DefaultTestnetPolicy()
+	}
+	stakeReg := staking.Restore(stakePol, bft.roster, stakeSnap)
+	if bft.enabled() {
+		if active := stakeReg.ActiveRoster(); len(active) > 0 {
+			bft.UpdateRoster(active)
+		}
+	}
+	faucet := newFaucetLimiter(cfg.FaucetAmountQTP, cfg.FaucetCooldown, cfg.FaucetMaxPerHour)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
 		cfg:           cfg,
@@ -173,6 +201,9 @@ func Start(cfg Config) (*Daemon, error) {
 		pool:          pool,
 		host:          host,
 		gov:           gov,
+		vaults:        vaultReg,
+		staking:       stakeReg,
+		faucet:        faucet,
 		bft:           bft,
 		mempool:       make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
 		proposalTrees: make(map[uint64]*stark.PoseidonTree),
@@ -315,6 +346,8 @@ func (d *Daemon) persistLocked() {
 	st := &storage.DiskState{
 		Pool:    d.pool.Snapshot(),
 		Runtime: d.host.ActiveRuntime(),
+		Vaults:  d.vaults.Snapshot(),
+		Staking: d.staking.Snapshot(),
 	}
 	if err := d.store.SaveState(st); err != nil {
 		log.Printf("[pqpayd] WARN: failed to save state to disk: %v", err)
@@ -327,6 +360,13 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 		d.pool.SetPolicy(act.Policy)
 		log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
 			b.Height, act.Version, act.Name, act.MinTxFee)
+	}
+	if d.staking != nil {
+		if changed, active := d.staking.AdvanceEpoch(b.Height); changed && d.bft.enabled() {
+			d.bft.UpdateRoster(active)
+			log.Printf("[pqpayd] STAKING EPOCH BOUNDARY at height #%d -> dynamic BFT roster updated to %d active validators",
+				b.Height, len(active))
+		}
 	}
 	_, _ = d.wallet.Scan(d.pool)
 	d.persistLocked()
@@ -349,7 +389,8 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 		return
 	}
 	if d.bft.enabled() {
-		if err := zkpool.VerifyQuorumCert(b, d.bft.rosterSet, d.bft.quorum); err != nil {
+		rosterSet, quorum := d.bft.snapshotRoster()
+		if err := zkpool.VerifyQuorumCert(b, rosterSet, quorum); err != nil {
 			log.Printf("[pqpayd] Rejected remote block #%d without valid ML-DSA-65 QuorumCert: %v", b.Height, err)
 			return
 		}

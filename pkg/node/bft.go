@@ -84,7 +84,43 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 }
 
 func (b *bftState) enabled() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return len(b.roster) > 0
+}
+
+func (b *bftState) snapshotRoster() (map[pqcrypto.Hash]struct{}, int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	cp := make(map[pqcrypto.Hash]struct{}, len(b.rosterSet))
+	for k := range b.rosterSet {
+		cp[k] = struct{}{}
+	}
+	return cp, b.quorum
+}
+
+// UpdateRoster atomically switches the active BFT validator set at a staking epoch boundary.
+func (b *bftState) UpdateRoster(activeIDs []pqcrypto.Hash) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(activeIDs) == 0 {
+		return
+	}
+	nextSet := make(map[pqcrypto.Hash]struct{}, len(activeIDs))
+	nextList := make([]pqcrypto.Hash, 0, len(activeIDs))
+	for _, id := range activeIDs {
+		if _, dup := nextSet[id]; !dup {
+			nextSet[id] = struct{}{}
+			nextList = append(nextList, id)
+		}
+	}
+	sort.Slice(nextList, func(i, j int) bool {
+		return nextList[i].Hex() < nextList[j].Hex()
+	})
+	b.roster = nextList
+	b.rosterSet = nextSet
+	b.quorum = zkpool.QuorumThreshold(len(nextList))
+	_, b.selfInRoster = nextSet[b.selfID]
 }
 
 func (b *bftState) leaderFor(height, round uint64) pqcrypto.Hash {
@@ -148,13 +184,14 @@ func (d *Daemon) bftLoop(ctx context.Context) {
 }
 
 func (d *Daemon) bftTick() {
-	if !d.bft.enabled() || !d.bft.selfInRoster {
-		return
-	}
 	curHeight := d.pool.Height()
 	nextHeight := curHeight + 1
 
 	d.bft.mu.Lock()
+	if len(d.bft.roster) == 0 || !d.bft.selfInRoster {
+		d.bft.mu.Unlock()
+		return
+	}
 	elapsed := time.Since(d.bft.heightEnteredAt)
 	if elapsed < d.cfg.BlockInterval {
 		d.bft.mu.Unlock()
@@ -218,7 +255,13 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(d.pool.Height())
 		return
 	}
+	d.bft.mu.Lock()
+	if len(d.bft.roster) == 0 {
+		d.bft.mu.Unlock()
+		return
+	}
 	expectedLeader := d.bft.leaderFor(b.Height, b.Round)
+	d.bft.mu.Unlock()
 	if b.ProposerPKHash != expectedLeader {
 		log.Printf("[pqpayd] BFT ignoring proposal #%d (round=%d) from wrong leader %s (want %s)",
 			b.Height, b.Round, b.ProposerPKHash.Short(), expectedLeader.Short())
@@ -266,7 +309,8 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 	if v.Height <= d.pool.Height() {
 		return
 	}
-	if _, ok := d.bft.rosterSet[v.VoterID]; !ok {
+	rosterSet, _ := d.bft.snapshotRoster()
+	if _, ok := rosterSet[v.VoterID]; !ok {
 		return
 	}
 	if err := zkpool.VerifyZKVote(v); err != nil {
@@ -291,6 +335,12 @@ func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
 		d.bft.equivocations++
 		log.Printf("[pqpayd] BYZANTINE EQUIVOCATION DETECTED! Validator %s double-voted at (h=%d,r=%d): %s vs %s",
 			v.VoterID.Short(), v.Height, v.Round, prev.Short(), v.BlockDigest.Short())
+		if d.staking != nil {
+			if slashed, _, ok := d.staking.SlashEquivocation(v.VoterID, v.Height); ok {
+				log.Printf("[pqpayd] SLASHED 50%% stake (%s) from equivocating validator %s",
+					monetary.FormatQTP(slashed), v.VoterID.Short())
+			}
+		}
 		return
 	}
 	d.bft.voterSightings[vk] = v.BlockDigest
@@ -327,7 +377,8 @@ func (d *Daemon) finalizeBFTBlock(blk *zkpool.ZKBlock) {
 		d.syncMu.Unlock()
 		return
 	}
-	if err := zkpool.VerifyQuorumCert(blk, d.bft.rosterSet, d.bft.quorum); err != nil {
+	rosterSet, quorum := d.bft.snapshotRoster()
+	if err := zkpool.VerifyQuorumCert(blk, rosterSet, quorum); err != nil {
 		d.syncMu.Unlock()
 		log.Printf("[pqpayd] BFT finalize QC verification failed #%d: %v", blk.Height, err)
 		return

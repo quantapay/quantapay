@@ -41,6 +41,17 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/nullifiers/check", withPublicCORS(d.handleCheckNullifiers))
 	mux.HandleFunc("/api/tx/submit", withPublicCORS(d.handleSubmitRawTx))
 
+	// Phase 5 public CORS ecosystem endpoints (rate-limited testnet faucet, ML-DSA-87 vaults, ML-DSA-65 staking).
+	mux.HandleFunc("/api/faucet", withPublicCORS(d.handleFaucet))
+	mux.HandleFunc("/api/vaults", withPublicCORS(d.handleListVaults))
+	mux.HandleFunc("/api/vaults/create", withPublicCORS(d.handleCreateVault))
+	mux.HandleFunc("/api/vaults/approve", withPublicCORS(d.handleApproveVaultRecovery))
+	mux.HandleFunc("/api/vaults/cancel", withPublicCORS(d.handleCancelVaultRecovery))
+	mux.HandleFunc("/api/vaults/execute", withPublicCORS(d.handleExecuteVaultRecovery))
+	mux.HandleFunc("/api/validators", withPublicCORS(d.handleListValidators))
+	mux.HandleFunc("/api/validators/register", withPublicCORS(d.handleRegisterValidator))
+	mux.HandleFunc("/api/validators/unbond", withPublicCORS(d.handleUnbondValidator))
+
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
 	mux.HandleFunc("/api/wallet/new", d.requireAuth(d.handleNewWallet))
@@ -147,7 +158,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	pol := d.pool.Policy()
 	d.bft.mu.Lock()
-	bftEnabled := d.bft.enabled()
+	bftEnabled := len(d.bft.roster) > 0
 	rosterHex := make([]string, len(d.bft.roster))
 	for i, id := range d.bft.roster {
 		rosterHex[i] = id.Hex()
@@ -204,6 +215,13 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"active_pq_algorithms": rt.Crypto.SigAlgorithms,
 		"stark_version":        rt.Crypto.ActiveSTARKVersion,
 		"auth_required":        d.cfg.APIToken != "",
+		"faucet_enabled":       d.faucet.enabled(),
+		"faucet_amount_qtp":    d.faucet.amountQTP,
+		"faucet_cooldown_sec":  int(d.faucet.cooldown.Seconds()),
+		"vault_count":          len(d.vaults.List()),
+		"active_validators":    len(d.staking.ActiveRoster()),
+		"staking_epoch_blocks": d.staking.Policy().EpochBlocks,
+		"next_staking_epoch":   d.staking.NextEpochBoundary(d.pool.Height()),
 	})
 }
 

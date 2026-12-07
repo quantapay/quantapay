@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,7 +28,23 @@ func main() {
 	rewardAddr := flag.String("reward-addr", os.Getenv("PQPAY_REWARD_ADDR"), "optional cold qtpzk1... payout address for this validator's 80% block rewards")
 	apiToken := flag.String("api-token", os.Getenv("PQPAY_API_TOKEN"), "optional Bearer token for wallet & mutating RPC/UI actions")
 	timelockBlks := flag.Uint64("timelock-blocks", 4, "minimum constitutional timelock blocks for forkless upgrades")
+	faucetAmtRaw := flag.String("faucet-amount", os.Getenv("PQPAY_FAUCET_AMOUNT"), "optional testnet faucet QTP amount per claim (0 or empty = disabled)")
+	faucetCooldownRaw := flag.String("faucet-cooldown", os.Getenv("PQPAY_FAUCET_COOLDOWN"), "per-IP / per-wallet faucet cooldown duration (default 1h)")
+	faucetMaxPerHr := flag.Int("faucet-max-per-hour", 30, "global maximum testnet faucet claims per rolling hour")
 	flag.Parse()
+
+	var faucetAmountQTP float64
+	if s := strings.TrimSpace(*faucetAmtRaw); s != "" {
+		if v, err := strconv.ParseFloat(s, 64); err == nil && v > 0 {
+			faucetAmountQTP = v
+		}
+	}
+	faucetCooldown := time.Hour
+	if s := strings.TrimSpace(*faucetCooldownRaw); s != "" {
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
+			faucetCooldown = d
+		}
+	}
 
 	if strings.TrimSpace(*rpcListen) == "" {
 		*rpcListen = "127.0.0.1:8080"
@@ -57,8 +74,11 @@ func main() {
 		FounderAddr:   *founderAddr,
 		RewardAddr:    *rewardAddr,
 		APIToken:      *apiToken,
-		Policy:        monetary.DevnetFullEconomicsPolicy(),
-		TimelockBlks:  *timelockBlks,
+		Policy:           monetary.DevnetFullEconomicsPolicy(),
+		TimelockBlks:     *timelockBlks,
+		FaucetAmountQTP:  faucetAmountQTP,
+		FaucetCooldown:   faucetCooldown,
+		FaucetMaxPerHour: *faucetMaxPerHr,
 	})
 	if err != nil {
 		log.Fatalf("[pqpayd] fatal startup error: %v", err)
