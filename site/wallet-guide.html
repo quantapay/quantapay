@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuantaPay (QTP) — Step-by-Step Wallet &amp; Quantum-Safe Recovery Guide</title>
+  <meta name="description" content="Complete step-by-step guide to creating, securing, backing up with 2-of-3 quantum-safe Shamir Secret Sharing, and recovering a non-custodial QuantaPay (QTP) post-quantum wallet." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0c1322;
+      --card: #10192b;
+      --border: #1e2d45;
+      --border-hi: #2d4366;
+      --fg: #edf2f9;
+      --muted: #8ea1bd;
+      --cyan: #38bdf8;
+      --emerald: #34d399;
+      --violet: #a78bfa;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 500px at 15% -10%, rgba(56, 189, 248, 0.13), transparent 60%),
+        radial-gradient(800px 480px at 85% 0%, rgba(52, 211, 153, 0.09), transparent 55%),
+        var(--bg);
+      color: var(--fg);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 960px; margin: 0 auto; padding: 0 22px; }
+
+    nav {
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(7, 11, 20, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 64px; gap: 16px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--fg); }
+    .brand:hover { text-decoration: none; }
+    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; flex-wrap: wrap; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--fg); text-decoration: none; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 9px 16px; border-radius: 9px; font-weight: 600; font-size: 14px;
+      border: 1px solid transparent; transition: all 0.14s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary { background: linear-gradient(135deg, var(--cyan), #0ea5e9); color: #03111f !important; }
+    .btn-emerald { background: linear-gradient(135deg, var(--emerald), #10b981); color: #031811 !important; }
+    .btn-secondary { background: rgba(255,255,255,0.04); color: var(--fg) !important; border-color: var(--border-hi); }
+    .btn-sm { padding: 6px 12px; font-size: 13px; }
+
+    header.hero { padding: 52px 0 30px; text-align: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+      padding: 4px 11px; border-radius: 999px;
+      background: rgba(52,211,153,0.10); color: var(--emerald); border: 1px solid rgba(52,211,153,0.32);
+    }
+    h1 { font-size: clamp(28px, 4.5vw, 40px); margin: 14px 0 12px; letter-spacing: -0.03em; line-height: 1.18; }
+    .lead { color: var(--muted); max-width: 720px; margin: 0 auto 24px; font-size: 16px; }
+    .cta-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+
+    section { padding: 26px 0; }
+    h2 { font-size: 23px; letter-spacing: -0.02em; margin: 0 0 14px; display: flex; align-items: center; gap: 10px; }
+    h3 { font-size: 16.5px; margin: 0 0 6px; }
+    .muted { color: var(--muted); font-size: 14.5px; }
+    .mono { font-family: var(--mono); font-size: 0.92em; }
+
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px; margin-bottom: 16px;
+    }
+    .step-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 20px 22px; margin-bottom: 14px;
+      display: grid; grid-template-columns: 42px 1fr; gap: 16px; align-items: start;
+    }
+    .step-num {
+      width: 38px; height: 38px; border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      font-family: var(--mono); font-weight: 700; font-size: 16px;
+      background: rgba(56,189,248,0.12); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35);
+    }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+    .loc-box {
+      background: var(--bg-elev); border: 1px solid var(--border-hi);
+      border-radius: 11px; padding: 14px 16px;
+    }
+    .loc-tag {
+      font-family: var(--mono); font-size: 11px; font-weight: 700;
+      color: var(--violet); text-transform: uppercase; letter-spacing: 0.05em;
+    }
+
+    pre {
+      background: #060a12; border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px 16px; overflow-x: auto;
+      font-family: var(--mono); font-size: 12.5px; color: #cbd5e1;
+      line-height: 1.55; margin: 10px 0 0;
+    }
+    code { font-family: var(--mono); font-size: 0.9em; color: #bae6fd; }
+    pre code { color: #cbd5e1; }
+
+    .callout {
+      border-radius: 11px; padding: 14px 16px; margin: 14px 0; font-size: 14px;
+      border: 1px solid var(--border);
+    }
+    .callout-ok { background: rgba(52,211,153,0.08); border-color: rgba(52,211,153,0.3); color: #c7f9e5; }
+    .callout-warn { background: rgba(251,191,36,0.08); border-color: rgba(251,191,36,0.32); color: #fef0c7; }
+    .callout-info { background: rgba(56,189,248,0.08); border-color: rgba(56,189,248,0.3); color: #cbeeff; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+    footer {
+      border-top: 1px solid var(--border); margin-top: 40px;
+      padding: 28px 0 44px; text-align: center; color: var(--muted); font-size: 13.5px;
+    }
+    @media (max-width: 600px) {
+      .step-card { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs><linearGradient id="qg" x1="0" y1="0" x2="64" y2="64"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#34d399"/></linearGradient></defs>
+          <rect width="64" height="64" rx="16" fill="#0d1424" stroke="url(#qg)" stroke-width="3"/>
+          <circle cx="32" cy="30" r="14" stroke="url(#qg)" stroke-width="4.5"/>
+          <path d="M41 39L50 48" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
+        </svg>
+        QuantaPay (QTP)
+      </a>
+      <div class="nav-links">
+        <a href="/">Home</a>
+        <a href="/whitepaper.html">Whitepaper</a>
+        <a href="https://explorer.quantapay.org" target="_blank" rel="noopener">Explorer ↗</a>
+        <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">GitHub ↗</a>
+        <a href="https://wallet.quantapay.org" class="btn btn-emerald btn-sm" target="_blank" rel="noopener">Open Web Wallet ↗</a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <header class="hero">
+      <span class="pill">Zero-Custody · Post-Quantum · Un-losable Shamir Recovery</span>
+      <h1>Step-by-Step QuantaPay Wallet Setup Guide</h1>
+      <p class="lead">Set up a non-custodial post-quantum <strong>QTP</strong> wallet in under 2 minutes—with in-browser Goldilocks zk-STARK proving and mathematically unbreakable <strong>2-of-3</strong> Shamir backup so losing a device never loses your coins.</p>
+      <div class="cta-row">
+        <a class="btn btn-emerald" href="https://wallet.quantapay.org" target="_blank" rel="noopener">Launch Web Wallet (wallet.quantapay.org) ↗</a>
+        <a class="btn btn-secondary" href="#cli-wallet">Use Cold Wallet CLI Instead</a>
+      </div>
+    </header>
+
+    <!-- Choose Your Mode -->
+    <section>
+      <h2>Choose Your Wallet Option</h2>
+      <div class="card" style="padding:0; overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Option</th>
+              <th>Best For</th>
+              <th>Where Keys Live</th>
+              <th>Recovery Compatible?</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Option A: Web Wallet</strong><br/><a href="https://wallet.quantapay.org" target="_blank" rel="noopener">wallet.quantapay.org ↗</a></td>
+              <td>Fastest setup, zero install, daily testnet use</td>
+              <td>100% inside your browser (AES-256-GCM + 310k PBKDF2 or RAM-only)</td>
+              <td>Yes — 24-word &amp; Shamir shares</td>
+            </tr>
+            <tr>
+              <td><strong>Option B: Offline Single-File HTML</strong><br/><span class="muted">Downloadable from wallet.quantapay.org</span></td>
+              <td>Air-gapped laptops &amp; offline cold key generation</td>
+              <td>RAM-only inside a local file opened with Wi-Fi off</td>
+              <td>Yes — 100% identical engine</td>
+            </tr>
+            <tr>
+              <td><strong>Option C: Cold Wallet CLI</strong><br/><span class="mono">pqpay wallet ...</span></td>
+              <td>Developers, servers, terminal power users</td>
+              <td>Local <code>0600</code> JSON file on your Mac/Linux machine</td>
+              <td>Yes — interchangeable with Web Wallet</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Option A: Web Wallet -->
+    <section id="web-wallet">
+      <h2>Option A — Web Wallet Setup (Recommended, ~2 Minutes)</h2>
+
+      <div class="step-card">
+        <div class="step-num">1</div>
+        <div>
+          <h3>Open the Zero-Custody Web Wallet</h3>
+          <p class="muted">Go to <a href="https://wallet.quantapay.org" target="_blank" rel="noopener"><strong>https://wallet.quantapay.org</strong></a> and wait ~1 second for the top badge to turn green: <code>PQ-WASM Ready</code>. That confirms the NIST ML-DSA-87, ML-KEM-1024, and Goldilocks zk-STARK engine is running locally inside your browser tab—no backend server holds your keys.</p>
+          <div class="callout callout-info" style="margin-bottom:0;">
+            <strong>Want air-gapped security?</strong> Open the <em>Security &amp; Offline</em> tab and click <strong>Download Offline Single-File Wallet (.html)</strong>. You can copy that single 2 MB file to an offline computer, turn off Wi-Fi, and double-click it to generate &amp; split keys completely offline.
+          </div>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-num">2</div>
+        <div>
+          <h3>Create Your Post-Quantum Wallet</h3>
+          <p class="muted">Click <strong>Create New Wallet</strong> and choose how this browser should hold your key:</p>
+          <ul class="muted" style="margin:6px 0 0; padding-left:20px;">
+            <li><strong>Encrypted Browser Vault (convenient):</strong> Enter a strong passphrase (8+ characters). Your 256-bit seed is encrypted locally using <strong>AES-256-GCM + PBKDF2-SHA256 (310,000 iterations)</strong> and auto-locks after 15 minutes of inactivity.</li>
+            <li><strong>RAM-Only Ephemeral Mode (maximum hygiene):</strong> Leave both passphrase boxes blank. Nothing is written to browser storage—keys disappear instantly when you close the tab.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-num">3</div>
+        <div>
+          <h3>Create Your Un-losable 2-of-3 Quantum-Safe Shamir Backup</h3>
+          <p class="muted">Open the <strong>Un-losable Recovery (Shamir)</strong> tab, leave the preset at <strong>2-of-3 (Recommended Everyday)</strong> (or pick <strong>3-of-5</strong> for vault savings), and click <strong>Generate Quantum-Safe Recovery Shares</strong>.</p>
+          <p class="muted">You will receive 3 checksummed <code>qtpshare1-2of3-...</code> cards. Click <strong>✓ Self-Test Recovery Math</strong> to verify both subsets reconstruct your exact address, then click <strong>🖨 Print Recovery Cards</strong> and store each share in a <strong>separate</strong> location:</p>
+          <div class="grid-3" style="margin-top:12px;">
+            <div class="loc-box">
+              <div class="loc-tag">Share 1 of 3</div>
+              <strong>Password Manager / Encrypted Phone</strong>
+              <p class="muted" style="margin:4px 0 0; font-size:13px;">Easy to reach from anywhere when you need to recover.</p>
+            </div>
+            <div class="loc-box">
+              <div class="loc-tag">Share 2 of 3</div>
+              <strong>Printed Card in Home Safe</strong>
+              <p class="muted" style="margin:4px 0 0; font-size:13px;">Offline physical backup immune to cloud or device hacks.</p>
+            </div>
+            <div class="loc-box">
+              <div class="loc-tag">Share 3 of 3</div>
+              <strong>Trusted Family Member / Bank Box</strong>
+              <p class="muted" style="margin:4px 0 0; font-size:13px;">Protects against house fire or losing both your phone &amp; home copy.</p>
+            </div>
+          </div>
+          <div class="callout callout-ok" style="margin-bottom:0;">
+            <strong>Why this beats a single hardware wallet:</strong> If your laptop breaks, your phone is stolen, OR 1 backup is destroyed in a fire, any <strong>2 remaining shares</strong> recover 100% of your funds. And if a thief steals 1 share, GF(256) Shamir math guarantees they learn literally <strong>0 bits</strong>—even with an infinite-power quantum computer.
+          </div>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-num">4</div>
+        <div>
+          <h3>Receive Private QTP</h3>
+          <p class="muted">Go to <strong>Overview &amp; Receive</strong> and click <strong>Copy Address</strong> to share your <code>qtpzk1...</code> stealth receiving address. Every incoming payment uses a fresh one-time ML-KEM-1024 stealth commitment, so observers on the public Explorer cannot see your balance or link payments to you. Click <strong>↻ Sync Shielded Notes</strong> to decrypt incoming notes locally.</p>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-num">5</div>
+        <div>
+          <h3>Send Private QTP (In-Browser Goldilocks zk-STARK)</h3>
+          <p class="muted">Open the <strong>Send Private QTP</strong> tab, paste the recipient's <code>qtpzk1...</code> address (validated live via SHA-3 checksum), enter the amount and optional encrypted memo, and click <strong>Prove Goldilocks zk-STARK &amp; Broadcast Privately</strong>.</p>
+          <p class="muted" style="margin-bottom:0;">Your browser locally verifies the chain's Poseidon Merkle root, proves the zero-knowledge STARK in ~1–3 seconds inside WebAssembly, and broadcasts the finished proof via Dandelion++.</p>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-num">6</div>
+        <div>
+          <h3>Recovering After Losing a Device</h3>
+          <p class="muted" style="margin-bottom:0;">Open <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">wallet.quantapay.org</a> on any new laptop or phone → click <strong>Recover from Shares</strong> → paste any <strong>2 of your 3</strong> <code>qtpshare1-...</code> strings → click <strong>Reconstruct Seed &amp; Open Wallet</strong>. Your exact <code>qtpzk1...</code> address and full shielded balance will appear immediately after clicking Sync.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Option C: Cold Wallet CLI -->
+    <section id="cli-wallet">
+      <h2>Option B — Standalone Cold Wallet CLI (macOS / Linux)</h2>
+      <div class="card">
+        <p class="muted" style="margin-top:0;">Prefer a pure terminal cold wallet with zero browser involved? Build <code>pqpay</code> from open-source Go 1.27+ (zero external dependencies). Every 24-word phrase and Shamir share is 100% cross-compatible with <code>wallet.quantapay.org</code>.</p>
+        <pre><code># 1. Clone and build the zero-dependency QuantaPay CLI
+git clone https://github.com/quantapay/quantapay.git
+cd quantapay
+go build -trimpath -ldflags="-s -w" -o pqpay ./cmd/pqpay
+
+# 2. Generate a new post-quantum cold wallet (saved with mode 0600 + prints 24-word phrase)
+./pqpay wallet init --file=my-wallet.json
+
+# 3. Split your seed into 2-of-3 quantum-safe Shamir recovery shares
+./pqpay wallet split --file=my-wallet.json --threshold=2 --shares=3
+
+# 4. Check your shielded balance (decrypts notes locally; ViewKey never leaves your machine)
+./pqpay wallet balance --file=my-wallet.json
+
+# 5. Send private QTP (proves Goldilocks zk-STARK locally &amp; broadcasts via Dandelion++)
+./pqpay wallet send \
+  --file=my-wallet.json \
+  --to=qtpzk1... \
+  --amount=1.5 \
+  --memo="private test payment"
+
+# 6. Recover your wallet on a brand-new machine from any 2 Shamir shares
+./pqpay wallet recover --file=recovered.json \
+  "qtpshare1-2of3-s1-..." \
+  "qtpshare1-2of3-s3-..."</code></pre>
+      </div>
+    </section>
+
+    <!-- Golden Rules -->
+    <section>
+      <h2>5 Security Golden Rules</h2>
+      <div class="grid-2">
+        <div class="card" style="margin-bottom:0;">
+          <h3>1. Never store 2 shares in the same place</h3>
+          <p class="muted" style="margin-bottom:0;">Putting Share 1 and Share 2 in the same cloud folder or desk drawer defeats threshold security. Separate them across independent physical and digital locations.</p>
+        </div>
+        <div class="card" style="margin-bottom:0;">
+          <h3>2. Always run the Self-Test before funding</h3>
+          <p class="muted" style="margin-bottom:0;">Use the built-in <strong>Self-Test Recovery Math</strong> button (or test <code>pqpay wallet recover</code> into a temporary file) to be 100% sure your shares are copied accurately.</p>
+        </div>
+        <div class="card" style="margin-bottom:0;">
+          <h3>3. Verify the WASM SHA-256 fingerprint</h3>
+          <p class="muted" style="margin-bottom:0;">Check the loaded WASM digest under <em>Security &amp; Offline</em> against open-source releases, or build <code>./scripts/build-wallet-web.sh</code> yourself from GitHub.</p>
+        </div>
+        <div class="card" style="margin-bottom:0;">
+          <h3>4. Beware malware on everyday devices</h3>
+          <p class="muted" style="margin-bottom:0;">No hot browser wallet can defeat active OS keyloggers. For long-term savings, generate &amp; split keys using the downloadable offline HTML bundle with Wi-Fi off.</p>
+        </div>
+      </div>
+
+      <div class="callout callout-warn" style="margin-top:16px;">
+        <strong>Public Research Testnet Notice:</strong> QuantaPay is currently an active open research testnet. Testnet <code>QTP</code> has zero monetary value. Independent third-party cryptographic and security audits will be completed prior to any mainnet launch.
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      QuantaPay (QTP) · <a href="/">quantapay.org</a> · <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">wallet.quantapay.org</a> · <a href="https://explorer.quantapay.org" target="_blank" rel="noopener">explorer.quantapay.org</a> · <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">GitHub (MIT)</a>
+    </div>
+  </footer>
+</body>
+</html>

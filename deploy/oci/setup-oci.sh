@@ -27,6 +27,8 @@ PQPAY_API_TOKEN=${RAND_TOKEN}
 # Bind RPC/Explorer to loopback only; access via SSH tunnel or HTTPS reverse proxy (Caddy/Cloudflare)
 PQPAY_RPC_LISTEN=127.0.0.1:8080
 PQPAY_PEERS=
+# Optional comma-separated 64-char hex ML-DSA-65 ValidatorIDs for multi-validator BFT
+PQPAY_VALIDATORS=
 PQPAY_BLOCK_INTERVAL=5s
 PQPAY_FOUNDER_ADDR=
 # Remove --validator on follower nodes that only sync & serve Explorer/RPC

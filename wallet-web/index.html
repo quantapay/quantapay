@@ -1,0 +1,1514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuantaPay Vault — Non-Custodial Post-Quantum &amp; Shamir Web Wallet</title>
+  <meta name="description" content="100% client-side Go-WebAssembly post-quantum wallet for QuantaPay (QTP) with in-browser Goldilocks zk-STARK proving, AES-256-GCM local vault encryption, 24-word mnemonic, and quantum-safe GF(256) Shamir Secret Sharing recovery." />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0c1322;
+      --card: #10192b;
+      --card-2: #142037;
+      --border: #1e2d45;
+      --border-hi: #30476c;
+      --fg: #edf2f9;
+      --muted: #8ea1bd;
+      --cyan: #38bdf8;
+      --emerald: #34d399;
+      --violet: #a78bfa;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 500px at 15% -10%, rgba(56, 189, 248, 0.13), transparent 60%),
+        radial-gradient(800px 480px at 85% 0%, rgba(52, 211, 153, 0.09), transparent 55%),
+        var(--bg);
+      color: var(--fg);
+      line-height: 1.55;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1060px; margin: 0 auto; padding: 0 20px; }
+
+    /* Top Nav */
+    nav {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(7, 11, 20, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      min-height: 64px; gap: 14px; flex-wrap: wrap; padding: 8px 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--fg); }
+    .brand:hover { text-decoration: none; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-family: var(--mono); font-size: 11px; font-weight: 600;
+      padding: 3px 9px; border-radius: 999px;
+      border: 1px solid var(--border-hi); color: var(--muted);
+      background: rgba(255,255,255,0.03);
+    }
+    .pill-cyan { color: var(--cyan); border-color: rgba(56,189,248,0.35); background: rgba(56,189,248,0.10); }
+    .pill-emerald { color: var(--emerald); border-color: rgba(52,211,153,0.35); background: rgba(52,211,153,0.10); }
+    .pill-amber { color: var(--amber); border-color: rgba(251,191,36,0.35); background: rgba(251,191,36,0.10); }
+    .pill-rose { color: var(--rose); border-color: rgba(251,113,133,0.35); background: rgba(251,113,133,0.10); }
+    .pill-violet { color: var(--violet); border-color: rgba(167,139,250,0.35); background: rgba(167,139,250,0.10); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+
+    .nav-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px 16px; border-radius: 9px; font-weight: 600; font-size: 14px;
+      border: 1px solid transparent; cursor: pointer; transition: all 0.14s ease;
+      font-family: inherit;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none !important; }
+    .btn:not(:disabled):hover { transform: translateY(-1px); text-decoration: none; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cyan), #0ea5e9);
+      color: #03111f; box-shadow: 0 6px 20px rgba(56,189,248,0.22);
+    }
+    .btn-emerald {
+      background: linear-gradient(135deg, var(--emerald), #10b981);
+      color: #031811; box-shadow: 0 6px 20px rgba(52,211,153,0.20);
+    }
+    .btn-secondary {
+      background: rgba(255,255,255,0.04); color: var(--fg); border-color: var(--border-hi);
+    }
+    .btn-secondary:hover { background: rgba(255,255,255,0.08); }
+    .btn-danger {
+      background: rgba(251,113,133,0.12); color: var(--rose); border-color: rgba(251,113,133,0.35);
+    }
+    .btn-danger:hover { background: rgba(251,113,133,0.20); }
+    .btn-sm { padding: 6px 12px; font-size: 12.5px; border-radius: 7px; }
+
+    /* Cards & Layout */
+    main { padding: 28px 0 64px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      margin-bottom: 18px;
+    }
+    .card-header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+    }
+    .card h2, .card h3 { margin: 0; letter-spacing: -0.02em; }
+    .card h2 { font-size: 19px; }
+    .card h3 { font-size: 16px; }
+    .muted { color: var(--muted); font-size: 13.5px; }
+    .mono { font-family: var(--mono); }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+
+    .stat-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 14px 16px;
+    }
+    .stat-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .stat-val { font-family: var(--mono); font-size: 20px; font-weight: 700; margin-top: 4px; color: var(--fg); word-break: break-all; }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 3px; font-family: var(--mono); }
+
+    /* Tabs */
+    .tabs {
+      display: flex; gap: 6px; flex-wrap: wrap;
+      background: var(--bg-elev); padding: 6px; border-radius: 12px;
+      border: 1px solid var(--border); margin-bottom: 18px;
+    }
+    .tab-btn {
+      flex: 1; min-width: 130px;
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 10px 14px; border-radius: 8px; font-weight: 600; font-size: 13.5px;
+      cursor: pointer; font-family: inherit; transition: all 0.12s;
+    }
+    .tab-btn:hover { color: var(--fg); background: rgba(255,255,255,0.03); }
+    .tab-btn.active {
+      background: var(--card-2); color: var(--cyan);
+      border-color: rgba(56,189,248,0.35);
+    }
+
+    /* Forms */
+    label.field-label {
+      display: block; font-size: 12.5px; font-weight: 600; color: var(--muted);
+      margin-bottom: 6px; letter-spacing: 0.02em;
+    }
+    input[type="text"], input[type="password"], input[type="number"], textarea, select {
+      width: 100%;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-hi);
+      border-radius: 9px;
+      color: var(--fg);
+      padding: 10px 12px;
+      font-size: 13.5px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.14s;
+    }
+    textarea.mono, input.mono { font-family: var(--mono); font-size: 12.5px; }
+    input:focus, textarea:focus, select:focus { border-color: var(--cyan); }
+    .form-row { margin-bottom: 14px; }
+    .inline-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+    /* Code / Address Boxes */
+    .code-box {
+      background: #060a12;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #cbd5e1;
+      word-break: break-all;
+      line-height: 1.5;
+      max-height: 160px;
+      overflow-y: auto;
+    }
+
+    /* Alerts & Banners */
+    .banner {
+      border-radius: 11px; padding: 13px 16px; font-size: 13.5px;
+      border: 1px solid var(--border); margin-bottom: 16px;
+    }
+    .banner-info { background: rgba(56,189,248,0.08); border-color: rgba(56,189,248,0.3); color: #cbeeff; }
+    .banner-ok { background: rgba(52,211,153,0.09); border-color: rgba(52,211,153,0.32); color: #c7f9e5; }
+    .banner-warn { background: rgba(251,191,36,0.09); border-color: rgba(251,191,36,0.35); color: #fef0c7; }
+    .banner-err { background: rgba(251,113,133,0.10); border-color: rgba(251,113,133,0.38); color: #ffd4dc; }
+
+    /* Mnemonic Grid */
+    .mnemonic-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+      gap: 8px; margin: 12px 0;
+    }
+    .word-chip {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 10px; font-family: var(--mono); font-size: 13px;
+      display: flex; align-items: center; gap: 8px;
+    }
+    .word-idx { color: var(--muted); font-size: 11px; min-width: 20px; }
+
+    /* Shamir Cards */
+    .share-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-hi);
+      border-radius: 12px;
+      padding: 15px;
+      margin-bottom: 12px;
+    }
+    .share-card-top {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 10px; margin-bottom: 8px; flex-wrap: wrap;
+    }
+    .share-text {
+      font-family: var(--mono); font-size: 12px; color: var(--emerald);
+      background: #060a12; border: 1px dashed var(--border-hi);
+      border-radius: 8px; padding: 10px 12px; word-break: break-all;
+      user-select: all;
+    }
+
+    /* Table */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 100;
+      background: #0f1c31; border: 1px solid var(--cyan); color: var(--fg);
+      padding: 11px 16px; border-radius: 10px; font-size: 13.5px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+      opacity: 0; pointer-events: none; transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+
+    .spinner {
+      display: inline-block; width: 15px; height: 15px;
+      border: 2px solid rgba(255,255,255,0.25); border-top-color: currentColor;
+      border-radius: 50%; animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .hero-setup { text-align: center; padding: 14px 0 22px; }
+    .hero-setup h1 { font-size: clamp(24px, 4vw, 34px); margin: 8px 0 10px; letter-spacing: -0.03em; }
+    .hero-setup p { max-width: 680px; margin: 0 auto; color: var(--muted); font-size: 15px; }
+
+    /* Print Styles — ONLY print the Shamir recovery cards cleanly */
+    @media print {
+      body { background: #fff !important; color: #000 !important; }
+      nav, .no-print, .tabs, #view-welcome, #tab-overview, #tab-send, #tab-security, #mnemonic-section, #vault-export-section { display: none !important; }
+      #view-wallet, #tab-recovery, #shamir-output-section { display: block !important; }
+      .card, .share-card { background: #fff !important; border: 2px dashed #333 !important; color: #000 !important; break-inside: avoid; page-break-inside: avoid; margin-bottom: 18px !important; }
+      .share-text { background: #f5f5f5 !important; color: #000 !important; border: 1px solid #333 !important; font-size: 11pt !important; }
+      .pill { border-color: #333 !important; color: #000 !important; background: #eee !important; }
+      .muted { color: #333 !important; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="no-print">
+    <div class="container nav-inner">
+      <a class="brand" href="https://quantapay.org" target="_blank" rel="noopener">
+        <svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="qg" x1="0" y1="0" x2="64" y2="64">
+              <stop offset="0%" stop-color="#38bdf8"/>
+              <stop offset="100%" stop-color="#34d399"/>
+            </linearGradient>
+          </defs>
+          <rect width="64" height="64" rx="16" fill="#0d1424" stroke="url(#qg)" stroke-width="3"/>
+          <circle cx="32" cy="30" r="14" stroke="url(#qg)" stroke-width="4.5"/>
+          <path d="M41 39L50 48" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
+        </svg>
+        QuantaPay Vault
+        <span class="pill pill-cyan">WASM · Zero-Custody</span>
+      </a>
+      <div class="nav-right">
+        <span id="wasm-status-pill" class="pill pill-amber"><span class="dot"></span> Loading PQ-WASM…</span>
+        <span id="mode-pill" class="pill hidden"></span>
+        <button id="btn-lock-top" class="btn btn-secondary btn-sm hidden" onclick="lockWallet()">Lock Vault</button>
+        <a class="btn btn-secondary btn-sm" href="https://quantapay.org/wallet-guide.html" target="_blank" rel="noopener">Setup Guide</a>
+        <a class="btn btn-secondary btn-sm" href="https://explorer.quantapay.org" target="_blank" rel="noopener">Explorer</a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- Loading Gate -->
+    <div id="view-loading" class="card" style="text-align:center; padding: 48px 24px;">
+      <div class="spinner" style="width:28px;height:28px;border-width:3px;color:var(--cyan);margin-bottom:14px;"></div>
+      <h2>Initializing Post-Quantum WebAssembly Engine…</h2>
+      <p class="muted" style="margin-top:8px;">Loading NIST FIPS 203 (ML-KEM-1024), FIPS 204 (ML-DSA-87), Goldilocks zk-STARK Prover &amp; GF(256) Shamir Recovery locally in your browser. Zero keys ever touch any server.</p>
+    </div>
+
+    <!-- Welcome / Unlock / Recover Screen -->
+    <div id="view-welcome" class="hidden">
+      <div class="hero-setup">
+        <span class="pill pill-emerald"><span class="dot"></span> 100% Client-Side · No Server · Quantum-Safe Split Recovery</span>
+        <h1>Unbreakable &amp; Un-losable Post-Quantum Wallet</h1>
+        <p>Your keys and Goldilocks zk-STARK proofs run strictly inside your browser tab. Split your seed into <strong>2-of-3</strong> or <strong>3-of-5</strong> quantum-safe Shamir shares so losing a device never loses your funds—and stealing 1 share leaks mathematically 0 bits.</p>
+      </div>
+
+      <!-- Existing Encrypted Vault Banner (shown if localStorage has vault) -->
+      <div id="saved-vault-card" class="card hidden" style="border-color: rgba(56,189,248,0.45);">
+        <div class="card-header">
+          <div>
+            <h2>Unlock Saved Encrypted Vault</h2>
+            <div class="muted">Protected locally with AES-256-GCM + PBKDF2-SHA256 (310,000 iterations).</div>
+          </div>
+          <span class="pill pill-cyan" id="saved-vault-addr-preview"></span>
+        </div>
+        <div class="inline-row">
+          <input id="unlock-passphrase" type="password" placeholder="Enter your vault passphrase…" style="flex:1; min-width:220px;" onkeydown="if(event.key==='Enter') unlockSavedVault()" />
+          <button class="btn btn-primary" onclick="unlockSavedVault()">Unlock Vault</button>
+          <button class="btn btn-danger btn-sm" onclick="forgetSavedVault()">Forget Browser Vault</button>
+        </div>
+        <div id="unlock-error" class="banner banner-err hidden" style="margin-top:12px; margin-bottom:0;"></div>
+      </div>
+
+      <!-- 3 Onboarding Paths -->
+      <div class="grid-3">
+        <div class="card">
+          <span class="pill pill-emerald" style="margin-bottom:10px;">Recommended</span>
+          <h3 style="margin-bottom:8px;">1. Create New PQ Wallet</h3>
+          <p class="muted">Generate a fresh 256-bit master seed in Go-WASM, derive your ML-DSA-87 + ML-KEM-1024 stealth address, and immediately split into 2-of-3 un-losable Shamir cards.</p>
+          <button class="btn btn-emerald" style="width:100%; margin-top:8px;" onclick="showSetupModal('create')">Create New Wallet</button>
+        </div>
+
+        <div class="card">
+          <span class="pill pill-violet" style="margin-bottom:10px;">Un-losable Recovery</span>
+          <h3 style="margin-bottom:8px;">2. Recover from Shamir Shares</h3>
+          <p class="muted">Lost your laptop or phone? Combine any <strong>M-of-N</strong> <span class="mono">qtpshare1-...</span> backup cards to cryptographically restore 100% of your keys &amp; funds.</p>
+          <button class="btn btn-primary" style="width:100%; margin-top:8px;" onclick="showSetupModal('shamir')">Recover from Shares</button>
+        </div>
+
+        <div class="card">
+          <span class="pill pill-cyan" style="margin-bottom:10px;">CLI &amp; Phrase Compatible</span>
+          <h3 style="margin-bottom:8px;">3. Import Phrase / Seed / File</h3>
+          <p class="muted">Restore from a 24-word QuantaPay phrase, a 64-hex CLI seed, or an encrypted <span class="mono">quantapay-vault.json</span> backup file.</p>
+          <button class="btn btn-secondary" style="width:100%; margin-top:8px;" onclick="showSetupModal('import')">Import Existing Wallet</button>
+        </div>
+      </div>
+
+      <!-- Setup Panels -->
+      <div id="panel-create" class="card hidden" style="border-color: rgba(52,211,153,0.4);">
+        <div class="card-header">
+          <h2>Create New Post-Quantum Wallet</h2>
+          <button class="btn btn-secondary btn-sm" onclick="hideSetupModals()">Close</button>
+        </div>
+        <div class="banner banner-info">
+          Set a strong passphrase to encrypt your seed locally in this browser (AES-256-GCM + 310k PBKDF2), OR leave passphrase blank for <strong>Ephemeral RAM-Only Mode</strong> (wiped immediately when you close the tab).
+        </div>
+        <div class="grid-2">
+          <div class="form-row">
+            <label class="field-label">Vault Passphrase (min 8 chars, or leave blank for RAM-only)</label>
+            <input id="create-pass1" type="password" placeholder="Strong passphrase for local encryption" />
+          </div>
+          <div class="form-row">
+            <label class="field-label">Confirm Passphrase</label>
+            <input id="create-pass2" type="password" placeholder="Repeat passphrase" />
+          </div>
+        </div>
+        <div id="create-error" class="banner banner-err hidden"></div>
+        <button class="btn btn-emerald" onclick="doCreateWallet()">Generate ML-DSA-87 + ML-KEM-1024 Wallet</button>
+      </div>
+
+      <div id="panel-shamir" class="card hidden" style="border-color: rgba(167,139,250,0.45);">
+        <div class="card-header">
+          <h2>Recover Wallet from Quantum-Safe Shamir Shares</h2>
+          <button class="btn btn-secondary btn-sm" onclick="hideSetupModals()">Close</button>
+        </div>
+        <p class="muted" style="margin-top:0;">Paste your <span class="mono">qtpshare1-...</span> shares below (one per box). Each share's SHA-3 checksum and backup group ID is validated live as you paste.</p>
+        <div id="shamir-inputs-list"></div>
+        <div class="inline-row" style="margin-bottom:14px;">
+          <button class="btn btn-secondary btn-sm" onclick="addShamirInputRow()">+ Add Another Share Slot</button>
+          <span id="shamir-progress-pill" class="pill">Paste shares to check threshold</span>
+        </div>
+        <div class="grid-2">
+          <div class="form-row">
+            <label class="field-label">New Local Vault Passphrase (optional; blank = RAM-only)</label>
+            <input id="shamir-pass1" type="password" placeholder="Optional passphrase to save encrypted in browser" />
+          </div>
+          <div class="form-row">
+            <label class="field-label">Confirm Passphrase</label>
+            <input id="shamir-pass2" type="password" placeholder="Repeat passphrase" />
+          </div>
+        </div>
+        <div id="shamir-recover-error" class="banner banner-err hidden"></div>
+        <button class="btn btn-primary" onclick="doRecoverShamir()">Reconstruct Seed &amp; Open Wallet</button>
+      </div>
+
+      <div id="panel-import" class="card hidden" style="border-color: rgba(56,189,248,0.4);">
+        <div class="card-header">
+          <h2>Import Existing QuantaPay Wallet</h2>
+          <button class="btn btn-secondary btn-sm" onclick="hideSetupModals()">Close</button>
+        </div>
+        <div class="form-row">
+          <label class="field-label">24-Word Recovery Phrase OR 64-Char Hex Seed (compatible with <span class="mono">pqpay wallet init</span>)</label>
+          <textarea id="import-secret" class="mono" rows="3" placeholder="word1 word2 word3 ... (24 words) OR 64-character hex seed"></textarea>
+        </div>
+        <div class="form-row">
+          <label class="field-label">Or load an encrypted <span class="mono">quantapay-vault.json</span> file</label>
+          <input type="file" id="import-vault-file" accept=".json" onchange="handleImportVaultFile(this)" />
+          <div id="import-file-pass-wrap" class="hidden" style="margin-top:10px;">
+            <label class="field-label">Passphrase of the uploaded vault file</label>
+            <input id="import-file-pass" type="password" placeholder="Passphrase used when exporting the file" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-row">
+            <label class="field-label">Local Browser Passphrase (optional; blank = RAM-only)</label>
+            <input id="import-pass1" type="password" placeholder="Optional passphrase to save encrypted in browser" />
+          </div>
+          <div class="form-row">
+            <label class="field-label">Confirm Passphrase</label>
+            <input id="import-pass2" type="password" placeholder="Repeat passphrase" />
+          </div>
+        </div>
+        <div id="import-error" class="banner banner-err hidden"></div>
+        <button class="btn btn-primary" onclick="doImportWallet()">Import &amp; Derive Post-Quantum Keys</button>
+      </div>
+    </div>
+
+    <!-- Active Unlocked Wallet Dashboard -->
+    <div id="view-wallet" class="hidden">
+      <div id="backup-reminder" class="banner banner-warn no-print hidden">
+        <strong>Action Recommended — Protect Against Hardware Loss:</strong> Split your seed into <strong>2-of-3 Quantum-Safe Shamir Shares</strong> in the <em>Un-losable Recovery</em> tab so breaking or losing this device never locks you out.
+        <button class="btn btn-sm btn-secondary" style="margin-left:10px;" onclick="switchTab('recovery')">Set Up 2-of-3 Backup →</button>
+      </div>
+
+      <div class="tabs no-print">
+        <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
+        <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
+        <button class="tab-btn" data-tab="recovery" onclick="switchTab('recovery')">Un-losable Recovery (Shamir)</button>
+        <button class="tab-btn" data-tab="security" onclick="switchTab('security')">Security &amp; Offline</button>
+      </div>
+
+      <!-- TAB 1: OVERVIEW & RECEIVE -->
+      <section id="tab-overview">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Shielded Balance (Local ViewKey Decryption)</h2>
+              <div class="muted">Outputs are fetched anonymously and decrypted locally via 1-byte ViewTag + ML-KEM-1024.</div>
+            </div>
+            <button id="btn-sync" class="btn btn-primary btn-sm" onclick="syncChainState()">↻ Sync Shielded Notes</button>
+          </div>
+          <div class="grid-4">
+            <div class="stat-box">
+              <div class="stat-label">Shielded Balance</div>
+              <div class="stat-val" id="stat-balance" style="color:var(--emerald);">—</div>
+              <div class="stat-sub" id="stat-atomic">Syncing…</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Unspent Notes</div>
+              <div class="stat-val" id="stat-notes">—</div>
+              <div class="stat-sub" id="stat-scanned">0 outputs scanned</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Verified Height</div>
+              <div class="stat-val" id="stat-height">—</div>
+              <div class="stat-sub" id="stat-root">Root: —</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Active Min Fee</div>
+              <div class="stat-val" id="stat-fee">—</div>
+              <div class="stat-sub" id="stat-rpc-short">explorer.quantapay.org</div>
+            </div>
+          </div>
+          <div id="sync-error" class="banner banner-err hidden" style="margin-top:14px; margin-bottom:0;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Your Post-Quantum Stealth Receiving Address</h2>
+              <div class="muted">Share this <span class="mono">qtpzk1...</span> address to receive private QTP. Every incoming payment derives a fresh unlinkable one-time ML-KEM-1024 stealth commitment.</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="copyText(state.wallet.address, 'Receiving address copied!')">Copy Address</button>
+          </div>
+          <div id="wallet-address-box" class="code-box"></div>
+          <div class="grid-2" style="margin-top:12px;">
+            <div class="stat-box">
+              <div class="stat-label">Spend PK Hash (ML-DSA-87 · NIST Level 5)</div>
+              <div class="stat-sub" id="wallet-spend-pk" style="color:var(--cyan); word-break:break-all;"></div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Validator ID (ML-DSA-65 · NIST Level 3)</div>
+              <div class="stat-sub" id="wallet-val-id" style="color:var(--violet); word-break:break-all;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Unspent Shielded Notes</h3>
+            <span class="pill" id="notes-count-pill">0 notes</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Leaf #</th>
+                  <th>Amount (QTP)</th>
+                  <th>Encrypted Memo</th>
+                  <th>Nullifier</th>
+                </tr>
+              </thead>
+              <tbody id="notes-tbody">
+                <tr><td colspan="4" class="muted">Click "Sync Shielded Notes" to scan the chain locally.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: SEND PRIVATE QTP -->
+      <section id="tab-send" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Send Private QTP (In-Browser Goldilocks zk-STARK)</h2>
+              <div class="muted">The Poseidon Merkle tree is verified locally and the full zk-STARK proof is generated right inside WebAssembly. Your SpendKey never leaves this tab.</div>
+            </div>
+            <span class="pill pill-emerald">Zero-Knowledge · Dandelion++</span>
+          </div>
+
+          <div class="form-row">
+            <label class="field-label">Recipient Stealth Address (<span class="mono">qtpzk1...</span>)</label>
+            <textarea id="send-to" class="mono" rows="2" placeholder="Paste recipient qtpzk1... address" oninput="liveValidateRecipient()"></textarea>
+            <div id="send-to-status" class="muted" style="margin-top:5px;"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-row">
+              <label class="field-label">Amount (QTP) — Available: <span id="send-avail-label" class="mono" style="color:var(--emerald);">0 QTP</span></label>
+              <div class="inline-row">
+                <input id="send-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 1.5" style="flex:1;" />
+                <button class="btn btn-secondary btn-sm" onclick="fillMaxSend()">Max</button>
+              </div>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Encrypted Memo (optional, ML-KEM-1024, max 128 bytes)</label>
+              <input id="send-memo" type="text" maxlength="120" placeholder="Private encrypted memo visible only to recipient" />
+            </div>
+          </div>
+
+          <div class="banner banner-info" style="font-size:13px;">
+            Network fee: <strong class="mono" id="send-fee-label">0.0001 QTP</strong> (20% immediate validator tip / 80% Fee Smoothing Vault). Local WASM zk-STARK proving takes ~1–3 seconds.
+          </div>
+
+          <div id="send-error" class="banner banner-err hidden"></div>
+          <div id="send-result" class="banner banner-ok hidden"></div>
+
+          <button id="btn-send" class="btn btn-emerald" onclick="doSendPrivateTx()">Prove Goldilocks zk-STARK &amp; Broadcast Privately</button>
+        </div>
+      </section>
+
+      <!-- TAB 3: UN-LOSABLE RECOVERY (SHAMIR + 24-WORD) -->
+      <section id="tab-recovery" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Quantum-Safe Shamir Secret Sharing (Un-losable Backup)</h2>
+              <div class="muted">Splits your 256-bit master seed over GF(256) with a 32-bit embedded SHA-3 integrity tag. Any fewer than <strong>M</strong> shares reveal mathematically <strong>0 bits</strong> even against an infinite-power quantum computer.</div>
+            </div>
+            <span class="pill pill-violet">Information-Theoretically Secure</span>
+          </div>
+
+          <div class="grid-3 no-print" style="margin-bottom:16px;">
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Preset Strategy</label>
+              <select id="shamir-preset" onchange="applyShamirPreset()">
+                <option value="2-3">2-of-3 (Recommended Everyday)</option>
+                <option value="3-5">3-of-5 (High-Security Vault)</option>
+                <option value="2-2">2-of-2 (Dual Custody)</option>
+                <option value="custom">Custom M-of-N</option>
+              </select>
+            </div>
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Threshold M (required to recover)</label>
+              <input id="shamir-m" type="number" min="2" max="16" value="2" />
+            </div>
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Total Shares N (to distribute)</label>
+              <input id="shamir-n" type="number" min="2" max="16" value="3" />
+            </div>
+          </div>
+
+          <div class="inline-row no-print">
+            <button class="btn btn-primary" onclick="doGenerateShamirShares()">Generate Quantum-Safe Recovery Shares</button>
+            <button id="btn-print-shares" class="btn btn-secondary hidden" onclick="window.print()">🖨 Print Recovery Cards</button>
+            <button id="btn-verify-shares" class="btn btn-emerald btn-sm hidden" onclick="verifyGeneratedSharesRoundTrip()">✓ Self-Test Recovery Math</button>
+          </div>
+
+          <div id="shamir-verify-banner" class="banner banner-ok hidden" style="margin-top:14px;"></div>
+
+          <div id="shamir-output-section" class="hidden" style="margin-top:16px;">
+            <div class="banner banner-info">
+              <strong>Storage Blueprint:</strong> Store each card in an <em>independent</em> location (never put 2 shares in the same folder or house). Compatible with both <span class="mono">https://wallet.quantapay.org</span> and <span class="mono">pqpay wallet recover</span>.
+            </div>
+            <div id="shamir-cards-container"></div>
+          </div>
+        </div>
+
+        <div id="mnemonic-section" class="card no-print">
+          <div class="card-header">
+            <div>
+              <h3>24-Word Recovery Phrase (Single Backup)</h3>
+              <div class="muted">Deterministic 2048-word QuantaPay v1 phrase with SHA-3 checksum. Keep completely private—anyone with all 24 words controls your funds.</div>
+            </div>
+            <div class="inline-row">
+              <button id="btn-toggle-mnemonic" class="btn btn-secondary btn-sm" onclick="toggleMnemonicVisibility()">Reveal 24 Words</button>
+              <button class="btn btn-secondary btn-sm" onclick="copyText(state.wallet.mnemonic, '24-word phrase copied! Clear clipboard after saving.')">Copy Phrase</button>
+            </div>
+          </div>
+          <div id="mnemonic-hidden-placeholder" class="banner banner-warn" style="margin-bottom:0;">
+            Hidden for shoulder-surfing protection. Make sure nobody is watching your screen before revealing.
+          </div>
+          <div id="mnemonic-grid" class="mnemonic-grid hidden"></div>
+        </div>
+
+        <div id="vault-export-section" class="card no-print">
+          <div class="card-header">
+            <div>
+              <h3>Encrypted Vault File Backup</h3>
+              <div class="muted">Download an AES-256-GCM encrypted JSON file (safe to back up to Google Drive / iCloud / USB as long as you remember your passphrase).</div>
+            </div>
+          </div>
+          <div class="inline-row">
+            <input id="export-pass" type="password" placeholder="Passphrase to encrypt downloaded vault file (min 8 chars)" style="flex:1; min-width:240px;" />
+            <button class="btn btn-secondary" onclick="doExportEncryptedVault()">Download Encrypted Vault (.json)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SECURITY, RPC & OFFLINE -->
+      <section id="tab-security" class="hidden no-print">
+        <div class="card">
+          <div class="card-header">
+            <h2>Cryptographic &amp; Zero-Custody Verification</h2>
+            <span class="pill pill-emerald">Verified Locally</span>
+          </div>
+          <div class="grid-2">
+            <div class="stat-box">
+              <div class="stat-label">Loaded Go-WASM SHA-256 Digest</div>
+              <div class="stat-sub" id="wasm-sha256" style="color:var(--cyan); word-break:break-all;">Calculating…</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Runtime Mode &amp; Auto-Lock</div>
+              <div class="stat-sub" id="security-mode-info"></div>
+            </div>
+          </div>
+          <div class="grid-3" style="margin-top:12px;">
+            <div class="stat-box">
+              <div class="stat-label">Post-Quantum Signatures</div>
+              <div class="stat-sub" style="color:var(--fg);">FIPS 204 ML-DSA-87 (Level 5)</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Stealth Encryption</div>
+              <div class="stat-sub" style="color:var(--fg);">FIPS 203 ML-KEM-1024 + AES-256-GCM</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Zero-Knowledge Proofs</div>
+              <div class="stat-sub" style="color:var(--fg);">Goldilocks zk-STARK (Zero Trusted Setup)</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>RPC / Node Endpoint</h3>
+            <button class="btn btn-secondary btn-sm" onclick="resetDefaultRPC()">Reset to explorer.quantapay.org</button>
+          </div>
+          <p class="muted" style="margin-top:0;">Point this wallet at any QuantaPay node (including your own self-hosted <span class="mono">http://127.0.0.1:8080</span>). Even an untrusted node cannot steal funds or fake balances because this WASM wallet cryptographically verifies the full Poseidon Merkle root locally.</p>
+          <div class="inline-row">
+            <input id="rpc-url-input" type="text" class="mono" style="flex:1;" />
+            <button class="btn btn-primary btn-sm" onclick="saveRPCUrl()">Save &amp; Re-Sync</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Air-Gapped Offline Wallet Bundle</h3>
+            <span class="pill pill-amber">Maximum Paranoia Mode</span>
+          </div>
+          <p class="muted" style="margin-top:0;">Want to generate keys and split 2-of-3 / 3-of-5 Shamir shares with Wi-Fi completely turned off? Download the single-file offline HTML bundle (embeds the entire Go-WASM binary inside one self-contained file that opens directly from disk).</p>
+          <div class="inline-row">
+            <a class="btn btn-secondary" href="./quantapay-wallet-offline.html" download="quantapay-wallet-offline.html">⬇ Download Offline Single-File Wallet (.html)</a>
+            <a class="btn btn-secondary" href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">Audit Open-Source Code on GitHub</a>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast no-print"></div>
+
+  <!-- Go WASM runtime (inlined automatically in offline build) -->
+  <script src="./wasm_exec.js"></script>
+  <script>
+    const VAULT_STORAGE_KEY = 'quantapay_vault_v1';
+    const RPC_STORAGE_KEY = 'quantapay_rpc_v1';
+    const DEFAULT_RPC = 'https://explorer.quantapay.org';
+    const ATOMIC_PER_QTP = 100_000_000;
+    const PBKDF2_ITERS = 310000;
+    const AUTO_LOCK_MS = 15 * 60 * 1000;
+
+    const state = {
+      wasmReady: false,
+      wasmSha256: '',
+      offlineEmbedded: Boolean(window.__EMBEDDED_WASM_GZIP_B64__),
+      wallet: null,        // { seed_hex, mnemonic, address, spend_pk_hash, validator_id }
+      ephemeral: true,
+      rpcUrl: localStorage.getItem(RPC_STORAGE_KEY) || DEFAULT_RPC,
+      lastOutputs: [],
+      lastHeight: 0,
+      lastRoot: '',
+      minTxFee: 10000,
+      unspentNotes: [],
+      balanceAtomic: 0,
+      generatedShares: [],
+      importedVaultFileObj: null,
+      inactivityTimer: null,
+    };
+
+    // ---------- Utility Helpers ----------
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    function copyText(text, msg) {
+      navigator.clipboard.writeText(text).then(() => showToast(msg || 'Copied!')).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); document.body.removeChild(ta);
+        showToast(msg || 'Copied!');
+      });
+    }
+
+    function formatQTP(atomic) {
+      const whole = Math.floor(atomic / ATOMIC_PER_QTP);
+      const frac = Math.abs(atomic % ATOMIC_PER_QTP).toString().padStart(8, '0').replace(/0+$/, '') || '0';
+      return `${whole.toLocaleString()}.${frac} QTP`;
+    }
+
+    function b64Encode(bytes) {
+      let s = '';
+      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      return btoa(s);
+    }
+
+    function b64Decode(str) {
+      const bin = atob(str);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function hexDigest(buf) {
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function resetAutoLock() {
+      clearTimeout(state.inactivityTimer);
+      if (state.wallet) {
+        state.inactivityTimer = setTimeout(() => {
+          lockWallet();
+          showToast('Vault auto-locked after 15 minutes of inactivity.');
+        }, AUTO_LOCK_MS);
+      }
+    }
+    ['click', 'keydown', 'mousemove'].forEach(ev => window.addEventListener(ev, resetAutoLock, { passive: true }));
+
+    // ---------- WebCrypto AES-256-GCM + PBKDF2-SHA256 (310k iters) ----------
+    async function deriveVaultKey(passphrase, saltBytes) {
+      if (!window.crypto || !window.crypto.subtle) {
+        throw new Error('Local passphrase encryption requires HTTPS (wallet.quantapay.org) or localhost; leave passphrase blank for RAM-only offline mode.');
+      }
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: saltBytes, iterations: PBKDF2_ITERS, hash: 'SHA-256' },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    }
+
+    async function encryptVaultPayload(seedHex, address, passphrase) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await deriveVaultKey(passphrase, salt);
+      const plain = new TextEncoder().encode(JSON.stringify({ seed_hex: seedHex, created_at: new Date().toISOString() }));
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
+      return {
+        format: 'quantapay-vault-v1',
+        kdf: 'PBKDF2-HMAC-SHA256',
+        iterations: PBKDF2_ITERS,
+        cipher: 'AES-256-GCM',
+        address_hint: address.slice(0, 18) + '…' + address.slice(-8),
+        salt_b64: b64Encode(salt),
+        iv_b64: b64Encode(iv),
+        ct_b64: b64Encode(new Uint8Array(ct)),
+      };
+    }
+
+    async function decryptVaultPayload(vaultObj, passphrase) {
+      if (!vaultObj || vaultObj.format !== 'quantapay-vault-v1') {
+        throw new Error('Unrecognized vault format');
+      }
+      const salt = b64Decode(vaultObj.salt_b64);
+      const iv = b64Decode(vaultObj.iv_b64);
+      const ct = b64Decode(vaultObj.ct_b64);
+      const key = await deriveVaultKey(passphrase, salt);
+      let plainBuf;
+      try {
+        plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+      } catch {
+        throw new Error('Incorrect passphrase (AES-256-GCM authentication failed)');
+      }
+      const parsed = JSON.parse(new TextDecoder().decode(plainBuf));
+      if (!parsed.seed_hex) throw new Error('Vault missing seed_hex');
+      return parsed.seed_hex;
+    }
+
+    // ---------- Go-WASM Boot ----------
+    async function bootWASM() {
+      const go = new Go();
+      let wasmBytes;
+      if (window.__EMBEDDED_WASM_GZIP_B64__) {
+        const gzBytes = b64Decode(window.__EMBEDDED_WASM_GZIP_B64__);
+        const ds = new DecompressionStream('gzip');
+        const decompressedStream = new Blob([gzBytes]).stream().pipeThrough(ds);
+        wasmBytes = new Uint8Array(await new Response(decompressedStream).arrayBuffer());
+      } else {
+        const resp = await fetch('./quantapay-wallet.wasm');
+        if (!resp.ok) throw new Error(`Failed to fetch WASM (${resp.status})`);
+        wasmBytes = new Uint8Array(await resp.arrayBuffer());
+      }
+
+      if (crypto && crypto.subtle) {
+        state.wasmSha256 = hexDigest(await crypto.subtle.digest('SHA-256', wasmBytes));
+      } else {
+        state.wasmSha256 = 'WebCrypto unavailable (requires HTTPS or localhost)';
+      }
+
+      const readyPromise = new Promise(resolve => { window.__onQuantaPayWASMReady = resolve; });
+      const { instance } = await WebAssembly.instantiate(wasmBytes, go.importObject);
+      go.run(instance);
+      await readyPromise;
+
+      state.wasmReady = true;
+      const pill = document.getElementById('wasm-status-pill');
+      pill.className = 'pill pill-emerald';
+      pill.innerHTML = `<span class="dot"></span> PQ-WASM Ready${state.offlineEmbedded ? ' (Offline)' : ''}`;
+      document.getElementById('wasm-sha256').textContent = state.wasmSha256;
+
+      document.getElementById('view-loading').classList.add('hidden');
+      renderWelcomeScreen();
+    }
+
+    function wasmCall(fnName, ...args) {
+      const raw = window.QuantaPayWASM[fnName](...args);
+      const res = JSON.parse(raw);
+      if (!res.ok) throw new Error(res.error || `WASM error in ${fnName}`);
+      return res;
+    }
+
+    // ---------- Welcome & Unlock Flows ----------
+    function renderWelcomeScreen() {
+      document.getElementById('view-wallet').classList.add('hidden');
+      document.getElementById('view-welcome').classList.remove('hidden');
+      document.getElementById('btn-lock-top').classList.add('hidden');
+      document.getElementById('mode-pill').classList.add('hidden');
+
+      const savedRaw = localStorage.getItem(VAULT_STORAGE_KEY);
+      const savedCard = document.getElementById('saved-vault-card');
+      if (savedRaw) {
+        try {
+          const obj = JSON.parse(savedRaw);
+          document.getElementById('saved-vault-addr-preview').textContent = obj.address_hint || 'Encrypted Vault';
+          savedCard.classList.remove('hidden');
+        } catch {
+          savedCard.classList.add('hidden');
+        }
+      } else {
+        savedCard.classList.add('hidden');
+      }
+    }
+
+    function hideSetupModals() {
+      ['panel-create', 'panel-shamir', 'panel-import'].forEach(id => document.getElementById(id).classList.add('hidden'));
+    }
+
+    function showSetupModal(which) {
+      hideSetupModals();
+      document.getElementById(`panel-${which}`).classList.remove('hidden');
+      if (which === 'shamir' && document.getElementById('shamir-inputs-list').children.length === 0) {
+        addShamirInputRow();
+        addShamirInputRow();
+        addShamirInputRow();
+      }
+      document.getElementById(`panel-${which}`).scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    function validatePassphrasePair(p1, p2) {
+      if (!p1 && !p2) return { ephemeral: true, pass: '' };
+      if (p1 !== p2) throw new Error('Passphrases do not match');
+      if (p1.length < 8) throw new Error('Passphrase must be at least 8 characters (or leave both blank for RAM-only mode)');
+      return { ephemeral: false, pass: p1 };
+    }
+
+    async function openWalletSession(walletObj, passCfg, showBackupBanner) {
+      if (!passCfg.ephemeral) {
+        const encrypted = await encryptVaultPayload(walletObj.seed_hex, walletObj.address, passCfg.pass);
+        localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(encrypted));
+      }
+      state.wallet = walletObj;
+      state.ephemeral = passCfg.ephemeral;
+      state.lastOutputs = [];
+      state.unspentNotes = [];
+      state.balanceAtomic = 0;
+      state.generatedShares = [];
+
+      document.getElementById('view-welcome').classList.add('hidden');
+      document.getElementById('view-wallet').classList.remove('hidden');
+      document.getElementById('btn-lock-top').classList.remove('hidden');
+
+      const modePill = document.getElementById('mode-pill');
+      modePill.classList.remove('hidden');
+      if (state.ephemeral) {
+        modePill.className = 'pill pill-amber';
+        modePill.textContent = 'RAM-Only Session';
+      } else {
+        modePill.className = 'pill pill-cyan';
+        modePill.textContent = 'AES-256-GCM Encrypted';
+      }
+
+      document.getElementById('backup-reminder').classList.toggle('hidden', !showBackupBanner);
+      document.getElementById('wallet-address-box').textContent = walletObj.address;
+      document.getElementById('wallet-spend-pk').textContent = walletObj.spend_pk_hash;
+      document.getElementById('wallet-val-id').textContent = walletObj.validator_id;
+      document.getElementById('rpc-url-input').value = state.rpcUrl;
+      document.getElementById('security-mode-info').textContent =
+        `${state.ephemeral ? 'RAM-Only (nothing saved to disk)' : 'Encrypted localStorage (AES-256-GCM + 310k PBKDF2)'} · Auto-lock 15m`;
+
+      // Reset sensitive UI fields
+      document.getElementById('mnemonic-grid').classList.add('hidden');
+      document.getElementById('mnemonic-hidden-placeholder').classList.remove('hidden');
+      document.getElementById('btn-toggle-mnemonic').textContent = 'Reveal 24 Words';
+      document.getElementById('shamir-output-section').classList.add('hidden');
+      document.getElementById('btn-print-shares').classList.add('hidden');
+      document.getElementById('btn-verify-shares').classList.add('hidden');
+      document.getElementById('shamir-verify-banner').classList.add('hidden');
+
+      switchTab('overview');
+      resetAutoLock();
+      syncChainState();
+    }
+
+    async function doCreateWallet() {
+      const errEl = document.getElementById('create-error');
+      errEl.classList.add('hidden');
+      try {
+        const passCfg = validatePassphrasePair(
+          document.getElementById('create-pass1').value,
+          document.getElementById('create-pass2').value
+        );
+        const w = wasmCall('generateWallet');
+        document.getElementById('create-pass1').value = '';
+        document.getElementById('create-pass2').value = '';
+        await openWalletSession(w, passCfg, true);
+        showToast('Post-quantum wallet generated locally!');
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    async function unlockSavedVault() {
+      const errEl = document.getElementById('unlock-error');
+      errEl.classList.add('hidden');
+      try {
+        const pass = document.getElementById('unlock-passphrase').value;
+        if (!pass) throw new Error('Enter your vault passphrase');
+        const vaultObj = JSON.parse(localStorage.getItem(VAULT_STORAGE_KEY));
+        const seedHex = await decryptVaultPayload(vaultObj, pass);
+        const w = wasmCall('importSeed', seedHex);
+        document.getElementById('unlock-passphrase').value = '';
+        await openWalletSession(w, { ephemeral: false, pass }, false);
+        showToast('Vault unlocked!');
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    function forgetSavedVault() {
+      if (!confirm('Remove the encrypted vault from this browser? Make sure you have your Shamir shares or 24-word recovery phrase backed up first!')) return;
+      localStorage.removeItem(VAULT_STORAGE_KEY);
+      renderWelcomeScreen();
+      showToast('Browser vault removed.');
+    }
+
+    function lockWallet() {
+      state.wallet = null;
+      state.generatedShares = [];
+      state.unspentNotes = [];
+      clearTimeout(state.inactivityTimer);
+      document.getElementById('mnemonic-grid').innerHTML = '';
+      document.getElementById('shamir-cards-container').innerHTML = '';
+      renderWelcomeScreen();
+    }
+
+    // ---------- Shamir Recovery Inputs ----------
+    function addShamirInputRow() {
+      const list = document.getElementById('shamir-inputs-list');
+      const idx = list.children.length + 1;
+      const wrap = document.createElement('div');
+      wrap.className = 'form-row';
+      wrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+          <label class="field-label" style="margin:0;">Recovery Share Slot #${idx}</label>
+          <span class="pill share-slot-status">Empty</span>
+        </div>
+        <input type="text" class="mono shamir-share-input" placeholder="qtpshare1-2of3-s1-..." oninput="liveValidateShamirSlots()" />
+      `;
+      list.appendChild(wrap);
+    }
+
+    function liveValidateShamirSlots() {
+      const inputs = Array.from(document.querySelectorAll('.shamir-share-input'));
+      let validCount = 0, needK = 0, groupId = '';
+      const seenIdx = new Set();
+      let mismatch = false;
+
+      for (const inp of inputs) {
+        const badge = inp.parentElement.querySelector('.share-slot-status');
+        const val = inp.value.trim();
+        if (!val) {
+          badge.className = 'pill share-slot-status';
+          badge.textContent = 'Empty';
+          continue;
+        }
+        try {
+          const info = wasmCall('parseShareInfo', val);
+          if (!groupId) { groupId = info.group_id; needK = info.threshold; }
+          if (info.group_id !== groupId) {
+            badge.className = 'pill pill-rose share-slot-status';
+            badge.textContent = `Group mismatch (${info.group_id})`;
+            mismatch = true;
+          } else if (seenIdx.has(info.index)) {
+            badge.className = 'pill pill-amber share-slot-status';
+            badge.textContent = `Duplicate Share #${info.index}`;
+          } else {
+            seenIdx.add(info.index);
+            validCount++;
+            badge.className = 'pill pill-emerald share-slot-status';
+            badge.textContent = `Valid Share #${info.index} of ${info.total} (group ${info.group_id})`;
+          }
+        } catch (e) {
+          badge.className = 'pill pill-rose share-slot-status';
+          badge.textContent = e.message;
+        }
+      }
+
+      const prog = document.getElementById('shamir-progress-pill');
+      if (mismatch) {
+        prog.className = 'pill pill-rose';
+        prog.textContent = 'Error: shares belong to different backups';
+      } else if (needK > 0 && validCount >= needK) {
+        prog.className = 'pill pill-emerald';
+        prog.textContent = `Ready! ${validCount}/${needK} shares valid (group ${groupId})`;
+      } else if (needK > 0) {
+        prog.className = 'pill pill-amber';
+        prog.textContent = `${validCount}/${needK} valid shares — need ${needK - validCount} more`;
+      } else {
+        prog.className = 'pill';
+        prog.textContent = 'Paste shares to check threshold';
+      }
+    }
+
+    async function doRecoverShamir() {
+      const errEl = document.getElementById('shamir-recover-error');
+      errEl.classList.add('hidden');
+      try {
+        const shares = Array.from(document.querySelectorAll('.shamir-share-input'))
+          .map(i => i.value.trim()).filter(Boolean);
+        const passCfg = validatePassphrasePair(
+          document.getElementById('shamir-pass1').value,
+          document.getElementById('shamir-pass2').value
+        );
+        const w = wasmCall('combineShamir', JSON.stringify(shares));
+        document.getElementById('shamir-pass1').value = '';
+        document.getElementById('shamir-pass2').value = '';
+        await openWalletSession(w, passCfg, false);
+        showToast('Wallet cryptographically recovered from Shamir shares!');
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    // ---------- Import Phrase / Seed / Vault JSON ----------
+    function handleImportVaultFile(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          state.importedVaultFileObj = JSON.parse(reader.result);
+          document.getElementById('import-file-pass-wrap').classList.remove('hidden');
+          showToast('Encrypted vault file loaded — enter its passphrase below.');
+        } catch {
+          showToast('Invalid JSON file.');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    async function doImportWallet() {
+      const errEl = document.getElementById('import-error');
+      errEl.classList.add('hidden');
+      try {
+        const passCfg = validatePassphrasePair(
+          document.getElementById('import-pass1').value,
+          document.getElementById('import-pass2').value
+        );
+        let w;
+        const secretText = document.getElementById('import-secret').value.trim();
+        if (secretText) {
+          if (/^[0-9a-fA-F]{64}$/.test(secretText)) {
+            w = wasmCall('importSeed', secretText);
+          } else {
+            w = wasmCall('importMnemonic', secretText);
+          }
+        } else if (state.importedVaultFileObj) {
+          const fpass = document.getElementById('import-file-pass').value;
+          const seedHex = await decryptVaultPayload(state.importedVaultFileObj, fpass);
+          w = wasmCall('importSeed', seedHex);
+        } else {
+          throw new Error('Paste a 24-word phrase, 64-char hex seed, or select an encrypted vault JSON file.');
+        }
+        document.getElementById('import-secret').value = '';
+        document.getElementById('import-pass1').value = '';
+        document.getElementById('import-pass2').value = '';
+        state.importedVaultFileObj = null;
+        await openWalletSession(w, passCfg, false);
+        showToast('Wallet imported locally!');
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    // ---------- Tabs ----------
+    function switchTab(name) {
+      ['overview', 'send', 'recovery', 'security'].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== name);
+      });
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === name);
+      });
+    }
+
+    // ---------- Chain Sync & Local ViewKey Scanning ----------
+    async function syncChainState() {
+      if (!state.wallet) return;
+      const btn = document.getElementById('btn-sync');
+      const errEl = document.getElementById('sync-error');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Syncing…';
+
+      try {
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        let allOutputs = [];
+        let since = 0, height = 0, root = '', minFee = 10000;
+
+        while (true) {
+          const resp = await fetch(`${base}/api/outputs?since=${since}&limit=1000`);
+          if (!resp.ok) throw new Error(`RPC /api/outputs returned HTTP ${resp.status}`);
+          const page = await resp.json();
+          if (Array.isArray(page.outputs)) allOutputs.push(...page.outputs);
+          height = page.height || 0;
+          root = page.state_root || '';
+          if (page.min_tx_fee > 0) minFee = page.min_tx_fee;
+          if (!page.has_more || !page.outputs || page.outputs.length === 0) break;
+          since = page.next_since;
+        }
+
+        // Local ML-KEM-1024 + ViewTag note decryption in WASM
+        const scan = wasmCall('scanOutputs', state.wallet.seed_hex, JSON.stringify(allOutputs));
+        let spentMap = {};
+        if (scan.candidate_nullifiers && scan.candidate_nullifiers.length > 0) {
+          const nfResp = await fetch(`${base}/api/nullifiers/check`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ nullifiers: scan.candidate_nullifiers }),
+          });
+          if (!nfResp.ok) throw new Error(`RPC /api/nullifiers/check returned HTTP ${nfResp.status}`);
+          const nfData = await nfResp.json();
+          spentMap = nfData.spent || {};
+        }
+
+        const unspent = (scan.notes || []).filter(n => !spentMap[n.nullifier_hex]);
+        const spentNFs = (scan.candidate_nullifiers || []).filter(nf => spentMap[nf]);
+        const balAtomic = unspent.reduce((acc, n) => acc + n.value_atomic, 0);
+
+        state.lastOutputs = allOutputs;
+        state.lastHeight = height;
+        state.lastRoot = root;
+        state.minTxFee = minFee;
+        state.spentNullifiers = spentNFs;
+        state.unspentNotes = unspent;
+        state.balanceAtomic = balAtomic;
+
+        document.getElementById('stat-balance').textContent = formatQTP(balAtomic);
+        document.getElementById('stat-atomic').textContent = `${balAtomic.toLocaleString()} atomic units`;
+        document.getElementById('stat-notes').textContent = unspent.length;
+        document.getElementById('stat-scanned').textContent = `${allOutputs.length} chain outputs scanned`;
+        document.getElementById('stat-height').textContent = `#${height.toLocaleString()}`;
+        document.getElementById('stat-root').textContent = `Root: ${root ? root.slice(0, 14) + '…' : '—'}`;
+        document.getElementById('stat-fee').textContent = formatQTP(minFee);
+        document.getElementById('stat-rpc-short').textContent = base.replace(/^https?:\/\//, '');
+        document.getElementById('send-avail-label').textContent = formatQTP(balAtomic);
+        document.getElementById('send-fee-label').textContent = formatQTP(minFee);
+        document.getElementById('notes-count-pill').textContent = `${unspent.length} unspent`;
+
+        const tbody = document.getElementById('notes-tbody');
+        if (unspent.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="4" class="muted">No unspent shielded notes yet. Copy your <span class="mono">qtpzk1...</span> address above to receive private QTP.</td></tr>`;
+        } else {
+          tbody.innerHTML = unspent.map(n => `
+            <tr>
+              <td class="mono">#${n.leaf_index}</td>
+              <td class="mono" style="color:var(--emerald);font-weight:600;">${n.value_qtp}</td>
+              <td>${escapeHtml(n.memo || '—')}</td>
+              <td class="mono muted">${n.nullifier_hex.slice(0, 16)}…</td>
+            </tr>
+          `).join('');
+        }
+      } catch (e) {
+        errEl.textContent = `Sync failed (${state.rpcUrl}): ${e.message}. If using offline mode with no internet, key generation & Shamir recovery still work 100% offline.`;
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '↻ Sync Shielded Notes';
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    // ---------- Send Private Transaction (In-Browser zk-STARK) ----------
+    function liveValidateRecipient() {
+      const val = document.getElementById('send-to').value.trim();
+      const status = document.getElementById('send-to-status');
+      if (!val) { status.textContent = ''; return; }
+      try {
+        const res = wasmCall('validateAddress', val);
+        if (res.valid) {
+          status.innerHTML = '<span style="color:var(--emerald);">✓ Valid QuantaPay ML-KEM-1024 + ML-DSA-87 stealth address (SHA-3 checksum verified)</span>';
+        } else {
+          status.innerHTML = `<span style="color:var(--rose);">✗ ${escapeHtml(res.reason || 'Invalid address')}</span>`;
+        }
+      } catch (e) {
+        status.innerHTML = `<span style="color:var(--rose);">✗ ${escapeHtml(e.message)}</span>`;
+      }
+    }
+
+    function fillMaxSend() {
+      const maxAtomic = Math.max(0, state.balanceAtomic - state.minTxFee);
+      document.getElementById('send-amount').value = (maxAtomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+    }
+
+    async function doSendPrivateTx() {
+      const errEl = document.getElementById('send-error');
+      const resEl = document.getElementById('send-result');
+      const btn = document.getElementById('btn-send');
+      errEl.classList.add('hidden');
+      resEl.classList.add('hidden');
+
+      try {
+        const to = document.getElementById('send-to').value.trim();
+        const amtFloat = parseFloat(document.getElementById('send-amount').value);
+        const memo = document.getElementById('send-memo').value;
+        if (!to) throw new Error('Recipient qtpzk1... address is required');
+        if (!(amtFloat > 0)) throw new Error('Amount must be greater than 0');
+
+        const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> Step 1/3: Syncing latest Poseidon root…';
+        await syncChainState();
+
+        if (amountAtomic + state.minTxFee > state.balanceAtomic) {
+          throw new Error(`Insufficient shielded balance (need ${formatQTP(amountAtomic + state.minTxFee)}, have ${formatQTP(state.balanceAtomic)})`);
+        }
+
+        btn.innerHTML = '<span class="spinner"></span> Step 2/3: Proving Goldilocks zk-STARK in WASM…';
+        // Yield 60ms so browser paints the proving status before heavy WASM STARK computation
+        await new Promise(r => setTimeout(r, 60));
+
+        const proveReq = {
+          seed_hex: state.wallet.seed_hex,
+          height: state.lastHeight,
+          state_root: state.lastRoot,
+          outputs: state.lastOutputs,
+          spent_nullifiers: state.spentNullifiers || [],
+          to_address: to,
+          amount_atomic: amountAtomic,
+          fee_atomic: state.minTxFee,
+          memo: memo,
+        };
+        const proved = wasmCall('buildAndProvePayment', JSON.stringify(proveReq));
+
+        btn.innerHTML = '<span class="spinner"></span> Step 3/3: Broadcasting via Dandelion++…';
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const subResp = await fetch(`${base}/api/tx/submit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: proved.tx_json,
+        });
+        const subText = await subResp.text();
+        if (!subResp.ok) throw new Error(`Broadcast rejected (${subResp.status}): ${subText}`);
+
+        resEl.innerHTML = `
+          <strong>Private Transaction Broadcast via Dandelion++!</strong><br/>
+          <span class="mono" style="font-size:12px;">
+            SigHash: ${escapeHtml(proved.sighash)}<br/>
+            Local WASM Proving Time: ${proved.prove_ms} ms · Proof Size: ${(proved.proof_bytes / 1024).toFixed(1)} KB<br/>
+            Verified Poseidon Root: ${escapeHtml(proved.verified_root.slice(0, 20))}…
+          </span>
+        `;
+        resEl.classList.remove('hidden');
+        document.getElementById('send-amount').value = '';
+        document.getElementById('send-memo').value = '';
+        showToast('Zero-knowledge transaction submitted!');
+        setTimeout(() => syncChainState(), 6000);
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Prove Goldilocks zk-STARK & Broadcast Privately';
+      }
+    }
+
+    // ---------- Recovery Tab: Shamir Split, Print & Self-Test ----------
+    function applyShamirPreset() {
+      const val = document.getElementById('shamir-preset').value;
+      const mEl = document.getElementById('shamir-m');
+      const nEl = document.getElementById('shamir-n');
+      if (val === '2-3') { mEl.value = 2; nEl.value = 3; }
+      else if (val === '3-5') { mEl.value = 3; nEl.value = 5; }
+      else if (val === '2-2') { mEl.value = 2; nEl.value = 2; }
+    }
+
+    const STORAGE_HINTS = [
+      'Home Safe / Printed Metal or Paper Card',
+      'Encrypted Cloud Drive / Password Manager',
+      'Trusted Family Member / Bank Safety Box',
+      'Secondary Offline USB Drive',
+      'Off-Site Office / Trusted Attorney',
+    ];
+
+    function doGenerateShamirShares() {
+      const m = parseInt(document.getElementById('shamir-m').value, 10);
+      const n = parseInt(document.getElementById('shamir-n').value, 10);
+      try {
+        const res = wasmCall('splitShamir', state.wallet.seed_hex, m, n);
+        state.generatedShares = res.shares;
+        const container = document.getElementById('shamir-cards-container');
+        const shortAddr = state.wallet.address.slice(0, 22) + '…' + state.wallet.address.slice(-10);
+
+        container.innerHTML = res.shares.map((sh, i) => {
+          const info = wasmCall('parseShareInfo', sh);
+          const hint = STORAGE_HINTS[i] || `Independent Location #${i + 1}`;
+          return `
+            <div class="share-card">
+              <div class="share-card-top">
+                <div>
+                  <strong>QuantaPay Quantum-Safe Recovery Card — Share ${i + 1} of ${n}</strong>
+                  <div class="muted" style="font-size:12px;">Suggested location: <strong>${hint}</strong> · Wallet: <span class="mono">${shortAddr}</span></div>
+                </div>
+                <div class="inline-row">
+                  <span class="pill pill-violet">${m}-of-${n} · Group ${info.group_id}</span>
+                  <button class="btn btn-secondary btn-sm no-print" onclick="copyText('${sh}', 'Share ${i + 1} copied!')">Copy Share</button>
+                </div>
+              </div>
+              <div class="share-text">${sh}</div>
+              <div class="muted" style="font-size:11.5px; margin-top:8px;">
+                Recover at <strong>https://wallet.quantapay.org</strong> (or CLI: <span class="mono">pqpay wallet recover</span>) using any <strong>${m}</strong> cards from Group <span class="mono">${info.group_id}</span>. Alone, this card leaks mathematically 0 bits.
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        document.getElementById('shamir-output-section').classList.remove('hidden');
+        document.getElementById('btn-print-shares').classList.remove('hidden');
+        document.getElementById('btn-verify-shares').classList.remove('hidden');
+        document.getElementById('shamir-verify-banner').classList.add('hidden');
+        document.getElementById('backup-reminder').classList.add('hidden');
+        showToast(`Generated ${m}-of-${n} quantum-safe Shamir shares!`);
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    function verifyGeneratedSharesRoundTrip() {
+      const m = parseInt(document.getElementById('shamir-m').value, 10);
+      const shares = state.generatedShares;
+      if (!shares || shares.length < m) return;
+      // Verify both first M shares AND last M shares reconstruct the EXACT same stealth address!
+      const subA = shares.slice(0, m);
+      const subB = shares.slice(shares.length - m);
+      const recA = wasmCall('combineShamir', JSON.stringify(subA));
+      const recB = wasmCall('combineShamir', JSON.stringify(subB));
+      const ok = recA.seed_hex === state.wallet.seed_hex && recB.seed_hex === state.wallet.seed_hex && recA.address === state.wallet.address;
+      const b = document.getElementById('shamir-verify-banner');
+      b.classList.remove('hidden');
+      if (ok) {
+        b.className = 'banner banner-ok';
+        b.textContent = `✓ Cryptographic Self-Test PASSED: Both first-${m} and last-${m} share subsets reconstructed the exact master seed and qtpzk1... stealth address (SHA-3 integrity tag verified).`;
+      } else {
+        b.className = 'banner banner-err';
+        b.textContent = '✗ Self-test failed — do not use these shares!';
+      }
+    }
+
+    function toggleMnemonicVisibility() {
+      const grid = document.getElementById('mnemonic-grid');
+      const ph = document.getElementById('mnemonic-hidden-placeholder');
+      const btn = document.getElementById('btn-toggle-mnemonic');
+      const showing = !grid.classList.contains('hidden');
+      if (showing) {
+        grid.classList.add('hidden');
+        grid.innerHTML = '';
+        ph.classList.remove('hidden');
+        btn.textContent = 'Reveal 24 Words';
+      } else {
+        const words = state.wallet.mnemonic.split(' ');
+        grid.innerHTML = words.map((w, i) => `<div class="word-chip"><span class="word-idx">${i + 1}.</span>${escapeHtml(w)}</div>`).join('');
+        grid.classList.remove('hidden');
+        ph.classList.add('hidden');
+        btn.textContent = 'Hide 24 Words';
+      }
+    }
+
+    async function doExportEncryptedVault() {
+      const pass = document.getElementById('export-pass').value;
+      if (!pass || pass.length < 8) {
+        showToast('Enter a passphrase of at least 8 characters to encrypt the export file.');
+        return;
+      }
+      const encrypted = await encryptVaultPayload(state.wallet.seed_hex, state.wallet.address, pass);
+      const blob = new Blob([JSON.stringify(encrypted, null, 2) + '\n'], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `quantapay-vault-${state.wallet.spend_pk_hash.slice(0, 8)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      document.getElementById('export-pass').value = '';
+      showToast('Encrypted AES-256-GCM vault downloaded!');
+    }
+
+    // ---------- RPC Settings ----------
+    function saveRPCUrl() {
+      const val = document.getElementById('rpc-url-input').value.trim().replace(/\/+$/, '');
+      if (!val) return;
+      state.rpcUrl = val;
+      localStorage.setItem(RPC_STORAGE_KEY, val);
+      showToast(`RPC set to ${val}`);
+      syncChainState();
+    }
+
+    function resetDefaultRPC() {
+      state.rpcUrl = DEFAULT_RPC;
+      localStorage.setItem(RPC_STORAGE_KEY, DEFAULT_RPC);
+      document.getElementById('rpc-url-input').value = DEFAULT_RPC;
+      showToast('RPC reset to explorer.quantapay.org');
+      syncChainState();
+    }
+
+    // Start WASM engine immediately
+    bootWASM().catch(err => {
+      document.getElementById('view-loading').innerHTML = `
+        <h2 style="color:var(--rose);">Failed to Initialize Post-Quantum WASM Engine</h2>
+        <p class="muted">${escapeHtml(err.message)}</p>
+        <p class="muted">If opening from disk, use the single-file <code>quantapay-wallet-offline.html</code> bundle (browsers block separate <code>fetch()</code> requests on <code>file://</code>).</p>
+      `;
+      const pill = document.getElementById('wasm-status-pill');
+      pill.className = 'pill pill-rose';
+      pill.textContent = 'WASM Load Error';
+    });
+  </script>
+</body>
+</html>

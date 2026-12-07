@@ -120,7 +120,7 @@
       <h2>Recent Finalized ZK Blocks</h2>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>#</th><th>Root</th><th>Txs</th><th>Validator</th><th>Founder (20%)</th></tr></thead>
+          <thead><tr><th>#</th><th>Proposer</th><th>QC</th><th>Root</th><th>Txs</th><th>Validator</th><th>Founder</th></tr></thead>
           <tbody id="blk-body"></tbody>
         </table>
       </div>
@@ -158,7 +158,7 @@ async function refresh() {
     document.getElementById('st-runtime').textContent = 'v' + st.runtime_version + ' (' + st.min_tx_fee + ' fee)';
     document.getElementById('st-algos').textContent = st.active_pq_algorithms.map(a => a.name.split(' ')[0]).join(', ');
     document.getElementById('st-peers').textContent = st.peer_count + ' peers';
-    document.getElementById('st-mempool').textContent = 'Mempool: ' + st.mempool_size + ' | ' + st.p2p_addr;
+    document.getElementById('st-mempool').textContent = (st.consensus_mode || 'Single-Validator') + ' | Mempool: ' + st.mempool_size;
     document.getElementById('tls-badge').textContent = 'TLS: ' + st.pq_tls_curve;
 
     const authBadge = document.getElementById('auth-badge');
@@ -180,9 +180,13 @@ async function refresh() {
     }
 
     const tb = document.getElementById('blk-body');
-    tb.innerHTML = (blks.blocks || []).slice(0, 10).map(b =>
-      `<tr><td>#${b.height}</td><td>${b.new_root}</td><td>${b.tx_count}</td><td>${b.validator_pay}</td><td>${b.founder_pay}</td></tr>`
-    ).join('') || '<tr><td colspan="5" style="color:var(--muted)">Waiting for first block...</td></tr>';
+    const valCount = (st.validator_set || []).length;
+    tb.innerHTML = (blks.blocks || []).slice(0, 10).map(b => {
+      const qcLabel = b.quorum_votes > 0
+        ? `<span style="color:var(--green)">${b.quorum_votes}/${valCount || b.quorum_votes}</span>`
+        : '<span style="color:var(--muted)">1/1</span>';
+      return `<tr><td>#${b.height}${b.round > 0 ? '<span style="color:var(--amber)"> r' + b.round + '</span>' : ''}</td><td>${b.proposer || '-'}</td><td>${qcLabel}</td><td>${b.new_root}</td><td>${b.tx_count}</td><td>${b.validator_pay}</td><td>${b.founder_pay}</td></tr>`;
+    }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Waiting for first block...</td></tr>';
 
     const pl = document.getElementById('prop-list');
     pl.innerHTML = (props.proposals || []).map(p => {

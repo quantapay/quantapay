@@ -51,9 +51,11 @@ const (
 	MsgPollVote      MsgType = 5
 	MsgZKTxStem      MsgType = 6
 	MsgZKTxFluff     MsgType = 7
-	MsgZKBlock       MsgType = 8
-	MsgZKSyncReq     MsgType = 9
-	MsgZKSyncResp    MsgType = 10
+	MsgZKBlock         MsgType = 8
+	MsgZKSyncReq       MsgType = 9
+	MsgZKSyncResp      MsgType = 10
+	MsgZKBlockProposal MsgType = 11
+	MsgZKBlockVote     MsgType = 12
 )
 
 // ZKSyncRequest asks a peer for finalized ZKBlocks strictly above AfterHeight.
@@ -93,6 +95,8 @@ type Handlers struct {
 	OnZKSyncBatch       func(blocks []*zkpool.ZKBlock, hasMore bool)
 	OnZKSyncSnapshotReq func() *zkpool.PoolSnapshot
 	OnZKSyncSnapshot    func(snap *zkpool.PoolSnapshot)
+	OnZKProposal        func(b *zkpool.ZKBlock)
+	OnZKVote            func(v *zkpool.ZKVote)
 }
 
 type peerConn struct {
@@ -157,9 +161,11 @@ type Node struct {
 
 	mu          sync.RWMutex
 	peers       map[pqcrypto.Hash]*peerConn
-	seenStem    map[pqcrypto.Hash]struct{}
-	seenFluff   map[pqcrypto.Hash]struct{}
-	seenBlocks  map[pqcrypto.Hash]struct{}
+	seenStem      map[pqcrypto.Hash]struct{}
+	seenFluff     map[pqcrypto.Hash]struct{}
+	seenBlocks    map[pqcrypto.Hash]struct{}
+	seenProposals map[pqcrypto.Hash]struct{}
+	seenVotes     map[pqcrypto.Hash]struct{}
 	stemPeerID  pqcrypto.Hash
 	stemProbPct int // 0..100 probability of continuing stem phase
 	closed      bool
@@ -207,9 +213,11 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		listener:     ln,
 		handlers:     handlers,
 		peers:        make(map[pqcrypto.Hash]*peerConn),
-		seenStem:     make(map[pqcrypto.Hash]struct{}),
-		seenFluff:    make(map[pqcrypto.Hash]struct{}),
-		seenBlocks:   make(map[pqcrypto.Hash]struct{}),
+		seenStem:      make(map[pqcrypto.Hash]struct{}),
+		seenFluff:     make(map[pqcrypto.Hash]struct{}),
+		seenBlocks:    make(map[pqcrypto.Hash]struct{}),
+		seenProposals: make(map[pqcrypto.Hash]struct{}),
+		seenVotes:     make(map[pqcrypto.Hash]struct{}),
 		stemProbPct:  75,
 		stopCh:       make(chan struct{}),
 	}
@@ -606,6 +614,32 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 				n.handlers.OnZKBlock(b)
 			}
 		}
+
+	case MsgZKBlockProposal:
+		var b zkpool.ZKBlock
+		if err := json.Unmarshal(env.Payload, &b); err != nil {
+			return
+		}
+		if !n.markProposalSeen(b.HeaderDigest()) {
+			return
+		}
+		if n.handlers.OnZKProposal != nil {
+			n.handlers.OnZKProposal(&b)
+		}
+		n.broadcastExcept(from, env)
+
+	case MsgZKBlockVote:
+		var v zkpool.ZKVote
+		if err := json.Unmarshal(env.Payload, &v); err != nil {
+			return
+		}
+		if !n.markVoteSeen(v.VoteDigest()) {
+			return
+		}
+		if n.handlers.OnZKVote != nil {
+			n.handlers.OnZKVote(&v)
+		}
+		n.broadcastExcept(from, env)
 	}
 }
 
@@ -635,6 +669,34 @@ func (n *Node) BroadcastZKBlock(b *zkpool.ZKBlock) error {
 	n.markBlockSeen(b.HeaderDigest())
 	n.broadcastExcept(pqcrypto.Hash{}, &Envelope{
 		Type:    MsgZKBlock,
+		Payload: payload,
+	})
+	return nil
+}
+
+// BroadcastZKProposal gossips a candidate ZKBlock proposal to peers for ML-DSA-65 BFT voting.
+func (n *Node) BroadcastZKProposal(b *zkpool.ZKBlock) error {
+	payload, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	n.markProposalSeen(b.HeaderDigest())
+	n.broadcastExcept(pqcrypto.Hash{}, &Envelope{
+		Type:    MsgZKBlockProposal,
+		Payload: payload,
+	})
+	return nil
+}
+
+// BroadcastZKVote gossips an ML-DSA-65 validator finality vote to all connected peers.
+func (n *Node) BroadcastZKVote(v *zkpool.ZKVote) error {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	n.markVoteSeen(v.VoteDigest())
+	n.broadcastExcept(pqcrypto.Hash{}, &Envelope{
+		Type:    MsgZKBlockVote,
 		Payload: payload,
 	})
 	return nil
@@ -801,6 +863,26 @@ func (n *Node) markBlockSeen(id pqcrypto.Hash) bool {
 		return false
 	}
 	n.seenBlocks[id] = struct{}{}
+	return true
+}
+
+func (n *Node) markProposalSeen(id pqcrypto.Hash) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.seenProposals[id]; ok {
+		return false
+	}
+	n.seenProposals[id] = struct{}{}
+	return true
+}
+
+func (n *Node) markVoteSeen(id pqcrypto.Hash) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.seenVotes[id]; ok {
+		return false
+	}
+	n.seenVotes[id] = struct{}{}
 	return true
 }
 

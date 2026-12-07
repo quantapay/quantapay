@@ -13,6 +13,7 @@ ExecStart=/usr/local/bin/pqpayd \
   --p2p-listen=0.0.0.0:9000 \
   --rpc-listen=${PQPAY_RPC_LISTEN} \
   --peers=${PQPAY_PEERS} \
+  --validators=${PQPAY_VALIDATORS} \
   --block-interval=${PQPAY_BLOCK_INTERVAL} \
   --founder-addr=${PQPAY_FOUNDER_ADDR} \
   ${PQPAY_EXTRA_FLAGS}

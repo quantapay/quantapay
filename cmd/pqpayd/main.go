@@ -19,9 +19,10 @@ func main() {
 	dataDir := flag.String("data-dir", "./pqpay-data", "persistent directory for node.key and state.json")
 	p2pListen := flag.String("p2p-listen", "0.0.0.0:9000", "PQ TLS 1.3 P2P listen address")
 	rpcListen := flag.String("rpc-listen", "127.0.0.1:8080", "HTTP JSON-RPC & Web Explorer listen address (bind 127.0.0.1 behind SSH tunnel or Caddy HTTPS)")
-	peersCSV := flag.String("peers", "", "comma-separated peer P2P addresses (e.g. 10.0.0.2:9000,10.0.0.3:9000)")
-	validator := flag.Bool("validator", false, "enable block production on --block-interval")
-	blockInterval := flag.Duration("block-interval", 5*time.Second, "validator block interval")
+	peersCSV := flag.String("peers", "", "comma-separated peer P2P addresses (e.g. seed1.quantapay.org:9000,seed2.quantapay.org:9000)")
+	validatorsCSV := flag.String("validators", os.Getenv("PQPAY_VALIDATORS"), "comma-separated 64-char hex ML-DSA-65 ValidatorIDs for rotating-leader BFT")
+	validator := flag.Bool("validator", false, "enable single-node block production when --validators is empty")
+	blockInterval := flag.Duration("block-interval", 5*time.Second, "block interval / BFT view-change timeout")
 	founderAddr := flag.String("founder-addr", "", "optional qtpzk1... address for Epoch-0 20% Zcash-style founder stream")
 	apiToken := flag.String("api-token", os.Getenv("PQPAY_API_TOKEN"), "optional Bearer token for wallet & mutating RPC/UI actions")
 	timelockBlks := flag.Uint64("timelock-blocks", 4, "minimum constitutional timelock blocks for forkless upgrades")
@@ -37,6 +38,12 @@ func main() {
 			peers = append(peers, trimmed)
 		}
 	}
+	var validators []string
+	for _, raw := range strings.Split(*validatorsCSV, ",") {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			validators = append(validators, trimmed)
+		}
+	}
 
 	d, err := node.Start(node.Config{
 		DataDir:       *dataDir,
@@ -44,6 +51,7 @@ func main() {
 		RPCListen:     *rpcListen,
 		Peers:         peers,
 		Validator:     *validator,
+		Validators:    validators,
 		BlockInterval: *blockInterval,
 		FounderAddr:   *founderAddr,
 		APIToken:      *apiToken,
@@ -54,8 +62,9 @@ func main() {
 		log.Fatalf("[pqpayd] fatal startup error: %v", err)
 	}
 
-	log.Printf("[pqpayd] READY | P2P=%s (PQ TLS 1.3) | Web/RPC=http://%s | Validator=%v",
-		d.P2PAddr(), d.RPCAddr(), *validator)
+	log.Printf("[pqpayd] READY | P2P=%s (PQ TLS 1.3) | Web/RPC=http://%s | Validator=%v | BFT_Roster=%d",
+		d.P2PAddr(), d.RPCAddr(), *validator, len(validators))
+	log.Printf("[pqpayd] Validator ID (ML-DSA-65): %s", d.ValidatorID().Hex())
 	log.Printf("[pqpayd] Node ZK Wallet Address: %s", d.Wallet().Address().Encode())
 
 	sigCh := make(chan os.Signal, 1)

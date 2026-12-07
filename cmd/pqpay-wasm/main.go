@@ -1,0 +1,314 @@
+//go:build js && wasm
+
+// Command pqpay-wasm compiles QuantaPay's post-quantum cryptography (ML-DSA-87,
+// ML-KEM-1024, SHA-3), Goldilocks zk-STARK prover, 24-word recovery mnemonic,
+// and GF(256) Shamir Secret Sharing into a 100% client-side WebAssembly module
+// for https://wallet.quantapay.org.
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"syscall/js"
+	"time"
+
+	"pqpay/pkg/consensus"
+	"pqpay/pkg/monetary"
+	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/recovery"
+	"pqpay/pkg/stark"
+	"pqpay/pkg/zkpool"
+)
+
+func jsonOK(v map[string]any) string {
+	v["ok"] = true
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func jsonErr(err error) string {
+	b, _ := json.Marshal(map[string]any{
+		"ok":    false,
+		"error": err.Error(),
+	})
+	return string(b)
+}
+
+func parseSeedHex(s string) ([32]byte, error) {
+	var seed [32]byte
+	raw, err := hex.DecodeString(strings.TrimSpace(s))
+	if err != nil || len(raw) != 32 {
+		return seed, errors.New("seed must be 64 hexadecimal characters (32 bytes)")
+	}
+	copy(seed[:], raw)
+	return seed, nil
+}
+
+func identityPayload(id *pqcrypto.Identity) map[string]any {
+	zw := zkpool.NewZKWallet(id)
+	return map[string]any{
+		"seed_hex":      hex.EncodeToString(id.Seed[:]),
+		"mnemonic":      recovery.EncodeMnemonic(id.Seed),
+		"address":       zw.Address().Encode(),
+		"spend_pk_hash": id.SpendPKHash.Hex(),
+		"validator_id":  consensus.ValidatorID(id).Hex(),
+	}
+}
+
+func jsGenerateWallet(_ js.Value, _ []js.Value) any {
+	id, err := pqcrypto.GenerateIdentity()
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(identityPayload(id))
+}
+
+func jsImportSeed(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("seedHex argument required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(identityPayload(id))
+}
+
+func jsImportMnemonic(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("mnemonic phrase argument required"))
+	}
+	seed, err := recovery.DecodeMnemonic(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(identityPayload(id))
+}
+
+func jsSplitShamir(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, threshold, total arguments required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	threshold := args[1].Int()
+	total := args[2].Int()
+	shares, err := recovery.SplitSeed(seed, threshold, total)
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{
+		"threshold": threshold,
+		"total":     total,
+		"shares":    shares,
+	})
+}
+
+func jsParseShareInfo(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("share string required"))
+	}
+	info, err := recovery.ParseShareInfo(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{
+		"version":   info.Version,
+		"threshold": info.Threshold,
+		"total":     info.Total,
+		"index":     info.Index,
+		"group_id":  info.GroupID,
+	})
+}
+
+func jsCombineShamir(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("shares JSON array required"))
+	}
+	var shares []string
+	if err := json.Unmarshal([]byte(args[0].String()), &shares); err != nil {
+		return jsonErr(fmt.Errorf("invalid shares JSON: %w", err))
+	}
+	seed, err := recovery.CombineShares(shares)
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(identityPayload(id))
+}
+
+func jsValidateAddress(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("address string required"))
+	}
+	if _, err := zkpool.ParseZKAddress(strings.TrimSpace(args[0].String())); err != nil {
+		return jsonOK(map[string]any{"valid": false, "reason": err.Error()})
+	}
+	return jsonOK(map[string]any{"valid": true})
+}
+
+type scannedNoteDTO struct {
+	LeafIndex    uint64 `json:"leaf_index"`
+	ValueAtomic  uint64 `json:"value_atomic"`
+	ValueQTP     string `json:"value_qtp"`
+	Memo         string `json:"memo"`
+	NullifierHex string `json:"nullifier_hex"`
+}
+
+func jsScanOutputs(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and outputsJSON arguments required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	var outputs []zkpool.ZKOutputRecord
+	if err := json.Unmarshal([]byte(args[1].String()), &outputs); err != nil {
+		return jsonErr(fmt.Errorf("parse outputs JSON: %w", err))
+	}
+
+	zw := zkpool.NewZKWallet(id)
+	notes := make([]scannedNoteDTO, 0)
+	nfs := make([]string, 0)
+	for _, rec := range outputs {
+		note, ok, err := zw.OpenZKNote(rec)
+		if err != nil {
+			return jsonErr(err)
+		}
+		if ok {
+			nfHex := note.Nullifier.Hex()
+			notes = append(notes, scannedNoteDTO{
+				LeafIndex:    note.LeafIndex,
+				ValueAtomic:  note.Value,
+				ValueQTP:     monetary.FormatQTP(note.Value),
+				Memo:         string(note.Memo),
+				NullifierHex: nfHex,
+			})
+			nfs = append(nfs, nfHex)
+		}
+	}
+	return jsonOK(map[string]any{
+		"scanned_outputs":      len(outputs),
+		"notes":                notes,
+		"candidate_nullifiers": nfs,
+	})
+}
+
+type provePaymentReq struct {
+	SeedHex         string                  `json:"seed_hex"`
+	Height          uint64                  `json:"height"`
+	StateRoot       stark.Digest            `json:"state_root"`
+	Outputs         []zkpool.ZKOutputRecord `json:"outputs"`
+	SpentNullifiers []stark.Digest          `json:"spent_nullifiers"`
+	ToAddress       string                  `json:"to_address"`
+	AmountAtomic    uint64                  `json:"amount_atomic"`
+	FeeAtomic       uint64                  `json:"fee_atomic"`
+	Memo            string                  `json:"memo"`
+}
+
+func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("request JSON required"))
+	}
+	var req provePaymentReq
+	if err := json.Unmarshal([]byte(args[0].String()), &req); err != nil {
+		return jsonErr(fmt.Errorf("parse prove request: %w", err))
+	}
+	seed, err := parseSeedHex(req.SeedHex)
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	recipient, err := zkpool.ParseZKAddress(strings.TrimSpace(req.ToAddress))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid recipient address: %w", err))
+	}
+
+	// Deterministically rebuild the full local Poseidon Merkle tree & prove root == remote state_root.
+	snap := &zkpool.PoolSnapshot{
+		Height:     req.Height,
+		StateRoot:  req.StateRoot,
+		Outputs:    req.Outputs,
+		Nullifiers: req.SpentNullifiers,
+	}
+	localPool, err := zkpool.RestoreFromSnapshot(monetary.DevnetFullEconomicsPolicy(), nil, snap)
+	if err != nil {
+		return jsonErr(fmt.Errorf("local Poseidon Merkle root verification failed: %w", err))
+	}
+
+	zw := zkpool.NewZKWallet(id)
+	if _, err := zw.Scan(localPool); err != nil {
+		return jsonErr(fmt.Errorf("scan shielded notes: %w", err))
+	}
+
+	t0 := time.Now()
+	tx, err := zw.CreateZKPayment(localPool, recipient, req.AmountAtomic, req.FeeAtomic, []byte(req.Memo))
+	if err != nil {
+		return jsonErr(err)
+	}
+	proveMs := time.Since(t0).Milliseconds()
+
+	txBytes, err := json.Marshal(tx)
+	if err != nil {
+		return jsonErr(err)
+	}
+	sh := tx.SigHash()
+	return jsonOK(map[string]any{
+		"tx_json":       string(txBytes),
+		"sighash":       hex.EncodeToString(sh[:]),
+		"proof_bytes":   len(tx.ProofBytes),
+		"prove_ms":      proveMs,
+		"fee_atomic":    tx.Fee,
+		"amount_atomic": req.AmountAtomic,
+		"verified_root": localPool.Root().Hex(),
+	})
+}
+
+func main() {
+	api := js.Global().Get("Object").New()
+	api.Set("version", "0.4.5-pq-stark")
+	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
+	api.Set("importSeed", js.FuncOf(jsImportSeed))
+	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))
+	api.Set("splitShamir", js.FuncOf(jsSplitShamir))
+	api.Set("parseShareInfo", js.FuncOf(jsParseShareInfo))
+	api.Set("combineShamir", js.FuncOf(jsCombineShamir))
+	api.Set("validateAddress", js.FuncOf(jsValidateAddress))
+	api.Set("scanOutputs", js.FuncOf(jsScanOutputs))
+	api.Set("buildAndProvePayment", js.FuncOf(jsBuildAndProvePayment))
+
+	js.Global().Set("QuantaPayWASM", api)
+
+	// Notify browser page if it registered a ready callback.
+	cb := js.Global().Get("__onQuantaPayWASMReady")
+	if cb.Type() == js.TypeFunction {
+		cb.Invoke(api)
+	}
+
+	// Keep the Go-WASM runtime alive for the lifetime of the browser tab.
+	select {}
+}

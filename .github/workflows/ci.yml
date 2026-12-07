@@ -22,8 +22,12 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Run go vet (native + WASM)
+        run: |
+          go vet ./...
+          GOOS=js GOARCH=wasm go vet ./cmd/pqpay-wasm
+          GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o /tmp/quantapay-wallet.wasm ./cmd/pqpay-wasm
+          ls -lh /tmp/quantapay-wallet.wasm
 
       - name: Run full race-checked test suite
         run: go test -race -count=1 ./...

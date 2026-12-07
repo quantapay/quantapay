@@ -520,9 +520,75 @@ func (w *ZKWallet) CreateZKPayment(
 	return tx, nil
 }
 
-// ZKBlock is a replicable, ML-DSA-65 signed Phase 2 zero-knowledge block.
+// ZKVote is a validator's ML-DSA-65 finality vote for a candidate ZKBlock at (Height, Round).
+type ZKVote struct {
+	Height      uint64                      `json:"height"`
+	Round       uint64                      `json:"round"`
+	BlockDigest pqcrypto.Hash               `json:"block_digest"`
+	VoterID     pqcrypto.Hash               `json:"voter_id"`
+	Sig         *pqcrypto.SignatureEnvelope `json:"sig"`
+}
+
+// VoteDigest computes the canonical SHA3-256 digest signed by a validator's ML-DSA-65 key.
+func (v *ZKVote) VoteDigest() pqcrypto.Hash {
+	var buf [16]byte
+	binary.LittleEndian.PutUint64(buf[0:8], v.Height)
+	binary.LittleEndian.PutUint64(buf[8:16], v.Round)
+	return pqcrypto.HashDomain("pqpay.zkvote.v2", buf[:], v.BlockDigest[:], v.VoterID[:])
+}
+
+// SignZKVote creates an ML-DSA-65 signed finality vote for a candidate ZKBlock.
+func SignZKVote(voter *pqcrypto.Identity, height, round uint64, blockDigest pqcrypto.Hash) (*ZKVote, error) {
+	if voter == nil {
+		return nil, errors.New("voter identity required")
+	}
+	voterID := pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, voter.ConsensusKey.PublicKey().Bytes())
+	v := &ZKVote{
+		Height:      height,
+		Round:       round,
+		BlockDigest: blockDigest,
+		VoterID:     voterID,
+	}
+	d := v.VoteDigest()
+	sig, err := pqcrypto.SignMessage(voter.ConsensusKey, pqcrypto.CtxBlockVote, d[:])
+	if err != nil {
+		return nil, fmt.Errorf("sign ZKVote: %w", err)
+	}
+	v.Sig = sig
+	return v, nil
+}
+
+// VerifyZKVote cryptographically verifies a validator's ML-DSA-65 finality vote.
+func VerifyZKVote(v *ZKVote) error {
+	if v == nil || v.Sig == nil {
+		return errors.New("missing ZKVote or signature")
+	}
+	if v.Sig.Alg != pqcrypto.SigAlgMLDSA65 {
+		return fmt.Errorf("unexpected ZKVote signature algorithm: %d", v.Sig.Alg)
+	}
+	if pqcrypto.PubKeyHash(v.Sig) != v.VoterID {
+		return errors.New("ZKVote voter ID does not match public key")
+	}
+	d := v.VoteDigest()
+	if err := pqcrypto.VerifyMessage(v.Sig, pqcrypto.CtxBlockVote, d[:]); err != nil {
+		return fmt.Errorf("invalid ZKVote ML-DSA-65 signature: %w", err)
+	}
+	return nil
+}
+
+// QuorumThreshold returns the strict supermajority threshold ceil(2N/3):
+// N=1 -> 1, N=2 -> 2, N=3 -> 2 (tolerates 1 offline node without split-brain), N=4 -> 3, N=7 -> 5.
+func QuorumThreshold(n int) int {
+	if n <= 1 {
+		return 1
+	}
+	return (2*n + 2) / 3
+}
+
+// ZKBlock is a replicable, ML-DSA-65 signed Phase 2 zero-knowledge block with optional BFT QuorumCert.
 type ZKBlock struct {
 	Height          uint64                      `json:"height"`
+	Round           uint64                      `json:"round,omitempty"`
 	TimestampUnix   int64                       `json:"timestamp_unix"`
 	ParentRoot      stark.Digest                `json:"parent_root"`
 	NewRoot         stark.Digest                `json:"new_root"`
@@ -536,9 +602,10 @@ type ZKBlock struct {
 	Txs             []*ZKTransaction            `json:"txs,omitempty"`
 	ProposerPKHash  pqcrypto.Hash               `json:"proposer_pk_hash"`
 	ProposerSig     *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
+	QuorumCert      []*ZKVote                   `json:"quorum_cert,omitempty"`
 }
 
-// HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig.
+// HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig and QuorumCert votes.
 func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
 	var buf [56]byte
 	binary.LittleEndian.PutUint64(buf[0:8], b.Height)
@@ -551,6 +618,11 @@ func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
 	pr := b.ParentRoot.Bytes()
 	nr := b.NewRoot.Bytes()
 	parts := [][]byte{buf[:], pr[:], nr[:], b.ProposerPKHash[:]}
+	if b.Round > 0 {
+		var rb [8]byte
+		binary.LittleEndian.PutUint64(rb[:], b.Round)
+		parts = append(parts, rb[:])
+	}
 	if b.ValOutput != nil {
 		c := b.ValOutput.Commitment.Bytes()
 		parts = append(parts, c[:])
@@ -564,6 +636,35 @@ func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
 		parts = append(parts, sh[:])
 	}
 	return pqcrypto.HashDomain("pqpay.zkblock.v2", parts...)
+}
+
+// VerifyQuorumCert verifies that a finalized ZKBlock carries at least `quorum` distinct
+// valid ML-DSA-65 votes from validators in activeSet.
+func VerifyQuorumCert(b *ZKBlock, activeSet map[pqcrypto.Hash]struct{}, quorum int) error {
+	if b == nil {
+		return errors.New("nil ZKBlock")
+	}
+	if quorum <= 0 || len(activeSet) == 0 {
+		return nil
+	}
+	hd := b.HeaderDigest()
+	seen := make(map[pqcrypto.Hash]struct{}, len(b.QuorumCert))
+	for _, v := range b.QuorumCert {
+		if err := VerifyZKVote(v); err != nil {
+			return fmt.Errorf("invalid QC vote: %w", err)
+		}
+		if v.Height != b.Height || v.Round != b.Round || v.BlockDigest != hd {
+			return errors.New("QC vote height/round/digest mismatch")
+		}
+		if _, authorized := activeSet[v.VoterID]; !authorized {
+			return fmt.Errorf("QC vote from unauthorized validator %s", v.VoterID.Short())
+		}
+		seen[v.VoterID] = struct{}{}
+	}
+	if len(seen) < quorum {
+		return fmt.Errorf("insufficient ML-DSA-65 quorum votes: got %d, need %d", len(seen), quorum)
+	}
+	return nil
 }
 
 // PoolSnapshot captures full deterministic ZKPool state for crash-safe disk persistence.
@@ -940,6 +1041,189 @@ func (p *ZKPool) BlocksSince(afterHeight uint64) []*ZKBlock {
 		}
 	}
 	return out
+}
+
+// BuildCandidateBlock constructs and ML-DSA-65 signs a candidate ZKBlock for multi-validator
+// BFT consensus WITHOUT mutating live pool state. Commit it via ApplyReplicatedBlock once quorum is reached.
+func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, round uint64) (*ZKBlock, error) {
+	if proposer == nil || validatorAddr == nil {
+		return nil, errors.New("proposer identity and validator ZKAddress required")
+	}
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	accepted := make([]*ZKTransaction, 0, len(candidates))
+	seenNF := make(map[stark.Digest]struct{}, len(candidates)*2)
+	var totalFees uint64
+	for _, tx := range candidates {
+		if tx == nil {
+			continue
+		}
+		conflict := false
+		for _, nf := range tx.Nullifiers {
+			if _, ok := p.nullifiers[nf]; ok {
+				conflict = true
+				break
+			}
+			if _, ok := seenNF[nf]; ok {
+				conflict = true
+				break
+			}
+		}
+		if conflict {
+			continue
+		}
+		if err := p.verifyTxLocked(tx); err != nil {
+			continue
+		}
+		newFees, carry := bits.Add64(totalFees, tx.Fee, 0)
+		if carry != 0 {
+			continue
+		}
+		for _, nf := range tx.Nullifiers {
+			seenNF[nf] = struct{}{}
+		}
+		totalFees = newFees
+		accepted = append(accepted, tx)
+	}
+
+	nextHeight := p.height + 1
+	parentRoot := p.tree.Root()
+	valSub, fndSub := p.policy.BlockSubsidySplit(nextHeight, p.totalMinted, p.founderMinted)
+	if p.founderAddr == nil {
+		fndSub = 0
+	}
+	feePayout, nextVault, err := p.policy.ComputeFeeSmoothing(p.feeVaultBalance, totalFees)
+	if err != nil {
+		return nil, err
+	}
+	valPay, carry := bits.Add64(valSub, feePayout, 0)
+	if carry != 0 {
+		return nil, errors.New("validator payout overflow")
+	}
+	newlyMinted, founderNewly, err := p.policy.ValidateCoinbaseWithVault(
+		nextHeight, p.totalMinted, p.founderMinted, valPay, fndSub, feePayout,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	sim := p.tree.Clone()
+	var valRec, fndRec *ZKOutputRecord
+	if valPay > 0 {
+		cmVal, _, encVal, err := SealZKNote(validatorAddr, valPay, []byte("zk-coinbase"))
+		if err != nil {
+			return nil, err
+		}
+		idx, _ := sim.Append(cmVal)
+		rec := ZKOutputRecord{BlockHeight: nextHeight, LeafIndex: idx, Commitment: cmVal, Encrypted: encVal}
+		valRec = &rec
+	}
+	if fndSub > 0 && p.founderAddr != nil {
+		cmFnd, _, encFnd, err := SealZKNote(p.founderAddr, fndSub, []byte("zk-founders-stream"))
+		if err != nil {
+			return nil, err
+		}
+		idx, _ := sim.Append(cmFnd)
+		rec := ZKOutputRecord{BlockHeight: nextHeight, LeafIndex: idx, Commitment: cmFnd, Encrypted: encFnd}
+		fndRec = &rec
+	}
+	for _, tx := range accepted {
+		for _, cm := range tx.OutCommitments {
+			_, _ = sim.Append(cm)
+		}
+	}
+
+	blk := &ZKBlock{
+		Height:          nextHeight,
+		Round:           round,
+		TimestampUnix:   time.Now().Unix(),
+		ParentRoot:      parentRoot,
+		NewRoot:         sim.Root(),
+		TotalMinted:     p.totalMinted + newlyMinted,
+		FounderMinted:   p.founderMinted + founderNewly,
+		FeeVaultBalance: nextVault,
+		ValidatorPay:    valPay,
+		FounderPay:      fndSub,
+		ValOutput:       valRec,
+		FounderOutput:   fndRec,
+		Txs:             accepted,
+		ProposerPKHash:  pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, proposer.ConsensusKey.PublicKey().Bytes()),
+	}
+	hd := blk.HeaderDigest()
+	sig, err := pqcrypto.SignMessage(proposer.ConsensusKey, pqcrypto.CtxBlockPropose, hd[:])
+	if err != nil {
+		return nil, fmt.Errorf("sign candidate ZKBlock: %w", err)
+	}
+	blk.ProposerSig = sig
+	return blk, nil
+}
+
+// VerifyCandidateBlock validates a proposed ZKBlock against current state without mutating it.
+func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
+	if b == nil {
+		return errors.New("nil ZKBlock")
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	if b.Height != p.height+1 {
+		return fmt.Errorf("candidate height mismatch: got %d, want %d", b.Height, p.height+1)
+	}
+	if b.ParentRoot != p.tree.Root() {
+		return fmt.Errorf("candidate parent root mismatch at height %d", b.Height)
+	}
+	if b.ProposerSig == nil {
+		return errors.New("missing ML-DSA proposer signature")
+	}
+	hd := b.HeaderDigest()
+	if err := pqcrypto.VerifyMessage(b.ProposerSig, pqcrypto.CtxBlockPropose, hd[:]); err != nil {
+		return fmt.Errorf("invalid block proposer signature: %w", err)
+	}
+	if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
+		return errors.New("proposer PK hash mismatch")
+	}
+	if err := p.verifyBatchLocked(b.Txs, 0); err != nil {
+		return fmt.Errorf("candidate STARK batch failed: %w", err)
+	}
+	var totalFees uint64
+	for _, tx := range b.Txs {
+		var carry uint64
+		totalFees, carry = bits.Add64(totalFees, tx.Fee, 0)
+		if carry != 0 {
+			return errors.New("block fees overflow")
+		}
+	}
+	feePayout, nextVault, err := p.policy.ComputeFeeSmoothing(p.feeVaultBalance, totalFees)
+	if err != nil {
+		return err
+	}
+	newlyMinted, founderNewly, err := p.policy.ValidateCoinbaseWithVault(
+		b.Height, p.totalMinted, p.founderMinted, b.ValidatorPay, b.FounderPay, feePayout,
+	)
+	if err != nil {
+		return err
+	}
+	if b.TotalMinted != p.totalMinted+newlyMinted || b.FounderMinted != p.founderMinted+founderNewly || b.FeeVaultBalance != nextVault {
+		return errors.New("candidate supply/vault counters mismatch")
+	}
+	sim := p.tree.Clone()
+	if b.ValOutput != nil {
+		sim.Append(b.ValOutput.Commitment)
+	}
+	if b.FounderOutput != nil {
+		sim.Append(b.FounderOutput.Commitment)
+	}
+	for _, tx := range b.Txs {
+		for _, cm := range tx.OutCommitments {
+			sim.Append(cm)
+		}
+	}
+	if sim.Root() != b.NewRoot {
+		return fmt.Errorf("candidate Poseidon root mismatch: got %s, want %s", sim.Root().Short(), b.NewRoot.Short())
+	}
+	return nil
 }
 
 // ProduceBlock builds, ML-DSA-65 signs, and commits the next replicable ZKBlock.
