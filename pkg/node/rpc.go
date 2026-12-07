@@ -313,7 +313,7 @@ func (d *Daemon) handleCheckNullifiers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req struct {
 		Nullifiers []stark.Digest `json:"nullifiers"`
 	}
@@ -321,8 +321,8 @@ func (d *Daemon) handleCheckNullifiers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
 		return
 	}
-	if len(req.Nullifiers) > 1000 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max 1000 nullifiers per request"})
+	if len(req.Nullifiers) > 5000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max 5000 nullifiers per request"})
 		return
 	}
 	spent := make(map[string]bool, len(req.Nullifiers))

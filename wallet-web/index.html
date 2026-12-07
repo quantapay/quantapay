@@ -1980,16 +1980,24 @@
 
         // Local ML-KEM-1024 + ViewTag note decryption in WASM
         const scan = wasmCall('scanOutputs', state.wallet.seed_hex, JSON.stringify(allOutputs));
-        let spentMap = {};
+        const spentMap = {};
         if (scan.candidate_nullifiers && scan.candidate_nullifiers.length > 0) {
-          const nfResp = await fetch(`${base}/api/nullifiers/check`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ nullifiers: scan.candidate_nullifiers }),
-          });
-          if (!nfResp.ok) throw new Error(`RPC /api/nullifiers/check returned HTTP ${nfResp.status}`);
-          const nfData = await nfResp.json();
-          spentMap = nfData.spent || {};
+          // Batch nullifier checks in chunks of 500 so high-note wallets (e.g., Founder/Validator wallets with 1,000+ notes) scale cleanly.
+          const CHUNK = 500;
+          for (let i = 0; i < scan.candidate_nullifiers.length; i += CHUNK) {
+            const batch = scan.candidate_nullifiers.slice(i, i + CHUNK);
+            const nfResp = await fetch(`${base}/api/nullifiers/check`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ nullifiers: batch }),
+            });
+            if (!nfResp.ok) {
+              const errBody = await nfResp.text().catch(() => '');
+              throw new Error(`RPC /api/nullifiers/check returned HTTP ${nfResp.status}${errBody ? ': ' + errBody : ''}`);
+            }
+            const nfData = await nfResp.json();
+            Object.assign(spentMap, nfData.spent || {});
+          }
         }
 
         const unspent = (scan.notes || []).filter(n => !spentMap[n.nullifier_hex]);
@@ -2006,28 +2014,33 @@
 
         document.getElementById('stat-balance').textContent = formatQTP(balAtomic);
         document.getElementById('stat-atomic').textContent = `${balAtomic.toLocaleString()} atomic units`;
-        document.getElementById('stat-notes').textContent = unspent.length;
-        document.getElementById('stat-scanned').textContent = `${allOutputs.length} chain outputs scanned`;
+        document.getElementById('stat-notes').textContent = unspent.length.toLocaleString();
+        document.getElementById('stat-scanned').textContent = `${allOutputs.length.toLocaleString()} chain outputs scanned`;
         document.getElementById('stat-height').textContent = `#${height.toLocaleString()}`;
         document.getElementById('stat-root').textContent = `Root: ${root ? root.slice(0, 14) + '…' : '—'}`;
         document.getElementById('stat-fee').textContent = formatQTP(minFee);
         document.getElementById('stat-rpc-short').textContent = base.replace(/^https?:\/\//, '');
         document.getElementById('send-avail-label').textContent = formatQTP(balAtomic);
         document.getElementById('send-fee-label').textContent = formatQTP(minFee);
-        document.getElementById('notes-count-pill').textContent = `${unspent.length} unspent`;
+        document.getElementById('notes-count-pill').textContent = `${unspent.length.toLocaleString()} unspent`;
 
         const tbody = document.getElementById('notes-tbody');
         if (unspent.length === 0) {
           tbody.innerHTML = `<tr><td colspan="4" class="muted">No unspent shielded notes yet. Copy your <span class="mono">qtpzk1...</span> address above to receive private QTP.</td></tr>`;
         } else {
-          tbody.innerHTML = unspent.map(n => `
+          const MAX_SHOW = 100;
+          const displayNotes = unspent.slice().reverse().slice(0, MAX_SHOW);
+          const extraRow = unspent.length > MAX_SHOW
+            ? `<tr><td colspan="4" class="muted" style="text-align:center;">Showing newest ${MAX_SHOW} of ${unspent.length.toLocaleString()} unspent shielded notes (full balance included above).</td></tr>`
+            : '';
+          tbody.innerHTML = displayNotes.map(n => `
             <tr>
               <td class="mono">#${n.leaf_index}</td>
               <td class="mono" style="color:var(--emerald);font-weight:600;">${n.value_qtp}</td>
               <td>${escapeHtml(n.memo || '—')}</td>
               <td class="mono muted">${n.nullifier_hex.slice(0, 16)}…</td>
             </tr>
-          `).join('');
+          `).join('') + extraRow;
         }
       } catch (e) {
         errEl.textContent = `Sync failed (${state.rpcUrl}): ${e.message}. If using offline mode with no internet, key generation & Shamir recovery still work 100% offline.`;
