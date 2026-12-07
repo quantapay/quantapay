@@ -20,10 +20,11 @@ import (
 
 func runSwapCmd(args []string) {
 	if len(args) < 1 {
-		fmt.Println("Usage (Trustless Cross-Chain QTP <-> USDC/USDT HTLC Atomic Swaps):")
+		fmt.Println("Usage (Unstoppable Cross-Chain QTP <-> ETH/LUSD/DAI/USDC/USDT/BTC HTLC Atomic Swaps):")
 		fmt.Println("  pqpay swap secret                                              Generate 32-byte preimage + NIST SHA-256 HashLock")
+		fmt.Println("  pqpay swap btc-script --hashlock=0x... --recipient-pub=<33B> --refund-pub=<33B> --locktime=<h>")
 		fmt.Println("  pqpay swap list    [--rpc=https://explorer.quantapay.org]")
-		fmt.Println("  pqpay swap create  --file=wallet.json --recipient-pk=<hex> --qtp=25 --hashlock=0x... --token=USDC --chain=Base --evm-amount=50 [--refund-blocks=240] [--rpc=...]")
+		fmt.Println("  pqpay swap create  --file=wallet.json --recipient-pk=<hex> --qtp=25 --hashlock=0x... --token=LUSD --chain=Base --evm-amount=50 [--mode=EPHEMERAL_CREATE2] [--refund-blocks=240]")
 		fmt.Println("  pqpay swap claim   --file=wallet.json --swap=<id> --preimage=0x... [--rpc=...]")
 		fmt.Println("  pqpay swap refund  --file=wallet.json --swap=<id> --refund-height=<h> [--rpc=...]")
 		os.Exit(2)
@@ -37,6 +38,23 @@ func runSwapCmd(args []string) {
 		fmt.Println("=== QuantaPay Cross-Chain HTLC Secret (NIST SHA-256 / Solidity sha256 compatible) ===")
 		fmt.Printf("Preimage (KEEP SECRET until EVM lock verified): 0x%s\n", hex.EncodeToString(pre[:]))
 		fmt.Printf("HashLock (share with counterparty / EVM HTLC) : 0x%s\n", hl.Hex())
+	case "btc-script":
+		fs := flag.NewFlagSet("swap btc-script", flag.ExitOnError)
+		hlHex := fs.String("hashlock", "", "64-hex SHA-256 HashLock (optional 0x prefix)")
+		rcptPub := fs.String("recipient-pub", "", "33-byte compressed secp256k1 recipient pubkey hex")
+		refPub := fs.String("refund-pub", "", "33-byte compressed secp256k1 refund pubkey hex")
+		locktime := fs.Uint64("locktime", 0, "Bitcoin CLTV locktime (block height or unix timestamp)")
+		_ = fs.Parse(args[1:])
+		hl, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(*hlHex), "0x"))
+		if err != nil {
+			fatal(fmt.Errorf("invalid --hashlock: %w", err))
+		}
+		res, err := swap.BuildBTCHTLCScript(hl, *rcptPub, *refPub, uint32(*locktime))
+		if err != nil {
+			fatal(err)
+		}
+		out, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(out))
 	case "list":
 		fs := flag.NewFlagSet("swap list", flag.ExitOnError)
 		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
@@ -56,12 +74,13 @@ func runSwapCmd(args []string) {
 		rcptAddr := fs.String("recipient-addr", "", "optional counterparty qtpzk1... stealth address")
 		qtpAmt := fs.Float64("qtp", 10, "QTP amount to lock")
 		hlHex := fs.String("hashlock", "", "64-hex SHA-256 HashLock (optional 0x prefix)")
-		chain := fs.String("chain", "Base", "EVM chain (Base, Arbitrum, Polygon, Ethereum, Base Sepolia)")
-		token := fs.String("token", "USDC", "EVM asset (USDC or USDT)")
-		evmAmt := fs.String("evm-amount", "10.00", "EVM token amount (e.g. 50.00)")
+		chain := fs.String("chain", "Base", "target chain (Base, Arbitrum, Polygon, Ethereum, Base Sepolia, Bitcoin)")
+		token := fs.String("token", "LUSD", "target asset (LUSD, DAI, ETH, POL, USDC, USDT, or BTC)")
+		evmAmt := fs.String("evm-amount", "10.00", "target asset amount (e.g. 50.00 or 0.05)")
 		evmTokenAddr := fs.String("evm-token-contract", "", "optional EVM ERC-20 token contract address")
-		evmHTLCAddr := fs.String("evm-htlc-contract", "", "optional deployed QuantaPayHTLC.sol address")
-		evmSwapID := fs.String("evm-swap-id", "", "optional EVM swapId bytes32")
+		evmHTLCAddr := fs.String("evm-htlc-contract", "", "optional deployed QuantaPayEscrowFactory or QuantaPayHTLC address")
+		evmMode := fs.String("mode", "EPHEMERAL_CREATE2", "settlement mode (EPHEMERAL_CREATE2, STANDARD_HTLC, or BTC_HTLC)")
+		evmSwapID := fs.String("evm-swap-id", "", "optional EVM swapId or ephemeral escrow address")
 		refundBlocks := fs.Uint64("refund-blocks", 240, "timelock refund window in blocks (min 4)")
 		nonce := fs.Uint64("nonce", uint64(time.Now().Unix()), "unique swap nonce")
 		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
@@ -90,6 +109,7 @@ func runSwapCmd(args []string) {
 			EVMAmount:        *evmAmt,
 			EVMTokenContract: *evmTokenAddr,
 			EVMHTLCContract:  *evmHTLCAddr,
+			EVMMode:          *evmMode,
 			EVMSwapID:        *evmSwapID,
 			RefundBlocks:     *refundBlocks,
 			Nonce:            *nonce,

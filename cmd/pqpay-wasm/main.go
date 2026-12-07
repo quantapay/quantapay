@@ -432,6 +432,7 @@ func jsSignCreateSwap(_ js.Value, args []js.Value) any {
 		EVMAmount        string `json:"evm_amount"`
 		EVMTokenContract string `json:"evm_token_contract"`
 		EVMHTLCContract  string `json:"evm_htlc_contract"`
+		EVMMode          string `json:"evm_mode"`
 		EVMSwapID        string `json:"evm_swap_id"`
 		RefundBlocks     uint64 `json:"refund_blocks"`
 		Nonce            uint64 `json:"nonce"`
@@ -458,6 +459,7 @@ func jsSignCreateSwap(_ js.Value, args []js.Value) any {
 		EVMAmount:        params.EVMAmount,
 		EVMTokenContract: params.EVMTokenContract,
 		EVMHTLCContract:  params.EVMHTLCContract,
+		EVMMode:          params.EVMMode,
 		EVMSwapID:        params.EVMSwapID,
 		RefundBlocks:     params.RefundBlocks,
 		Nonce:            params.Nonce,
@@ -524,7 +526,7 @@ func jsSignRefundSwap(_ js.Value, args []js.Value) any {
 
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.6.0-pq-stark-htlc")
+	api.Set("version", "0.6.1-pq-stark-htlc-create2")
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))

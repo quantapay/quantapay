@@ -175,6 +175,7 @@ func Start(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	bft.trackedHeight = pool.Height()
 
 	var vaultSnap *vault.Snapshot
 	var stakeSnap *staking.Snapshot
@@ -412,10 +413,10 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 		log.Printf("[pqpayd] Rejected remote block #%d: %v", b.Height, err)
 		return
 	}
-	d.onBlockCommitted(b)
 	d.bft.mu.Lock()
 	d.bft.resetForHeightLocked(b.Height)
 	d.bft.mu.Unlock()
+	d.onBlockCommitted(b)
 	log.Printf("[pqpayd] Synced remote block #%d | proposer=%s | QC=%d | txs=%d | root=%s",
 		b.Height, b.ProposerPKHash.Short(), len(b.QuorumCert), len(b.Txs), b.NewRoot.Short())
 }
