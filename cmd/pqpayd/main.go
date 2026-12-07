@@ -31,7 +31,11 @@ func main() {
 	faucetAmtRaw := flag.String("faucet-amount", os.Getenv("PQPAY_FAUCET_AMOUNT"), "optional testnet faucet QTP amount per claim (0 or empty = disabled)")
 	faucetCooldownRaw := flag.String("faucet-cooldown", os.Getenv("PQPAY_FAUCET_COOLDOWN"), "per-IP / per-wallet faucet cooldown duration (default 1h)")
 	faucetMaxPerHr := flag.Int("faucet-max-per-hour", 30, "global maximum testnet faucet claims per rolling hour")
+	torProxy := flag.String("tor-proxy", os.Getenv("PQPAY_TOR_PROXY"), "optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion P2P peering")
+	torAllRaw := flag.String("tor-all", os.Getenv("PQPAY_TOR_ALL"), "set true/1 to route ALL outbound P2P peers through --tor-proxy")
 	flag.Parse()
+
+	torAll := strings.EqualFold(strings.TrimSpace(*torAllRaw), "true") || strings.TrimSpace(*torAllRaw) == "1"
 
 	var faucetAmountQTP float64
 	if s := strings.TrimSpace(*faucetAmtRaw); s != "" {
@@ -79,6 +83,8 @@ func main() {
 		FaucetAmountQTP:  faucetAmountQTP,
 		FaucetCooldown:   faucetCooldown,
 		FaucetMaxPerHour: *faucetMaxPerHr,
+		TorProxy:         strings.TrimSpace(*torProxy),
+		TorAll:           torAll,
 	})
 	if err != nil {
 		log.Fatalf("[pqpayd] fatal startup error: %v", err)

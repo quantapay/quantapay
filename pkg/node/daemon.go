@@ -45,6 +45,8 @@ type Config struct {
 	FaucetCooldown   time.Duration  // Per-IP / per-address faucet cooldown (default 1h)
 	FaucetMaxPerHour int            // Global rolling 1h faucet cap (default 30)
 	StakingPolicy    staking.Policy // Optional validator staking parameters
+	TorProxy         string         // Optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion peering
+	TorAll           bool           // If true and TorProxy is set, route ALL outbound P2P peering through Tor SOCKS5
 }
 
 // Daemon is a running pqpayd node instance.
@@ -246,6 +248,10 @@ func Start(cfg Config) (*Daemon, error) {
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("start PQ TLS P2P: %w", err)
+	}
+	if strings.TrimSpace(cfg.TorProxy) != "" {
+		netNode.SetSOCKS5Proxy(cfg.TorProxy, cfg.TorAll)
+		log.Printf("[pqpayd] Tor SOCKS5 P2P enabled (%s, routeAll=%v)", strings.TrimSpace(cfg.TorProxy), cfg.TorAll)
 	}
 	d.net = netNode
 

@@ -6,8 +6,8 @@ cd "$ROOT_DIR"
 
 mkdir -p wallet-web
 
-echo "==> Building QuantaPay Go-WebAssembly client wallet..."
-GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o wallet-web/quantapay-wallet.wasm ./cmd/pqpay-wasm
+echo "==> Building QuantaPay Go-WebAssembly client wallet (deterministic reproducible build)..."
+CGO_ENABLED=0 GOOS=js GOARCH=wasm go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o wallet-web/quantapay-wallet.wasm ./cmd/pqpay-wasm
 
 GOROOT="$(go env GOROOT)"
 if [[ -f "$GOROOT/lib/wasm/wasm_exec.js" ]]; then
@@ -22,13 +22,17 @@ cp site/favicon.svg wallet-web/favicon.svg
 
 echo "==> Building single-file offline air-gapped HTML wallet..."
 python3 - << 'EOF'
-import base64, gzip, pathlib
+import base64, gzip, io, pathlib
 
 root = pathlib.Path("wallet-web")
 html = (root / "index.html").read_text(encoding="utf-8")
 wasm_exec = (root / "wasm_exec.js").read_text(encoding="utf-8")
 wasm_raw = (root / "quantapay-wallet.wasm").read_bytes()
-wasm_gz_b64 = base64.b64encode(gzip.compress(wasm_raw, compresslevel=9)).decode("ascii")
+# Pin gzip mtime=0 for bit-for-bit reproducible offline HTML builds.
+gz_buf = io.BytesIO()
+with gzip.GzipFile(filename="", mode="wb", fileobj=gz_buf, compresslevel=9, mtime=0) as gz:
+    gz.write(wasm_raw)
+wasm_gz_b64 = base64.b64encode(gz_buf.getvalue()).decode("ascii")
 
 # Inline wasm_exec.js and gzipped WASM payload so the file opens directly from disk (file://) with zero network.
 inline_block = (
