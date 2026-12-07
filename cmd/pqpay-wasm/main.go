@@ -623,7 +623,7 @@ func jsBuildZECHTLCScript(_ js.Value, args []js.Value) any {
 
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.7.0-pq-stark-stakebft-xmr-zec")
+	api.Set("version", "0.8.0-pq-stark32-dos")
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))

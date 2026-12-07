@@ -37,4 +37,37 @@ func TestPoseidonSBoxInvertibilityAndMerkleTree(t *testing.T) {
 			t.Fatalf("tampered PoseidonMerklePath unexpectedly verified")
 		}
 	}
+
+	// Verify ZKTreeDepth == 32 and SubtreeRootAt(LegacyZKTreeDepth) matches independent depth-16 hashing.
+	if ZKTreeDepth != 32 {
+		t.Fatalf("expected ZKTreeDepth=32, got %d", ZKTreeDepth)
+	}
+	if tree.SubtreeRootAt(ZKTreeDepth) != tree.Root() {
+		t.Fatalf("SubtreeRootAt(32) != Root()")
+	}
+	// Independently compute depth-16 root over the 32 leaves.
+	cur := make([]Digest, 32)
+	for i := 0; i < 32; i++ {
+		cur[i] = DigestFromBytes("leaf", []byte{byte(i)})
+	}
+	for lvl := 0; lvl < LegacyZKTreeDepth; lvl++ {
+		nextLen := (len(cur) + 1) / 2
+		next := make([]Digest, nextLen)
+		for i := 0; i < nextLen; i++ {
+			left := cur[2*i]
+			right := poseidonZeroHashes[lvl]
+			if 2*i+1 < len(cur) {
+				right = cur[2*i+1]
+			}
+			next[i] = PoseidonCompress(left, right)
+		}
+		cur = next
+	}
+	if tree.SubtreeRootAt(LegacyZKTreeDepth) != cur[0] {
+		t.Fatalf("SubtreeRootAt(%d) mismatch: got %s, want %s",
+			LegacyZKTreeDepth, tree.SubtreeRootAt(LegacyZKTreeDepth).Short(), cur[0].Short())
+	}
+	if tree.SubtreeRootAt(LegacyZKTreeDepth) == tree.Root() {
+		t.Fatalf("depth-16 subtree root unexpectedly collided with depth-32 root")
+	}
 }

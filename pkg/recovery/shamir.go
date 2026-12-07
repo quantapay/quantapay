@@ -173,6 +173,9 @@ func decodeShare(encoded string) (*parsedShare, error) {
 	if len(raw) != rawShareLen {
 		return nil, fmt.Errorf("invalid share length: got %d bytes, want %d", len(raw), rawShareLen)
 	}
+	if b32NoPad.EncodeToString(raw) != payloadB32 {
+		return nil, errors.New("share checksum mismatch (non-canonical base32 padding bits)")
+	}
 	wantChk := pqcrypto.HashDomain("pqpay.shamir.sharechk.v1", raw[:44])
 	if subtle.ConstantTimeCompare(raw[44:48], wantChk[:4]) != 1 {
 		return nil, errors.New("share checksum mismatch (typo or corrupted share)")

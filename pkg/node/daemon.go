@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -71,8 +72,9 @@ type Daemon struct {
 	syncMu        sync.Mutex
 	submitMu      sync.Mutex
 	submitTimes   []time.Time
-	mempool       map[pqcrypto.Hash]*zkpool.ZKTransaction
-	proposalTrees map[uint64]*stark.PoseidonTree
+	mempool        map[pqcrypto.Hash]*zkpool.ZKTransaction
+	starkVerifySem chan struct{}
+	proposalTrees  map[uint64]*stark.PoseidonTree
 	started       time.Time
 	stopOnce      sync.Once
 	cancel        context.CancelFunc
@@ -144,6 +146,11 @@ func Start(cfg Config) (*Daemon, error) {
 		if err != nil {
 			return nil, fmt.Errorf("restore ZKPool snapshot: %w", err)
 		}
+		if pool.Root() != diskState.Pool.StateRoot {
+			log.Printf("[pqpayd] Seamlessly migrated verified legacy depth-%d snapshot -> depth-%d (4.29B note capacity) | Height=%d | Outputs=%d | LegacyRoot=%s -> NewRoot=%s",
+				stark.LegacyZKTreeDepth, stark.ZKTreeDepth, pool.Height(), len(diskState.Pool.Outputs),
+				diskState.Pool.StateRoot.Short(), pool.Root().Short())
+		}
 		rtBundle = diskState.Runtime
 	} else {
 		pool = zkpool.NewZKPool(cfg.Policy, founderAddr)
@@ -199,30 +206,35 @@ func Start(cfg Config) (*Daemon, error) {
 	}
 	faucet := newFaucetLimiter(cfg.FaucetAmountQTP, cfg.FaucetCooldown, cfg.FaucetMaxPerHour)
 
+	verifyWorkers := goruntime.NumCPU()
+	if verifyWorkers < 2 {
+		verifyWorkers = 2
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		cfg:           cfg,
-		store:         store,
-		identity:      id,
-		wallet:        w,
-		rewardAddr:    rewardAddr,
-		pool:          pool,
-		host:          host,
-		gov:           gov,
-		vaults:        vaultReg,
-		staking:       stakeReg,
-		swaps:         swapReg,
-		faucet:        faucet,
-		bft:           bft,
-		mempool:       make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
-		proposalTrees: make(map[uint64]*stark.PoseidonTree),
-		started:       time.Now(),
-		cancel:        cancel,
+		cfg:            cfg,
+		store:          store,
+		identity:       id,
+		wallet:         w,
+		rewardAddr:     rewardAddr,
+		pool:           pool,
+		host:           host,
+		gov:            gov,
+		vaults:         vaultReg,
+		staking:        stakeReg,
+		swaps:          swapReg,
+		faucet:         faucet,
+		bft:            bft,
+		mempool:        make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
+		starkVerifySem: make(chan struct{}, verifyWorkers),
+		proposalTrees:  make(map[uint64]*stark.PoseidonTree),
+		started:        time.Now(),
+		cancel:         cancel,
 	}
 
 	netNode, err := p2p.NewNode(id, cfg.P2PListen, p2p.Handlers{
-		OnZKTx: func(tx *zkpool.ZKTransaction, fromStem bool) {
-			d.admitZKTx(tx)
+		ValidateZKTx: func(tx *zkpool.ZKTransaction) (bool, int, string) {
+			return d.validateAndAdmitZKTx(tx)
 		},
 		OnZKBlock: func(b *zkpool.ZKBlock) {
 			d.handleRemoteBlock(b)
@@ -320,21 +332,59 @@ func (d *Daemon) Host() *pqruntime.Host { return d.host }
 // Governance returns the bicameral governance engine.
 func (d *Daemon) Governance() *governance.Engine { return d.gov }
 
+const maxMempoolTxs = 2000
+
 func (d *Daemon) admitZKTx(tx *zkpool.ZKTransaction) bool {
+	ok, _, _ := d.validateAndAdmitZKTx(tx)
+	return ok
+}
+
+// validateAndAdmitZKTx bounds concurrent zk-STARK verification CPU usage and distinguishes
+// benign mempool/block races (0 penalty) from forged zk-STARK proofs (StrikeInvalidSTARK).
+func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, penalty int, reason string) {
 	if tx == nil {
-		return false
+		return false, p2p.StrikeInvalidFrame, "nil zk transaction"
 	}
 	if tx.Fee < d.host.ActiveRuntime().MinTxFee {
-		return false
+		return false, 0, "fee below MinTxFee"
 	}
+	d.mu.Lock()
+	if len(d.mempool) >= maxMempoolTxs {
+		d.mu.Unlock()
+		return false, 0, "mempool full"
+	}
+	d.mu.Unlock()
+
+	// Acquire bounded STARK verification slot with a short timeout so P2P floods cannot
+	// spawn unbounded goroutines or starve BFT consensus.
+	timer := time.NewTimer(250 * time.Millisecond)
+	select {
+	case d.starkVerifySem <- struct{}{}:
+		timer.Stop()
+		defer func() { <-d.starkVerifySem }()
+	case <-timer.C:
+		return false, 0, "stark verifier saturated"
+	}
+
 	if err := d.pool.VerifyZKTransaction(tx); err != nil {
-		return false
+		msg := strings.ToLower(err.Error())
+		// Benign mempool/block races (already-spent nullifier or rotated anchor window)
+		// must never penalize honest peers.
+		if strings.Contains(msg, "double-spend") ||
+			strings.Contains(msg, "already spent") ||
+			strings.Contains(msg, "unknown anchor") ||
+			strings.Contains(msg, "stale anchor") {
+			return false, 0, err.Error()
+		}
+		return false, p2p.StrikeInvalidSTARK, err.Error()
 	}
 	id := pqcrypto.Hash(tx.SigHash())
 	d.mu.Lock()
-	d.mempool[id] = tx
+	if len(d.mempool) < maxMempoolTxs {
+		d.mempool[id] = tx
+	}
 	d.mu.Unlock()
-	return true
+	return true, 0, ""
 }
 
 func (d *Daemon) drainMempool() []*zkpool.ZKTransaction {

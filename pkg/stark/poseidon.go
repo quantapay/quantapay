@@ -23,8 +23,13 @@ const (
 	// PoseidonTotalRounds = 8 + 22 = 30 rounds.
 	PoseidonTotalRounds = 2*PoseidonHalfFullRounds + PoseidonPartialRounds
 
-	// ZKTreeDepth is the Poseidon Merkle tree depth (2^16 = 65,536 shielded notes per pool epoch).
-	ZKTreeDepth = 16
+	// ZKTreeDepth is the Poseidon Merkle tree depth (2^32 = 4,294,967,296 shielded notes).
+	ZKTreeDepth = 32
+
+	// LegacyZKTreeDepth is the v0.6-v0.7 testnet tree depth (2^16 = 65,536 shielded notes),
+	// retained solely so RestoreFromSnapshot can cryptographically verify and migrate
+	// legacy state.json snapshots onto depth 32 without losing balances.
+	LegacyZKTreeDepth = 16
 
 	// NullifierDomainTag separates nullifier sponge absorption from raw 2-to-1 hashing.
 	NullifierDomainTag Elem = 0x50514e46 // "PQNF"
@@ -261,7 +266,8 @@ func (p *PoseidonMerklePath) Verify() bool {
 	return cur == p.Root
 }
 
-// PoseidonTree is an append-only depth-16 Poseidon-Goldilocks Merkle commitment tree.
+// PoseidonTree is an append-only depth-32 Poseidon-Goldilocks Merkle commitment tree
+// (capacity: 2^32 = 4,294,967,296 shielded notes).
 type PoseidonTree struct {
 	size   uint64
 	levels [ZKTreeDepth + 1]map[uint64]Digest
@@ -283,6 +289,16 @@ func (t *PoseidonTree) Root() Digest {
 		return h
 	}
 	return poseidonZeroHashes[ZKTreeDepth]
+}
+
+// SubtreeRootAt returns the root of the leftmost subtree at the given depth (0 <= depth <= ZKTreeDepth).
+// Because poseidonZeroHashes[0..depth] are depth-independent, for any tree with size <= 2^depth,
+// SubtreeRootAt(depth) equals the exact Merkle root of a PoseidonTree configured with ZKTreeDepth == depth.
+func (t *PoseidonTree) SubtreeRootAt(depth int) Digest {
+	if depth < 0 || depth > ZKTreeDepth {
+		return Digest{}
+	}
+	return t.nodeAt(depth, 0)
 }
 
 func (t *PoseidonTree) nodeAt(level int, index uint64) Digest {
