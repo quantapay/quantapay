@@ -45,9 +45,11 @@ type bftState struct {
 	heightEnteredAt  time.Time
 	proposed         map[heightRoundKey]bool
 	prevotedRound    map[heightRoundKey]pqcrypto.Hash
+	maxPrevotedRound map[uint64]uint64 // Highest round prevoted at height h (prevents stale-round commits)
 	lockedDigest     map[uint64]pqcrypto.Hash
+	lockedRound      map[uint64]uint64
 	lockedBlock      map[uint64]*zkpool.ZKBlock
-	committedHeight  map[uint64]pqcrypto.Hash // Hard safety lock: max 1 Commit vote per height!
+	committedRound   map[heightRoundKey]pqcrypto.Hash
 	voterSightings   map[voterRoundPhaseKey]pqcrypto.Hash
 	candidates       map[pqcrypto.Hash]*zkpool.ZKBlock
 	prevotesByDigest map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
@@ -63,9 +65,11 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 		heightEnteredAt:  time.Now(),
 		proposed:         make(map[heightRoundKey]bool),
 		prevotedRound:    make(map[heightRoundKey]pqcrypto.Hash),
+		maxPrevotedRound: make(map[uint64]uint64),
 		lockedDigest:     make(map[uint64]pqcrypto.Hash),
+		lockedRound:      make(map[uint64]uint64),
 		lockedBlock:      make(map[uint64]*zkpool.ZKBlock),
-		committedHeight:  make(map[uint64]pqcrypto.Hash),
+		committedRound:   make(map[heightRoundKey]pqcrypto.Hash),
 		voterSightings:   make(map[voterRoundPhaseKey]pqcrypto.Hash),
 		candidates:       make(map[pqcrypto.Hash]*zkpool.ZKBlock),
 		prevotesByDigest: make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
@@ -154,15 +158,21 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 			delete(b.prevotedRound, k)
 		}
 	}
+	for h := range b.maxPrevotedRound {
+		if h <= committedHeight {
+			delete(b.maxPrevotedRound, h)
+		}
+	}
 	for h := range b.lockedDigest {
 		if h <= committedHeight {
 			delete(b.lockedDigest, h)
+			delete(b.lockedRound, h)
 			delete(b.lockedBlock, h)
 		}
 	}
-	for h := range b.committedHeight {
-		if h <= committedHeight {
-			delete(b.committedHeight, h)
+	for k := range b.committedRound {
+		if k.height <= committedHeight {
+			delete(b.committedRound, k)
 		}
 	}
 	for k := range b.voterSightings {
@@ -293,6 +303,9 @@ func (d *Daemon) bftTick() {
 	if locked, hasLock := d.bft.lockedDigest[cand.Height]; !hasLock || locked == hd {
 		if _, already := d.bft.prevotedRound[key]; !already {
 			d.bft.prevotedRound[key] = hd
+			if cand.Round > d.bft.maxPrevotedRound[cand.Height] {
+				d.bft.maxPrevotedRound[cand.Height] = cand.Round
+			}
 			d.recordVoteLocked(prevote)
 		}
 	}
@@ -352,6 +365,9 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 			if _, ok := d.bft.prevotedRound[key]; !ok {
 				if v, err := zkpool.SignZKPhaseVote(d.identity, b.Height, b.Round, zkpool.VotePhasePrevote, hd); err == nil {
 					d.bft.prevotedRound[key] = hd
+					if b.Round > d.bft.maxPrevotedRound[b.Height] {
+						d.bft.maxPrevotedRound[b.Height] = b.Round
+					}
 					d.recordVoteLocked(v)
 					myPrevote = v
 				}
@@ -439,17 +455,24 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (myCommit *zkpool.
 		return nil, nil
 	}
 
-	// Phase 1 -> Phase 2: 2/3 Prevote Polka locks this height and emits at most ONE Commit vote per height!
+	// Phase 1 -> Phase 2 (Tendermint Polka Lock + Higher-Round Unlock + No Stale Commit):
+	// A validator only commits a round r >= maxPrevotedRound[h]. If >= 2/3 commit in round r,
+	// none of them prevoted in r' > r and all remain locked on digest, so no conflicting block
+	// can ever form a higher-round Polka. Conversely, if a validator already entered r' > r
+	// without committing r, a valid higher-round Polka unlocks it cleanly (zero deadlocks!).
 	if len(d.bft.prevotesByDigest[digest]) >= d.bft.quorum {
-		if _, alreadyLocked := d.bft.lockedDigest[cand.Height]; !alreadyLocked {
+		_, hasLock := d.bft.lockedDigest[cand.Height]
+		if !hasLock || cand.Round > d.bft.lockedRound[cand.Height] {
 			d.bft.lockedDigest[cand.Height] = digest
+			d.bft.lockedRound[cand.Height] = cand.Round
 			d.bft.lockedBlock[cand.Height] = cand
 		}
-		if d.bft.selfInRoster {
-			if _, alreadyCommitted := d.bft.committedHeight[cand.Height]; !alreadyCommitted {
+		if d.bft.selfInRoster && cand.Round >= d.bft.maxPrevotedRound[cand.Height] {
+			ck := heightRoundKey{height: cand.Height, round: cand.Round}
+			if _, alreadyCommitted := d.bft.committedRound[ck]; !alreadyCommitted {
 				if d.bft.lockedDigest[cand.Height] == digest {
 					if cv, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil {
-						d.bft.committedHeight[cand.Height] = digest
+						d.bft.committedRound[ck] = digest
 						d.recordVoteLocked(cv)
 						myCommit = cv
 					}

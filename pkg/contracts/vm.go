@@ -9,6 +9,7 @@ package contracts
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ const (
 	OpSubU64            OpCode = 0x23 // a, b -> a-b (underflow-checked)
 	OpGTEU64            OpCode = 0x24 // a, b -> 1 if a >= b else 0
 	OpSHA3              OpCode = 0x30 // x -> SHA3-256(x) (domain-separated)
+	OpSHA256            OpCode = 0x31 // x -> standard NIST SHA-256(x) (EVM/Solidity sha256, Bitcoin & Solana HTLC compatible)
 	OpCheckHeightGTE    OpCode = 0x40 // minHeight -> 1 if ctx.BlockHeight >= minHeight else 0
 	OpCheckSigMLDSA     OpCode = 0x41 // sigIdx, pkHash -> 1 if Witness.Signatures[sigIdx] is valid ML-DSA-87 for pkHash over ctx.SigHash
 	OpCheckMultiSig     OpCode = 0x42 // pkHash_0..pkHash_{N-1}, N, M -> 1 if >= M distinct valid ML-DSA-87 witness sigs match the N pubkey hashes
@@ -460,6 +462,19 @@ func Execute(prog *Program, witness *Witness, ctx EvalContext) (ExecResult, erro
 				return ExecResult{GasUsed: gas}, err
 			}
 			digest := pqcrypto.HashDomain("pqpay.htlc.sha3.v1", data)
+			if err := push(digest[:]); err != nil {
+				return ExecResult{GasUsed: gas}, err
+			}
+
+		case OpSHA256:
+			if err := charge(15); err != nil {
+				return ExecResult{GasUsed: gas}, err
+			}
+			data, err := pop()
+			if err != nil {
+				return ExecResult{GasUsed: gas}, err
+			}
+			digest := sha256.Sum256(data)
 			if err := push(digest[:]); err != nil {
 				return ExecResult{GasUsed: gas}, err
 			}

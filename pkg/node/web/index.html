@@ -148,6 +148,16 @@
       </div>
     </div>
   </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>Trustless Cross-Chain HTLC Atomic Swaps (QTP ⇄ USDC / USDT · OpSHA256) <span class="badge" id="swap-count-badge" style="float:right">0 swaps</span></h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Swap ID</th><th>Pair</th><th>EVM Chain</th><th>SHA-256 HashLock</th><th>Refund #</th><th>Status</th><th>Revealed Preimage</th></tr></thead>
+        <tbody id="swap-body"></tbody>
+      </table>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -166,13 +176,14 @@ function showOut(id, txt, isErr) {
 
 async function refresh() {
   try {
-    const [st, blks, props, walResp, vals, vts] = await Promise.all([
+    const [st, blks, props, walResp, vals, vts, swps] = await Promise.all([
       fetch('/api/status').then(r => r.json()),
       fetch('/api/blocks').then(r => r.json()),
       fetch('/api/proposals').then(r => r.json()),
       fetch('/api/wallet', {headers: authHeaders()}),
       fetch('/api/validators').then(r => r.json()),
       fetch('/api/vaults').then(r => r.json()),
+      fetch('/api/swaps').then(r => r.json()),
     ]);
     document.getElementById('st-height').textContent = '#' + st.height;
     document.getElementById('st-root').textContent = 'Poseidon Root: ' + st.state_root.slice(0, 16) + '...';
@@ -239,6 +250,13 @@ async function refresh() {
       const col = v.status === 'ACTIVE' ? 'var(--green)' : 'var(--amber)';
       return `<tr><td>${v.label || '-'}</td><td>${(v.id || '').slice(0, 14)}...</td><td>${v.guardian_threshold}-of-${(v.guardians || []).length} · ${v.delay_blocks} blk</td><td style="color:${col}">${v.status}</td></tr>`;
     }).join('') || '<tr><td colspan="4" style="color:var(--muted)">No timelocked vaults created yet — create one at wallet.quantapay.org</td></tr>';
+
+    document.getElementById('swap-count-badge').textContent = `${swps.count || 0} swaps`;
+    document.getElementById('swap-body').innerHTML = (swps.swaps || []).slice(0, 10).map(s => {
+      const col = s.status === 'CLAIMED' ? 'var(--green)' : (s.status === 'REFUNDED' ? 'var(--muted)' : 'var(--amber)');
+      const pre = s.revealed_preimage ? `<span style="color:var(--green)">${s.revealed_preimage.slice(0, 18)}...</span>` : '<span style="color:var(--muted)">hidden</span>';
+      return `<tr><td>${(s.id || '').slice(0, 12)}...</td><td>${s.qtp_amount} ⇄ ${s.evm_amount || '?'} ${s.evm_token}</td><td>${s.evm_chain}</td><td>0x${(s.hash_lock || '').slice(0, 14)}...</td><td>#${s.refund_height}</td><td style="color:${col}">${s.status}</td><td>${pre}</td></tr>`;
+    }).join('') || '<tr><td colspan="7" style="color:var(--muted)">No cross-chain HTLC swaps yet — initiate one at wallet.quantapay.org → Swap (USDC/USDT)</td></tr>';
   } catch (e) {}
 }
 

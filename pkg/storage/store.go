@@ -15,6 +15,7 @@ import (
 	"pqpay/pkg/pqcrypto"
 	pqruntime "pqpay/pkg/runtime"
 	"pqpay/pkg/staking"
+	"pqpay/pkg/swap"
 	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
 )
@@ -30,6 +31,7 @@ type DiskState struct {
 	Runtime *pqruntime.RuntimeBundle `json:"runtime"`
 	Vaults  *vault.Snapshot          `json:"vaults,omitempty"`
 	Staking *staking.Snapshot        `json:"staking,omitempty"`
+	Swaps   *swap.Snapshot           `json:"swaps,omitempty"`
 }
 
 // Store manages a node's persistent data directory on disk.

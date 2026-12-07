@@ -21,6 +21,7 @@ import (
 	"pqpay/pkg/recovery"
 	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
+	"pqpay/pkg/swap"
 	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
 )
@@ -396,9 +397,134 @@ func jsSignRegisterValidator(_ js.Value, args []js.Value) any {
 	return jsonOK(map[string]any{"request_json": string(b)})
 }
 
+func jsGenerateSwapSecret(_ js.Value, _ []js.Value) any {
+	preimage, hashLock, err := swap.GenerateSecret()
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{
+		"preimage_hex":  "0x" + hex.EncodeToString(preimage[:]),
+		"hash_lock_hex": "0x" + hashLock.Hex(),
+		"hash_lock_raw": hashLock.Hex(),
+	})
+}
+
+func jsSignCreateSwap(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and swapParamsJSON required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	var params struct {
+		Direction        string `json:"direction"`
+		RecipientPKHash  string `json:"recipient_pk_hash"`
+		RecipientAddress string `json:"recipient_address"`
+		QTPAmountAtomic  uint64 `json:"qtp_amount_atomic"`
+		HashLockHex      string `json:"hash_lock_hex"`
+		EVMChain         string `json:"evm_chain"`
+		EVMToken         string `json:"evm_token"`
+		EVMAmount        string `json:"evm_amount"`
+		EVMTokenContract string `json:"evm_token_contract"`
+		EVMHTLCContract  string `json:"evm_htlc_contract"`
+		EVMSwapID        string `json:"evm_swap_id"`
+		RefundBlocks     uint64 `json:"refund_blocks"`
+		Nonce            uint64 `json:"nonce"`
+	}
+	if err := json.Unmarshal([]byte(args[1].String()), &params); err != nil {
+		return jsonErr(fmt.Errorf("parse swap params JSON: %w", err))
+	}
+	rcptPK, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(params.RecipientPKHash), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid recipient_pk_hash: %w", err))
+	}
+	hashLock, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(params.HashLockHex), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid hash_lock_hex: %w", err))
+	}
+	req, err := swap.SignCreateSwap(id, &swap.CreateSwapRequest{
+		Direction:        params.Direction,
+		RecipientPKHash:  rcptPK,
+		RecipientAddress: params.RecipientAddress,
+		QTPAmountAtomic:  params.QTPAmountAtomic,
+		HashLock:         hashLock,
+		EVMChain:         params.EVMChain,
+		EVMToken:         params.EVMToken,
+		EVMAmount:        params.EVMAmount,
+		EVMTokenContract: params.EVMTokenContract,
+		EVMHTLCContract:  params.EVMHTLCContract,
+		EVMSwapID:        params.EVMSwapID,
+		RefundBlocks:     params.RefundBlocks,
+		Nonce:            params.Nonce,
+	})
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignClaimSwap(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, swapIDHex, preimageHex required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	swapID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid swap_id: %w", err))
+	}
+	preHex := strings.TrimPrefix(strings.TrimSpace(strings.ToLower(args[2].String())), "0x")
+	preBytes, err := hex.DecodeString(preHex)
+	if err != nil || len(preBytes) != 32 {
+		return jsonErr(errors.New("preimage must be 64 hex characters (32 bytes)"))
+	}
+	req, err := swap.SignClaimSwap(id, swapID, preBytes)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignRefundSwap(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, swapIDHex, refundHeight required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	swapID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid swap_id: %w", err))
+	}
+	req, err := swap.SignRefundSwap(id, swapID, uint64(args[2].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.5.0-pq-stark")
+	api.Set("version", "0.6.0-pq-stark-htlc")
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))
@@ -412,6 +538,10 @@ func main() {
 	api.Set("signApproveVaultRecovery", js.FuncOf(jsSignApproveVaultRecovery))
 	api.Set("signCancelVaultRecovery", js.FuncOf(jsSignCancelVaultRecovery))
 	api.Set("signRegisterValidator", js.FuncOf(jsSignRegisterValidator))
+	api.Set("generateSwapSecret", js.FuncOf(jsGenerateSwapSecret))
+	api.Set("signCreateSwap", js.FuncOf(jsSignCreateSwap))
+	api.Set("signClaimSwap", js.FuncOf(jsSignClaimSwap))
+	api.Set("signRefundSwap", js.FuncOf(jsSignRefundSwap))
 
 	js.Global().Set("QuantaPayWASM", api)
 

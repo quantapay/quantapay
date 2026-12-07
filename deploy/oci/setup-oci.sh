@@ -67,7 +67,7 @@ systemctl --no-pager status pqpayd || true
 echo ""
 echo "Setup complete! (Hardened mode: RPC bound to 127.0.0.1:8080, wallet requires Bearer token)"
 echo "  1. Access Web Explorer securely via SSH tunnel from your laptop:"
-echo "     ssh -i ~/.ssh/oci_quantapay -o IdentitiesOnly=yes -N -L 8080:127.0.0.1:8080 ubuntu@<OCI_PUBLIC_IP>"
+echo "     ssh -i ~/.ssh/<your_ssh_key> -o IdentitiesOnly=yes -N -L 8080:127.0.0.1:8080 ubuntu@<VM_PUBLIC_IP>"
 echo "     Then open: http://localhost:8080"
 echo "  2. View node logs: sudo journalctl -u pqpayd -f"
 echo "  3. View API Token: sudo grep PQPAY_API_TOKEN /etc/pqpay/pqpayd.env"

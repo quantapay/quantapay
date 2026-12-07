@@ -52,6 +52,12 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/validators/register", withPublicCORS(d.handleRegisterValidator))
 	mux.HandleFunc("/api/validators/unbond", withPublicCORS(d.handleUnbondValidator))
 
+	// Phase 6 public CORS Trustless Cross-Chain HTLC Atomic Swaps (QTP <-> USDC/USDT).
+	mux.HandleFunc("/api/swaps", withPublicCORS(d.handleListSwaps))
+	mux.HandleFunc("/api/swaps/create", withPublicCORS(d.handleCreateSwap))
+	mux.HandleFunc("/api/swaps/claim", withPublicCORS(d.handleClaimSwap))
+	mux.HandleFunc("/api/swaps/refund", withPublicCORS(d.handleRefundSwap))
+
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
 	mux.HandleFunc("/api/wallet/new", d.requireAuth(d.handleNewWallet))
@@ -219,6 +225,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"faucet_amount_qtp":    d.faucet.amountQTP,
 		"faucet_cooldown_sec":  int(d.faucet.cooldown.Seconds()),
 		"vault_count":          len(d.vaults.List()),
+		"swap_count":           len(d.swaps.List()),
 		"active_validators":    len(d.staking.ActiveRoster()),
 		"staking_epoch_blocks": d.staking.Policy().EpochBlocks,
 		"next_staking_epoch":   d.staking.NextEpochBoundary(d.pool.Height()),

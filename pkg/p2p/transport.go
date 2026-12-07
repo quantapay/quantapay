@@ -620,26 +620,26 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		if err := json.Unmarshal(env.Payload, &b); err != nil {
 			return
 		}
-		if !n.markProposalSeen(b.HeaderDigest()) {
-			return
-		}
+		// Always deliver to local BFT handler (supports locked-block re-broadcast after catch-up),
+		// while still deduplicating gossip re-forwarding to prevent broadcast storms.
 		if n.handlers.OnZKProposal != nil {
 			n.handlers.OnZKProposal(&b)
 		}
-		n.broadcastExcept(from, env)
+		if n.markProposalSeen(b.HeaderDigest()) {
+			n.broadcastExcept(from, env)
+		}
 
 	case MsgZKBlockVote:
 		var v zkpool.ZKVote
 		if err := json.Unmarshal(env.Payload, &v); err != nil {
 			return
 		}
-		if !n.markVoteSeen(v.VoteDigest()) {
-			return
-		}
 		if n.handlers.OnZKVote != nil {
 			n.handlers.OnZKVote(&v)
 		}
-		n.broadcastExcept(from, env)
+		if n.markVoteSeen(v.VoteDigest()) {
+			n.broadcastExcept(from, env)
+		}
 	}
 }
 
