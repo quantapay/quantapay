@@ -81,16 +81,13 @@ func TestMnemonicRoundTripAndValidation(t *testing.T) {
 		}
 	}
 
-	// Single-word corruption must fail checksum (or vocabulary check).
+	// Flipping a bit in the final word's 8-bit checksum (keeping the 256-bit seed unchanged)
+	// MUST deterministically fail checksum validation with 0% false-pass probability.
 	var seed [32]byte
 	_, _ = rand.Read(seed[:])
 	words := strings.Fields(EncodeMnemonic(seed))
-	// Swap word 0 and word 1 (or replace word 0 with another valid word).
-	if words[0] == WordList[0] {
-		words[0] = WordList[1]
-	} else {
-		words[0] = WordList[0]
-	}
+	lastIdx := wordToIndex[words[23]]
+	words[23] = WordList[lastIdx^1]
 	if _, err := DecodeMnemonic(strings.Join(words, " ")); err == nil {
 		t.Fatalf("expected checksum error on mutated mnemonic, got nil")
 	}

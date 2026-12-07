@@ -208,6 +208,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"peer_count":           d.net.PeerCount(),
 		"p2p_addr":             d.net.Addr(),
 		"pq_tls_curve":         curveName,
+		"zk_tree_depth":        stark.ZKTreeDepth,
+		"p2p_dos_guard":        d.net.GuardStats(),
 		"mempool_size":         memSize,
 		"validator":            d.cfg.Validator || selfInRoster,
 		"validator_id":         selfValID,

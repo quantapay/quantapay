@@ -325,15 +325,15 @@
         <div class="card">
           <div class="card-icon ic-emerald">ZK</div>
           <h3>100% Mandatory Goldilocks zk-STARKs</h3>
-          <p>Pure hash-based zero-knowledge proofs over the 64-bit Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with F<sub>p&sup2;</sub> 128-bit DEEP-ALI + FRI security and Poseidon commitments. Every transaction is shielded by default — zero opt-out transparent leak.</p>
-          <span class="spec-pill">~250ms Prove · ~11ms Verify · No Trusted Setup</span>
+          <p>Pure hash-based zero-knowledge proofs over the 64-bit Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with F<sub>p&sup2;</sub> 128-bit DEEP-ALI + FRI security and depth-32 Poseidon trees (<strong>4.29B shielded notes</strong>). Every transaction is shielded by default.</p>
+          <span class="spec-pill">Depth-32 · ~9.2ms Verify · No Trusted Setup</span>
         </div>
 
         <div class="card">
           <div class="card-icon ic-violet">TOR</div>
-          <h3>Tor v3 <code>.onion</code> P2P &amp; Dandelion++</h3>
-          <p>Built-in pure-Go RFC 1928 <strong>Tor SOCKS5</strong> dialer (<code>--tor-proxy</code> / <code>--tor-all</code>) enables anonymous hidden-service peers alongside <strong>Dandelion++</strong> stem/fluff transaction routing and 1-byte <strong>ViewTag</strong> 256&times; fast wallet scanning.</p>
-          <span class="spec-pill">qtpzk1... Shielded Stealth Addresses</span>
+          <h3>Tor v3 <code>.onion</code>, Dandelion++ &amp; DoS Guard</h3>
+          <p>Built-in pure-Go RFC 1928 <strong>Tor SOCKS5</strong> dialer (<code>--tor-proxy</code> / <code>--tor-all</code>), <strong>Dandelion++</strong> stem/fluff routing, per-peer rate limiting with invalid-STARK auto-banning, and 1-byte <strong>ViewTag</strong> 256&times; fast wallet scanning.</p>
+          <span class="spec-pill">qtpzk1... Stealth · Per-Peer P2P DoS Shield</span>
         </div>
 
         <div class="card">

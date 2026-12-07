@@ -157,7 +157,7 @@
     </p>
     <div class="eq">p = 2^64 - 2^32 + 1 = 0xFFFFFFFF00000001   |   Extension Field: F_{p^2} = F_p[u] / (u^2 - 7)</div>
     <p>
-      Each shielded note commitment and spend nullifier is computed inside a width-8, 30-round Poseidon-Goldilocks sponge (<span class="mono">x^7</span> S-box, Cauchy MDS matrix) stored in a depth-16 Merkle accumulator:
+      Each shielded note commitment and spend nullifier is computed inside a width-8, 30-round Poseidon-Goldilocks sponge (<span class="mono">x^7</span> S-box, Cauchy MDS matrix) stored in a depth-32 Merkle accumulator (<strong>4,294,967,296</strong> shielded note capacity):
     </p>
     <div class="eq">
       Commitment = Poseidon(Value, AssetID, Blinding_0, Blinding_1, OwnerPK)<br/>
@@ -168,14 +168,14 @@
     <ul>
       <li><strong>Zero-Knowledge Soundness:</strong> 128-bit challenge sampling over <span class="mono">F_{p^2}</span>, DEEP-ALI out-of-domain evaluation, FRI blowup factor 16 (rate 1/4), 40 Merkle queries, and degree-44 random polynomial blinding.</li>
       <li><strong>In-Circuit Guarantees:</strong> Simultaneously proves 56-bit value non-negativity (blocking Goldilocks wraparound inflation), <span class="mono">OwnerPK</span> ownership, Merkle membership against a valid recent state anchor, exact <span class="mono">Nullifier</span> derivation, strict input/output value + fee conservation, and Fiat-Shamir Signature-of-Knowledge binding over <span class="mono">TxSigHash</span>.</li>
-      <li><strong>Block Proof Aggregation:</strong> Multi-transaction proofs share a single amortized FRI commitment, reducing per-transaction proof overhead from 160 KB (single tx) down to <strong>28.5 KB/tx</strong> at 8-tx aggregation.</li>
+      <li><strong>Block Proof Aggregation:</strong> Multi-transaction proofs share a single amortized FRI commitment, amortizing depth-32 proof overhead cleanly across bundled spends (181 KB single binary proof).</li>
     </ul>
 
     <h2 id="s4">4. 2-Phase ML-DSA-65 BFT, Permissionless Staking &amp; Tor P2P</h2>
     <ul>
       <li><strong>Stake-Weighted 2-Phase BFT (<span class="mono">Prevote &rarr; 2/3 Bonded-Stake Polka &rarr; Commit QC</span>):</strong> Block proposers and <span class="mono">QuorumCert</span> thresholds weight strictly by bonded <span class="mono">QTP</span> stake (<span class="mono">&lceil;2S/3&rceil;</span>), so splitting stake across dozens of Sybil validators yields zero extra voting power. Strict 1-commit-per-height safety (<span class="mono">committedHeight[h]</span>) prevents forks while enabling rapid failover.</li>
       <li><strong>On-Chain zk-STARK Bond Locking, Churn Limits &amp; 50% Slashing (<span class="mono">pkg/staking</span>):</strong> Mainnet validator registration requires a verified Goldilocks zk-STARK <span class="mono">BondTx</span> locking real <span class="mono">QTP</span> into the protocol's unspendable <span class="mono">StakingEscrowAddress</span>, bounded by per-epoch activation churn limits, a Day-1 bootstrap guard, a Top-64 stake auction, and automatic <strong>50% equivocation slashing</strong>.</li>
-      <li><strong>Native Tor v3 <span class="mono">.onion</span> P2P &amp; Dandelion++:</strong> A pure-Go RFC 1928 SOCKS5 dialer (<span class="mono">--tor-proxy</span> / <span class="mono">--tor-all</span>) lets validators peer over Tor v3 hidden services without exposing clearnet IPs. Transactions propagate via randomized Dandelion++ stem hops with disjoint <span class="mono">seenStem</span> / <span class="mono">seenFluff</span> filters before global gossip.</li>
+      <li><strong>Native Tor v3 <span class="mono">.onion</span> P2P, Dandelion++ &amp; Per-Peer DoS Guard:</strong> A pure-Go RFC 1928 SOCKS5 dialer (<span class="mono">--tor-proxy</span> / <span class="mono">--tor-all</span>) lets validators peer over Tor v3 hidden services without exposing clearnet IPs. Transactions propagate via randomized Dandelion++ stem hops with per-peer token-bucket rate limits, invalid-STARK non-amplification, bounded concurrent STARK verification, and strike-based auto-banning.</li>
       <li><strong>Paginated &amp; Verified Snapshot Fast-Sync:</strong> Peers synchronize over <span class="mono">X25519MLKEM768</span> TLS 1.3 using 50-block bounded pages. Joining nodes behind historical retention verify the tip block's 2/3 <span class="mono">ML-DSA-65</span> QuorumCert and deterministically rebuild the full Poseidon Merkle tree to prove <span class="mono">rebuiltRoot == tip.NewRoot</span> before streaming live blocks.</li>
     </ul>
 
@@ -222,7 +222,7 @@
       5. Mandatory timelock window before activation.
     </div>
     <p>
-      <strong>Chamber 1</strong> executes private quadratic voting via a 1024-row Goldilocks zk-STARK circuit proving <span class="mono">w&sup2; &le; v</span> (via a 56-bit range proof on <span class="mono">v &minus; w&sup2;</span>) against the proposal's historical snapshot Merkle root, using domain-separated <span class="mono">VoteNullifier</span>s completely disjoint from spend nullifiers. <strong>Chamber 2</strong> (a 1-person-1-vote ML-DSA-87 Citizen Veto Council) can veto harmful upgrades during the timelock window. Passed upgrades hot-swap the active runtime parameters and Crypto-Agility Registry automatically at <span class="mono">ActivationHeight</span> without halting or forking the chain.
+      <strong>Chamber 1</strong> executes private quadratic voting via a 2048-row depth-32 Goldilocks zk-STARK circuit proving <span class="mono">w&sup2; &le; v</span> (via a 56-bit range proof on <span class="mono">v &minus; w&sup2;</span>) against the proposal's historical snapshot Merkle root, using domain-separated <span class="mono">VoteNullifier</span>s completely disjoint from spend nullifiers. <strong>Chamber 2</strong> (a 1-person-1-vote ML-DSA-87 Citizen Veto Council) can veto harmful upgrades during the timelock window. Passed upgrades hot-swap the active runtime parameters and Crypto-Agility Registry automatically at <span class="mono">ActivationHeight</span> without halting or forking the chain.
     </p>
 
     <h2 id="s9">9. Empirical Benchmarks, Reproducible Builds &amp; Live Verification</h2>
@@ -230,8 +230,8 @@
       <thead><tr><th>Workload / Guarantee</th><th>Measured Result</th><th>Environment</th></tr></thead>
       <tbody>
         <tr><td>Parallel Phase 1 UTXO Verification</td><td class="mono">23,068 TPS</td><td>24-core x86_64 Go 1.27</td></tr>
-        <tr><td>Single 1-in/2-out Goldilocks zk-STARK</td><td class="mono">~250 ms prove · ~11 ms verify · 160 KB</td><td>Pure Go (zero CGO/assembly)</td></tr>
-        <tr><td>8-tx Aggregated Block STARK</td><td class="mono">228 KB total (28.5 KB / tx)</td><td>Shared FRI commitment</td></tr>
+        <tr><td>Single 1-in/2-out Depth-32 Goldilocks zk-STARK</td><td class="mono">~474 ms prove · ~9.2 ms verify · 181 KB</td><td>Pure Go (4.29B note capacity)</td></tr>
+        <tr><td>4-tx Aggregated Depth-32 Block STARK</td><td class="mono">2.07 s prove · ~29 ms verify</td><td>Shared FRI commitment</td></tr>
         <tr><td>BFT Failover &amp; Race Verification</td><td class="mono">19/19 packages + 25/25 failover stress</td><td><span class="mono">go test -race</span></td></tr>
         <tr><td>Deterministic Reproducible Releases</td><td class="mono">Bit-for-bit SHA-256 parity</td><td><span class="mono">-trimpath -buildvcs=false -buildid=</span></td></tr>
         <tr><td>Air-Gapped Single-File Wallet</td><td class="mono">2.06 MB self-contained HTML + WASM</td><td>Works 100% offline with Wi-Fi off</td></tr>

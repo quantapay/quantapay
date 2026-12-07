@@ -15,7 +15,9 @@ const (
 	// MaxQuadraticVoteWeight = 2^28 - 1 so w^2 < 2^56 << ModP (impossible to wrap).
 	MaxQuadraticVoteWeight uint64 = (1 << 28) - 1
 
-	voteTraceHeight = 1024
+	voteRemStart    = spendRows         // 1184 at depth 32 (672 at depth 16)
+	voteRemWire     = voteRemStart + 63 // 1247 (Bal updates at 1248)
+	voteTraceHeight = 2048              // smallest power-of-2 > voteRemWire+1
 )
 
 // VoteChoice represents a private ballot option.
@@ -70,7 +72,7 @@ type VoteAIR struct {
 	Public VotePublicInputs
 }
 
-// NewVoteAIR validates public inputs and creates the 1024-row quadratic voting AIR.
+// NewVoteAIR validates public inputs and creates the 2048-row depth-32 quadratic voting AIR.
 func NewVoteAIR(pub VotePublicInputs) (*VoteAIR, error) {
 	if pub.ProposalID == 0 {
 		return nil, errors.New("proposal ID must be > 0")
@@ -107,7 +109,7 @@ func (a *VoteAIR) PublicInputsBytes() []byte {
 func (a *VoteAIR) BoundaryConstraints() []BoundaryConstraint {
 	wSq := a.Public.VoteWeight * a.Public.VoteWeight
 	bcs := make([]BoundaryConstraint, 0, 14)
-	// Bal starts at 0, receives +v at row 64, subtracts rem=(v - w^2) at row 736 -> MUST equal w^2!
+	// Bal starts at 0, receives +v at row 64, subtracts rem=(v - w^2) at row voteRemWire+1 -> MUST equal w^2!
 	bcs = append(bcs,
 		BoundaryConstraint{Col: colBal, Row: 0, Value: Zero},
 		BoundaryConstraint{Col: colBal, Row: voteTraceHeight - 1, Value: NewElem(wSq)},
@@ -115,8 +117,8 @@ func (a *VoteAIR) BoundaryConstraints() []BoundaryConstraint {
 	for j := 0; j < 4; j++ {
 		bcs = append(bcs,
 			BoundaryConstraint{Col: colS0 + 4 + j, Row: 0, Value: DomainPKDigest[j]},
-			BoundaryConstraint{Col: colS0 + j, Row: 607, Value: a.Public.SnapshotRoot[j]},
-			BoundaryConstraint{Col: colS0 + j, Row: 669, Value: a.Public.VoteNullifier[j]},
+			BoundaryConstraint{Col: colS0 + j, Row: merkleRootOffset, Value: a.Public.SnapshotRoot[j]},
+			BoundaryConstraint{Col: colS0 + j, Row: nfOutOffset, Value: a.Public.VoteNullifier[j]},
 		)
 	}
 	return bcs
@@ -157,16 +159,16 @@ func (a *VoteAIR) PeriodicColumns() [][]Elem {
 	cols[perHoldS03][94] = One
 	cols[perResetAcc][95] = One
 
-	for r := 0; r < 607; r++ {
+	for r := 0; r < merkleRootOffset; r++ {
 		cols[perHoldKey][r] = One
 	}
-	for r := 95; r < 607; r++ {
+	for r := merkleStartOffset; r < merkleRootOffset; r++ {
 		cols[perHoldCarry][r] = One
 	}
 
-	// [95..607]: Depth-16 Merkle path against SnapshotRoot.
+	// [merkleStartOffset..merkleRootOffset]: Depth-32 Merkle path against SnapshotRoot.
 	for lvl := 0; lvl < ZKTreeDepth; lvl++ {
-		lvlBase := 95 + lvl*32
+		lvlBase := merkleStartOffset + lvl*32
 		cols[perMerkleSwap][lvlBase] = One
 		cols[perMerklePow2][lvlBase] = NewElem(uint64(1) << lvl)
 		markPoseidonBlock(cols, lvlBase+1)
@@ -177,27 +179,27 @@ func (a *VoteAIR) PeriodicColumns() [][]Elem {
 		cols[perHoldAcc][lvlBase+31] = One
 	}
 
-	// [607..669]: 2-block VoteNullifier sponge absorbing (leafIndex, ProposalID, VoteNullifierDomainTag).
-	cols[perWireNf1][607] = One
-	cols[perHoldAcc][607] = One
-	markPoseidonBlock(cols, 608)
-	for r := 608; r < 638; r++ {
+	// [merkleRootOffset..nfOutOffset]: 2-block VoteNullifier sponge absorbing (leafIndex, ProposalID, VoteNullifierDomainTag).
+	cols[perWireNf1][merkleRootOffset] = One
+	cols[perHoldAcc][merkleRootOffset] = One
+	markPoseidonBlock(cols, nfBlock1Start)
+	for r := nfBlock1Start; r < nfBlock2Wire; r++ {
 		cols[perHoldAcc][r] = One
 	}
-	cols[perWireNf2][638] = One
-	markPoseidonBlock(cols, 639)
+	cols[perWireNf2][nfBlock2Wire] = One
+	markPoseidonBlock(cols, nfBlock2Start)
 
-	// [672..735]: 56-bit non-negativity range proof of rem = v - VoteWeight^2!
-	cols[perResetAcc][672] = One
+	// [voteRemStart..voteRemWire]: 56-bit non-negativity range proof of rem = v - VoteWeight^2!
+	cols[perResetAcc][voteRemStart] = One
 	for r := 0; r < MaxShieldedValueBits; r++ {
-		cols[perValStep][672+r] = One
+		cols[perValStep][voteRemStart+r] = One
 	}
 	for r := MaxShieldedValueBits; r < 63; r++ {
-		cols[perHoldAcc][672+r] = One
+		cols[perHoldAcc][voteRemStart+r] = One
 	}
-	// Row 735 -> 736: subtract rem from Bal (v - rem == VoteWeight^2!).
-	cols[perWireOutCm][735] = One
-	cols[perHoldBal][735] = Zero
+	// Row voteRemWire -> voteRemWire+1: subtract rem from Bal (v - rem == VoteWeight^2!).
+	cols[perWireOutCm][voteRemWire] = One
+	cols[perHoldBal][voteRemWire] = Zero
 
 	return cols
 }
@@ -380,8 +382,8 @@ func ProveQuadraticVote(
 		trace[c] = make([]Elem, voteTraceHeight)
 	}
 
-	// Fill constant SpendKey across 0..607.
-	for r := 0; r <= 607; r++ {
+	// Fill constant SpendKey across 0..merkleRootOffset.
+	for r := 0; r <= merkleRootOffset; r++ {
 		for j := 0; j < 4; j++ {
 			trace[colKey0+j][r] = w.SpendKey[j]
 		}
@@ -409,13 +411,13 @@ func ProveQuadraticVote(
 		}
 	}
 
-	// Bal = 0 through row 63, +v from row 64..735, then -rem = w^2 from row 736..1023.
+	// Bal = 0 through row 63, +v from row 64..voteRemWire, then -rem = w^2 from row voteRemWire+1..voteTraceHeight-1.
 	valElem := NewElem(w.Value)
 	wSqElem := NewElem(wSq)
-	for r := 64; r <= 735; r++ {
+	for r := 64; r <= voteRemWire; r++ {
 		trace[colBal][r] = valElem
 	}
-	for r := 736; r < voteTraceHeight; r++ {
+	for r := voteRemWire + 1; r < voteTraceHeight; r++ {
 		trace[colBal][r] = wSqElem
 	}
 
@@ -426,20 +428,20 @@ func ProveQuadraticVote(
 	}
 	cmState := fillPoseidonTrace(trace, 64, initCm)
 	cmDigest := Digest{cmState[0], cmState[1], cmState[2], cmState[3]}
-	for r := 95; r <= 607; r++ {
+	for r := merkleStartOffset; r <= merkleRootOffset; r++ {
 		for j := 0; j < 4; j++ {
 			trace[colCar0+j][r] = cmDigest[j]
 		}
 	}
 	for j := 0; j < 4; j++ {
-		trace[colS0+j][95] = cmDigest[j]
+		trace[colS0+j][merkleStartOffset] = cmDigest[j]
 	}
 
-	// [95..607]: 16 Merkle levels.
+	// [merkleStartOffset..merkleRootOffset]: ZKTreeDepth (32) Merkle levels.
 	curHash := cmDigest
 	idxAcc := Zero
 	for lvl := 0; lvl < ZKTreeDepth; lvl++ {
-		lvlBase := 95 + lvl*32
+		lvlBase := merkleStartOffset + lvl*32
 		dirBit := Elem((w.MerklePath.LeafIndex >> uint(lvl)) & 1)
 		sib := w.MerklePath.Siblings[lvl]
 		trace[colBit][lvlBase] = dirBit
@@ -466,33 +468,33 @@ func ProveQuadraticVote(
 			trace[colS0+j][lvlBase+32] = curHash[j]
 		}
 	}
-	trace[colAcc][607] = idxAcc
+	trace[colAcc][merkleRootOffset] = idxAcc
 
-	// [608..669]: VoteNullifier sponge.
+	// [nfBlock1Start..nfOutOffset]: VoteNullifier sponge.
 	var nf1 [PoseidonWidth]Elem
 	copy(nf1[0:4], w.SpendKey[:])
 	copy(nf1[4:8], cmDigest[:])
-	mid := fillPoseidonTrace(trace, 608, nf1)
-	for r := 608; r <= 638; r++ {
+	mid := fillPoseidonTrace(trace, nfBlock1Start, nf1)
+	for r := nfBlock1Start; r <= nfBlock2Wire; r++ {
 		trace[colAcc][r] = idxAcc
 	}
 	nf2 := mid
 	nf2[0] = nf2[0].Add(idxAcc)
 	nf2[1] = nf2[1].Add(NewElem(proposalID))
 	nf2[2] = nf2[2].Add(VoteNullifierDomainTag)
-	_ = fillPoseidonTrace(trace, 639, nf2)
+	_ = fillPoseidonTrace(trace, nfBlock2Start, nf2)
 
-	// [672..735]: 56-bit non-negativity range proof of rem = v - w^2.
+	// [voteRemStart..voteRemWire]: 56-bit non-negativity range proof of rem = v - w^2.
 	remAcc := Zero
 	for r := 0; r < MaxShieldedValueBits; r++ {
 		shift := uint(MaxShieldedValueBits - 1 - r)
 		b := Elem((rem >> shift) & 1)
-		trace[colBit][672+r] = b
-		trace[colAcc][672+r] = remAcc
+		trace[colBit][voteRemStart+r] = b
+		trace[colAcc][voteRemStart+r] = remAcc
 		remAcc = remAcc.Add(remAcc).Add(b)
 	}
 	for r := MaxShieldedValueBits; r <= 63; r++ {
-		trace[colAcc][672+r] = remAcc
+		trace[colAcc][voteRemStart+r] = remAcc
 	}
 
 	starkProof, err := Prove(air, trace)

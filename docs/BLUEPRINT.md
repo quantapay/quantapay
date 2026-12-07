@@ -62,16 +62,16 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 post-quantum, zero-knowledge cryp
 ### 2.2 Transparent Goldilocks zk-STARK Engine (`pkg/stark`, `pkg/zkpool`)
 - **Base Field:** Goldilocks prime $p = 2^{64} - 2^{32} + 1$ (`0xFFFFFFFF00000001`), enabling fast native radix-2 NTTs.
 - **Extension Field:** $\mathbb{F}_{p^2} = \mathbb{F}_p[u]/(u^2 - 7)$ providing 128-bit algebraic soundness for Fiat-Shamir challenges.
-- **Algebraic Hash:** Width-8, 30-round Poseidon-Goldilocks ($x^7$ S-box, Cauchy MDS matrix) for depth-16 shielded Merkle trees.
+- **Algebraic Hash:** Width-8, 30-round Poseidon-Goldilocks ($x^7$ S-box, Cauchy MDS matrix) for depth-32 shielded Merkle trees (**4,294,967,296** shielded notes) with automatic cryptographic depth-16 → depth-32 snapshot migration.
 - **FRI & Zero-Knowledge Blinding:** Blowup factor `16` (rate `1/4`), `40` Merkle queries, degree-44 random trace blinding, DEEP-ALI out-of-domain checks, compact binary codec.
-- **35-Constraint `ShieldedAIR`:** Proves 56-bit non-negative value ranges, `OwnerPK` ownership, Merkle membership against a valid recent anchor, exact `Nullifier = Poseidon(SpendKey, Commitment, LeafIndex)`, strict value + fee conservation, and Signature-of-Knowledge binding over `TxSigHash`.
+- **35-Constraint `ShieldedAIR`:** Proves 56-bit non-negative value ranges, `OwnerPK` ownership, depth-32 Merkle membership against a valid recent anchor, exact `Nullifier = Poseidon(SpendKey, Commitment, LeafIndex)`, strict value + fee conservation, and Signature-of-Knowledge binding over `TxSigHash`.
 - **Measured Performance:**
-  - Single 1-in/2-out zk-STARK: **~250 ms prove / ~11 ms verify / 160 KB** binary proof.
-  - 8-tx Block Aggregated STARK: **228 KB total (28.5 KB/tx)**.
+  - Single 1-in/2-out Depth-32 zk-STARK: **~474 ms prove / ~9.2 ms verify / 181 KB** binary proof.
+  - 4-tx Aggregated Depth-32 Block STARK: **2.07 s prove / ~29 ms verify**.
   - Parallel Phase 1 UTXO Verification: **23,068 TPS** (24-core x86_64).
 
-### 2.3 P2P Synchronization & Dandelion++ (`pkg/p2p`, `pkg/node`)
-- **Dandelion++ Stem/Fluff Routing:** Transactions route privately along randomized stem hops before global fluff broadcast. Separate `seenStem` and `seenFluff` filters eliminate stem-cycle blackholes.
+### 2.3 P2P Synchronization, DoS Guard & Dandelion++ (`pkg/p2p`, `pkg/node`)
+- **Dandelion++ Stem/Fluff Routing & Per-Peer DoS Guard:** Transactions route privately along randomized stem hops before global fluff broadcast. Per-peer traffic-class token buckets, per-message payload size ceilings (`<= 2 MiB` ZK tx), pre-relay zk-STARK validation (zero invalid-STARK amplification), bounded concurrent STARK verification slots, bounded `seen*` dedup maps, and decaying misbehavior strike auto-bans protect validators without ever throttling honest BFT consensus.
 - **Paginated Catch-Up Sync:** `MsgZKSyncReq` / `MsgZKSyncResp` streams up to **50 blocks** (or 4 MiB) per frame with `has_more` pipelining and batch persistence (1 disk `fsync` per batch).
 - **Verified State Snapshot Fast-Sync:** When a new node joins behind a pruned peer's retained 64-block window, the peer transmits its `PoolSnapshot`. The joining node verifies the tip block's `ML-DSA-65` signature and deterministically rebuilds the entire Poseidon Merkle tree from all outputs to prove `rebuiltRoot == tip.NewRoot` before streaming live blocks.
 

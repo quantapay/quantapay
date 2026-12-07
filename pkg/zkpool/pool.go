@@ -1603,6 +1603,8 @@ func (p *ZKPool) Snapshot() *PoolSnapshot {
 
 // RestoreFromSnapshot deterministically rebuilds the Poseidon Merkle tree, anchor window,
 // and nullifier set from disk, verifying cryptographic root integrity on load.
+// It also seamlessly migrates verified legacy v0.6-v0.7 depth-16 snapshots to depth-32
+// (4.29B shielded notes) without losing any outputs, nullifiers, or balances.
 func RestoreFromSnapshot(policy monetary.Policy, founderAddr *ZKAddress, snap *PoolSnapshot) (*ZKPool, error) {
 	if snap == nil {
 		return NewZKPool(policy, founderAddr), nil
@@ -1618,15 +1620,23 @@ func RestoreFromSnapshot(policy monetary.Policy, founderAddr *ZKAddress, snap *P
 		}
 		p.outputs = append(p.outputs, rec)
 	}
+	migratedFromLegacyDepth := false
 	if p.tree.Root() != snap.StateRoot {
-		return nil, fmt.Errorf("corrupted disk snapshot: rebuilt root %s != saved root %s",
-			p.tree.Root().Short(), snap.StateRoot.Short())
+		if p.tree.Size() <= (uint64(1)<<stark.LegacyZKTreeDepth) &&
+			p.tree.SubtreeRootAt(stark.LegacyZKTreeDepth) == snap.StateRoot {
+			migratedFromLegacyDepth = true
+		} else {
+			return nil, fmt.Errorf("corrupted disk snapshot: rebuilt root %s != saved root %s",
+				p.tree.Root().Short(), snap.StateRoot.Short())
+		}
 	}
 	for _, nf := range snap.Nullifiers {
 		p.nullifiers[nf] = struct{}{}
 	}
-	for _, anc := range snap.AnchorQueue {
-		p.recordAnchorLocked(anc)
+	if !migratedFromLegacyDepth {
+		for _, anc := range snap.AnchorQueue {
+			p.recordAnchorLocked(anc)
+		}
 	}
 	p.recordAnchorLocked(p.tree.Root())
 	p.height = snap.Height
@@ -1669,6 +1679,9 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot) error {
 	rebuilt, err := RestoreFromSnapshot(p.policy, p.founderAddr, snap)
 	if err != nil {
 		return err
+	}
+	if rebuilt.tree.Root() != snap.StateRoot {
+		return errors.New("remote snapshot root does not match current depth-32 Merkle tree")
 	}
 	p.tree = rebuilt.tree
 	p.nullifiers = rebuilt.nullifiers

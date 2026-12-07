@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"strings"
@@ -90,6 +91,10 @@ type Handlers struct {
 	OnTx                func(tx *ledger.Transaction, fromStem bool)
 	OnBlock             func(b *ledger.Block)
 	OnVote              func(v *consensus.Vote)
+	// ValidateZKTx, when non-nil, verifies an incoming ZKTransaction BEFORE it is
+	// admitted or relayed via Dandelion++ (preventing invalid-STARK amplification).
+	// Returns (admit, penaltyStrikes, reason).
+	ValidateZKTx        func(tx *zkpool.ZKTransaction) (admit bool, penalty int, reason string)
 	OnZKTx              func(tx *zkpool.ZKTransaction, fromStem bool)
 	OnZKBlock           func(b *zkpool.ZKBlock)
 	OnZKSyncReq         func(afterHeight uint64) []*zkpool.ZKBlock
@@ -159,6 +164,7 @@ type Node struct {
 	tlsClientCfg *tls.Config
 	listener     net.Listener
 	handlers     Handlers
+	guard        *peerGuard
 
 	mu          sync.RWMutex
 	peers       map[pqcrypto.Hash]*peerConn
@@ -213,9 +219,10 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		validatorID:  consensus.ValidatorID(id),
 		tlsServerCfg: serverCfg,
 		tlsClientCfg: clientCfg,
-		listener:     ln,
-		handlers:     handlers,
-		peers:        make(map[pqcrypto.Hash]*peerConn),
+		listener:      ln,
+		handlers:      handlers,
+		guard:         newPeerGuard(DefaultRateLimitConfig()),
+		peers:         make(map[pqcrypto.Hash]*peerConn),
 		seenStem:      make(map[pqcrypto.Hash]struct{}),
 		seenFluff:     make(map[pqcrypto.Hash]struct{}),
 		seenBlocks:    make(map[pqcrypto.Hash]struct{}),
@@ -326,6 +333,10 @@ func (n *Node) acceptLoop() {
 			_ = rawConn.Close()
 			continue
 		}
+		if n.guard.isIPBanned(rawConn.RemoteAddr().String(), time.Now()) || n.PeerCount() >= n.guard.maxPeers() {
+			_ = rawConn.Close()
+			continue
+		}
 		n.wg.Add(1)
 		go func(c *tls.Conn) {
 			defer n.wg.Done()
@@ -400,6 +411,10 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		_ = conn.Close()
 		return errors.New("refusing self-connection")
 	}
+	if n.guard.isPeerBanned(remoteAuth.PeerID, time.Now()) {
+		_ = conn.Close()
+		return errors.New("peer is temporarily banned for misbehavior")
+	}
 	if remoteAuth.Sig == nil || pqcrypto.PubKeyHash(remoteAuth.Sig) != remoteAuth.PeerID {
 		_ = conn.Close()
 		return errors.New("peer auth pubkey hash mismatch")
@@ -426,6 +441,11 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		_ = existing
 		return nil
 	}
+	if len(n.peers) >= n.guard.maxPeers() {
+		n.mu.Unlock()
+		_ = conn.Close()
+		return errors.New("max peer connections reached")
+	}
 	n.peers[pc.id] = pc
 	n.mu.Unlock()
 
@@ -449,6 +469,14 @@ func (n *Node) readLoop(pc *peerConn) {
 		env, err := readEnvelope(pc.conn)
 		if err != nil {
 			return
+		}
+		allowed, banned, reason := n.guard.allowFrame(pc.id, pc.addr, env.Type, len(env.Payload), time.Now())
+		if !allowed {
+			if banned {
+				log.Printf("[p2p] BANNED peer %s (%s)", pc.id.Short(), reason)
+				return
+			}
+			continue
 		}
 		n.handleEnvelope(pc.id, env)
 	}
@@ -529,17 +557,31 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 	case MsgZKTxStem:
 		var tx zkpool.ZKTransaction
 		if err := json.Unmarshal(env.Payload, &tx); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKTxStem payload", false)
 			return
 		}
 		txID := pqcrypto.Hash(tx.SigHash())
-		firstStem, alreadyFluffed := n.recordStem(txID)
+		alreadyStem, alreadyFluffed := n.peekTxSeen(txID)
 		if alreadyFluffed {
 			return
 		}
-		if !firstStem {
+		if alreadyStem {
 			if n.markFluffSeen(txID) {
 				n.broadcastExcept(pqcrypto.Hash{}, &Envelope{Type: MsgZKTxFluff, Payload: env.Payload})
 			}
+			return
+		}
+		if n.handlers.ValidateZKTx != nil {
+			admit, penalty, reason := n.handlers.ValidateZKTx(&tx)
+			if penalty > 0 {
+				n.recordPeerMisbehavior(from, penalty, reason, penalty >= StrikeInvalidSTARK)
+			}
+			if !admit {
+				return
+			}
+		}
+		firstStem, fluffedNow := n.recordStem(txID)
+		if fluffedNow || !firstStem {
 			return
 		}
 		if n.handlers.OnZKTx != nil {
@@ -558,9 +600,23 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 	case MsgZKTxFluff:
 		var tx zkpool.ZKTransaction
 		if err := json.Unmarshal(env.Payload, &tx); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKTxFluff payload", false)
 			return
 		}
 		txID := pqcrypto.Hash(tx.SigHash())
+		alreadyStem, alreadyFluffed := n.peekTxSeen(txID)
+		if alreadyFluffed {
+			return
+		}
+		if !alreadyStem && n.handlers.ValidateZKTx != nil {
+			admit, penalty, reason := n.handlers.ValidateZKTx(&tx)
+			if penalty > 0 {
+				n.recordPeerMisbehavior(from, penalty, reason, penalty >= StrikeInvalidSTARK)
+			}
+			if !admit {
+				return
+			}
+		}
 		firstFluff, firstOverall := n.recordFluff(txID)
 		if !firstFluff {
 			return
@@ -866,6 +922,14 @@ func (n *Node) shouldContinueStem() bool {
 	return int(r.Int64()) < n.stemProbPct
 }
 
+func (n *Node) peekTxSeen(id pqcrypto.Hash) (seenStem bool, seenFluff bool) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	_, seenStem = n.seenStem[id]
+	_, seenFluff = n.seenFluff[id]
+	return seenStem, seenFluff
+}
+
 func (n *Node) recordStem(id pqcrypto.Hash) (firstStem bool, alreadyFluffed bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -874,6 +938,9 @@ func (n *Node) recordStem(id pqcrypto.Hash) (firstStem bool, alreadyFluffed bool
 	}
 	if _, ok := n.seenStem[id]; ok {
 		return false, false
+	}
+	if len(n.seenStem) >= maxSeenEntries {
+		n.seenStem = make(map[pqcrypto.Hash]struct{})
 	}
 	n.seenStem[id] = struct{}{}
 	return true, false
@@ -885,6 +952,9 @@ func (n *Node) markFluffSeen(id pqcrypto.Hash) bool {
 	if _, ok := n.seenFluff[id]; ok {
 		return false
 	}
+	if len(n.seenFluff) >= maxSeenEntries {
+		n.seenFluff = make(map[pqcrypto.Hash]struct{})
+	}
 	n.seenFluff[id] = struct{}{}
 	return true
 }
@@ -894,6 +964,9 @@ func (n *Node) recordFluff(id pqcrypto.Hash) (firstFluff bool, firstOverall bool
 	defer n.mu.Unlock()
 	if _, ok := n.seenFluff[id]; ok {
 		return false, false
+	}
+	if len(n.seenFluff) >= maxSeenEntries {
+		n.seenFluff = make(map[pqcrypto.Hash]struct{})
 	}
 	n.seenFluff[id] = struct{}{}
 	_, wasStem := n.seenStem[id]
@@ -906,6 +979,9 @@ func (n *Node) markBlockSeen(id pqcrypto.Hash) bool {
 	if _, ok := n.seenBlocks[id]; ok {
 		return false
 	}
+	if len(n.seenBlocks) >= maxSeenEntries {
+		n.seenBlocks = make(map[pqcrypto.Hash]struct{})
+	}
 	n.seenBlocks[id] = struct{}{}
 	return true
 }
@@ -916,6 +992,9 @@ func (n *Node) markProposalSeen(id pqcrypto.Hash) bool {
 	if _, ok := n.seenProposals[id]; ok {
 		return false
 	}
+	if len(n.seenProposals) >= maxSeenEntries {
+		n.seenProposals = make(map[pqcrypto.Hash]struct{})
+	}
 	n.seenProposals[id] = struct{}{}
 	return true
 }
@@ -925,6 +1004,9 @@ func (n *Node) markVoteSeen(id pqcrypto.Hash) bool {
 	defer n.mu.Unlock()
 	if _, ok := n.seenVotes[id]; ok {
 		return false
+	}
+	if len(n.seenVotes) >= maxSeenEntries {
+		n.seenVotes = make(map[pqcrypto.Hash]struct{})
 	}
 	n.seenVotes[id] = struct{}{}
 	return true

@@ -14,14 +14,21 @@ const (
 	// MaxShieldedValue = 2^56 - 1 (~720 million PQP in atomic units, >34x the 21M cap).
 	MaxShieldedValue uint64 = (1 << MaxShieldedValueBits) - 1
 
-	// Row geometry per spend & output gadget (aligned to clean 32-row Poseidon blocks).
+	// Row geometry per spend & output gadget (aligned to clean 32-row Poseidon blocks,
+	// parameterized dynamically by ZKTreeDepth = 32):
 	// Spend gadget:
-	//   [0..63]    : 56-bit value range proof + StealthOwner = Poseidon(SpendKey, SharedSecret)
-	//   [64..95]   : NoteCommitment = Poseidon(v, 0, Blinding, StealthOwner) -> saved to Carry
-	//   [96..607]  : 16 Merkle levels * 32 rows/level (each: 1 swap + 30 Poseidon + 1 copy)
-	//   [608..671] : 2-block Poseidon sponge Nullifier(SpendKey, NoteCommitment, leafIndex)
-	spendRows  = 672
-	outputRows = 96
+	//   [0..63]         : 56-bit value range proof + StealthOwner = Poseidon(SpendKey, SharedSecret)
+	//   [64..95]        : NoteCommitment = Poseidon(v, 0, Blinding, StealthOwner) -> saved to Carry
+	//   [95..1119]      : ZKTreeDepth (32) Merkle levels * 32 rows/level (each: 1 swap + 30 Poseidon + 1 copy)
+	//   [1120..1183]    : 2-block Poseidon sponge Nullifier(SpendKey, NoteCommitment, leafIndex) -> out at 1181
+	merkleStartOffset = 95
+	merkleRootOffset  = merkleStartOffset + ZKTreeDepth*32 // 1119 at depth 32 (607 at depth 16)
+	nfBlock1Start     = merkleRootOffset + 1               // 1120
+	nfBlock2Wire      = merkleRootOffset + 31              // 1150
+	nfBlock2Start     = merkleRootOffset + 32              // 1151
+	nfOutOffset       = merkleRootOffset + 62              // 1181
+	spendRows         = merkleRootOffset + 65              // 1184 (37 * 32)
+	outputRows        = 96
 
 	// Trace column layout (27 columns total).
 	colS0    = 0  // S[0..7]   : Poseidon state (cols 0..7)
@@ -29,7 +36,7 @@ const (
 	colKey0  = 16 // Key[0..3] : Secret SpendKey (cols 16..19)
 	colCar0  = 20 // Carry[0..3]: Saved NoteCommitment (cols 20..23)
 	colBit   = 24 // Binary bit (value range bit or Merkle dir bit)
-	colAcc   = 25 // 56-bit value accumulator or 16-bit leafIndex accumulator
+	colAcc   = 25 // 56-bit value accumulator or 32-bit leafIndex accumulator
 	colBal   = 26 // Running shielded balance accumulator (0 -> PublicFee)
 	colCount = 27
 
@@ -155,13 +162,13 @@ func (a *ShieldedAIR) BoundaryConstraints() []BoundaryConstraint {
 	)
 
 	// Each spend pins:
-	//   - S[4..7] at row base      == DomainPKDigest (canonical OwnerPK = Poseidon(SpendKey, DomainPK))
-	//   - S[0..3] at row base+607  == AnchorRoots[s]
-	//   - S[0..3] at row base+669  == Nullifiers[s]
+	//   - S[4..7] at row base                    == DomainPKDigest (canonical OwnerPK = Poseidon(SpendKey, DomainPK))
+	//   - S[0..3] at row base+merkleRootOffset   == AnchorRoots[s]
+	//   - S[0..3] at row base+nfOutOffset        == Nullifiers[s]
 	for s := 0; s < numSpends; s++ {
 		base := s * spendRows
-		rootRow := base + 96 + ZKTreeDepth*32 - 1 // base + 607
-		nfRow := base + 669
+		rootRow := base + merkleRootOffset
+		nfRow := base + nfOutOffset
 		for j := 0; j < 4; j++ {
 			bcs = append(bcs,
 				BoundaryConstraint{Col: colS0 + 4 + j, Row: base, Value: DomainPKDigest[j]},
@@ -240,52 +247,45 @@ func (a *ShieldedAIR) PeriodicColumns() [][]Elem {
 		cols[perHoldS03][base+94] = One
 		cols[perResetAcc][base+95] = One
 
-		// Keep SpendKey constant from base+0 through base+607, and Carry constant from base+95 through base+607.
-		for r := 0; r < 607; r++ {
+		// Keep SpendKey constant from base+0 through base+merkleRootOffset, and Carry constant from base+95 through base+merkleRootOffset.
+		for r := 0; r < merkleRootOffset; r++ {
 			cols[perHoldKey][base+r] = One
 		}
-		for r := 95; r < 607; r++ {
+		for r := merkleStartOffset; r < merkleRootOffset; r++ {
 			cols[perHoldCarry][base+r] = One
 		}
 
-		// [base+95 .. base+607]: 16 Merkle levels (each 32 rows: swap at lvlBase, Poseidon at lvlBase+1..+30, hold/copy at lvlBase+31).
-		// Note: level 0 starts swapping at base+95 -> Poseidon runs base+96..base+125 -> parent at base+126 -> holdS03 at base+126 -> level 1 swaps at base+127!
-		// Wait: align cleanly! Let level `lvl` start at `lvlBase = base + 95 + lvl*32`:
-		//   lvlBase        : merkleSwap (swaps S[0..3]/S[4..7] into lvlBase+1, updates Acc += Bit * 2^lvl)
-		//   lvlBase+1..+30 : 30 Poseidon rounds -> parent lands in S[0..3] at lvlBase+31!
-		//   lvlBase+31     : IS the next level's swap row (for lvl < 15) OR the final Merkle Root row base+607 (for lvl == 15)!
-		// Check: base + 95 + 15*32 + 31 = base + 95 + 480 + 31 = base + 606!
-		// Let's hold Acc through the 30 Poseidon rows (lvlBase+1 .. lvlBase+30) and hold root 1 row to base+607!
+		// [base+merkleStartOffset .. base+merkleRootOffset]: ZKTreeDepth (32) Merkle levels
+		// (each 32 rows: swap at lvlBase, Poseidon at lvlBase+1..+30, copy parent at lvlBase+31 -> lvlBase+32).
 		for lvl := 0; lvl < ZKTreeDepth; lvl++ {
-			lvlBase := base + 95 + lvl*32
+			lvlBase := base + merkleStartOffset + lvl*32
 			cols[perMerkleSwap][lvlBase] = One
 			cols[perMerklePow2][lvlBase] = NewElem(uint64(1) << lvl)
 			markPoseidonBlock(cols, lvlBase+1) // rows lvlBase+1..lvlBase+30 -> parent at lvlBase+31
 			for r := 1; r <= 30; r++ {
 				cols[perHoldAcc][lvlBase+r] = One
 			}
-			// Copy parent from lvlBase+31 -> lvlBase+32 (which is next lvlBase, or base+607 for lvl==15!).
+			// Copy parent from lvlBase+31 -> lvlBase+32 (next lvlBase, or base+merkleRootOffset for last level).
 			cols[perHoldS03][lvlBase+31] = One
 			cols[perHoldAcc][lvlBase+31] = One
 		}
-		// Check final row after lvl=15: lvlBase=base+95+480=base+575 -> +31 = base+606 -> copied to base+607!
-		// So row base+607 holds AnchorRoot in S[0..3] and exact 16-bit leafIndex in Acc!
+		// Row base+merkleRootOffset holds AnchorRoot in S[0..3] and exact ZKTreeDepth-bit leafIndex in Acc.
 
-		// Row base+607 -> base+608: wire Nullifier sponge block 1 (Key -> S'[0..3], Carry -> S'[4..7], hold Acc).
-		cols[perWireNf1][base+607] = One
-		cols[perHoldAcc][base+607] = One
+		// Row base+merkleRootOffset -> base+nfBlock1Start: wire Nullifier sponge block 1 (Key -> S'[0..3], Carry -> S'[4..7], hold Acc).
+		cols[perWireNf1][base+merkleRootOffset] = One
+		cols[perHoldAcc][base+merkleRootOffset] = One
 
-		// [base+608 .. base+637]: Nullifier sponge block 1 (30 rounds -> mid at base+638).
-		markPoseidonBlock(cols, base+608)
-		for r := 608; r < 638; r++ {
+		// [base+nfBlock1Start .. base+nfBlock2Wire-1]: Nullifier sponge block 1 (30 rounds -> mid at base+nfBlock2Wire).
+		markPoseidonBlock(cols, base+nfBlock1Start)
+		for r := nfBlock1Start; r < nfBlock2Wire; r++ {
 			cols[perHoldAcc][base+r] = One
 		}
 
-		// Row base+638 -> base+639: absorb leafIndex & NullifierDomainTag into S[0..1].
-		cols[perWireNf2][base+638] = One
+		// Row base+nfBlock2Wire -> base+nfBlock2Start: absorb leafIndex & NullifierDomainTag into S[0..1].
+		cols[perWireNf2][base+nfBlock2Wire] = One
 
-		// [base+639 .. base+668]: Nullifier sponge block 2 (30 rounds -> final Nullifier at base+669).
-		markPoseidonBlock(cols, base+639)
+		// [base+nfBlock2Start .. base+nfOutOffset-1]: Nullifier sponge block 2 (30 rounds -> final Nullifier at base+nfOutOffset).
+		markPoseidonBlock(cols, base+nfBlock2Start)
 	}
 
 	outStart := numSpends * spendRows
@@ -526,8 +526,8 @@ func ProveShielded(
 	for s, sp := range spends {
 		base := s * spendRows
 
-		// Fill constant SpendKey[0..3] across base..base+607.
-		for r := 0; r <= 607; r++ {
+		// Fill constant SpendKey[0..3] across base..base+merkleRootOffset.
+		for r := 0; r <= merkleRootOffset; r++ {
 			for j := 0; j < 4; j++ {
 				trace[colKey0+j][base+r] = sp.SpendKey[j]
 			}
@@ -574,21 +574,21 @@ func ProveShielded(
 		cmState := fillPoseidonTrace(trace, base+64, initCm)
 		cmDigest := Digest{cmState[0], cmState[1], cmState[2], cmState[3]}
 
-		// Save NoteCommitment to Carry[0..3] across base+95..base+607 and place leaf in S[0..3] at base+95.
-		for r := 95; r <= 607; r++ {
+		// Save NoteCommitment to Carry[0..3] across base+merkleStartOffset..base+merkleRootOffset and place leaf in S[0..3].
+		for r := merkleStartOffset; r <= merkleRootOffset; r++ {
 			for j := 0; j < 4; j++ {
 				trace[colCar0+j][base+r] = cmDigest[j]
 			}
 		}
 		for j := 0; j < 4; j++ {
-			trace[colS0+j][base+95] = cmDigest[j]
+			trace[colS0+j][base+merkleStartOffset] = cmDigest[j]
 		}
 
-		// Fill 16 Merkle levels from base+95 to base+607.
+		// Fill ZKTreeDepth Merkle levels from base+merkleStartOffset to base+merkleRootOffset.
 		curHash := cmDigest
 		idxAcc := Zero
 		for lvl := 0; lvl < ZKTreeDepth; lvl++ {
-			lvlBase := base + 95 + lvl*32
+			lvlBase := base + merkleStartOffset + lvl*32
 			dirBit := Elem((sp.MerklePath.LeafIndex >> uint(lvl)) & 1)
 			sib := sp.MerklePath.Siblings[lvl]
 
@@ -614,26 +614,26 @@ func ProveShielded(
 			for r := 1; r <= 31; r++ {
 				trace[colAcc][lvlBase+r] = idxAcc
 			}
-			// Copy parent to lvlBase+32 (next level swap row, or final AnchorRoot row base+607!).
+			// Copy parent to lvlBase+32 (next level swap row, or final AnchorRoot row base+merkleRootOffset).
 			for j := 0; j < 4; j++ {
 				trace[colS0+j][lvlBase+32] = curHash[j]
 			}
 		}
-		trace[colAcc][base+607] = idxAcc
+		trace[colAcc][base+merkleRootOffset] = idxAcc
 
-		// Fill 2-block Poseidon sponge Nullifier in base+608..base+669.
+		// Fill 2-block Poseidon sponge Nullifier in base+nfBlock1Start..base+nfOutOffset.
 		var nf1In [PoseidonWidth]Elem
 		copy(nf1In[0:4], sp.SpendKey[:])
 		copy(nf1In[4:8], cmDigest[:])
-		nfMid := fillPoseidonTrace(trace, base+608, nf1In)
-		for r := 608; r <= 638; r++ {
+		nfMid := fillPoseidonTrace(trace, base+nfBlock1Start, nf1In)
+		for r := nfBlock1Start; r <= nfBlock2Wire; r++ {
 			trace[colAcc][base+r] = idxAcc
 		}
 
 		nf2In := nfMid
 		nf2In[0] = nf2In[0].Add(idxAcc)
 		nf2In[1] = nf2In[1].Add(NullifierDomainTag)
-		_ = fillPoseidonTrace(trace, base+639, nf2In)
+		_ = fillPoseidonTrace(trace, base+nfBlock2Start, nf2In)
 	}
 
 	outStart := len(spends) * spendRows

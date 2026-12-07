@@ -194,16 +194,16 @@
       <p><span class="mono">pkg/stark</span> · <span class="mono">pkg/zkpool</span></p>
       <ul>
         <li>100% mandatory shielded (p = 2<sup>64</sup>&minus;2<sup>32</sup>+1)</li>
-        <li>35-constraint ShieldedAIR + 30r Poseidon</li>
-        <li>~250ms prove · ~11ms verify · 28.5 KB/tx</li>
+        <li>Depth-32 Poseidon (4.29B shielded notes)</li>
+        <li>~474ms prove · ~9.2ms verify · 181 KB</li>
       </ul>
     </div>
     <div class="card">
       <h3>3. 2-Phase BFT, Staking &amp; Tor P2P</h3>
       <p><span class="mono">pkg/node</span> · <span class="mono">pkg/staking</span> · <span class="mono">pkg/p2p</span></p>
       <ul>
-        <li>Rotating ML-DSA-65 BFT + 50% slashing</li>
-        <li>Pure-Go Tor v3 .onion SOCKS5 + Dandelion++</li>
+        <li>Stake-weighted ML-DSA-65 BFT + 50% slash</li>
+        <li>Tor v3 .onion SOCKS5 + Dandelion++ + DoS Guard</li>
         <li>50-blk paginated + verified snapshot sync</li>
       </ul>
     </div>
