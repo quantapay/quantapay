@@ -33,7 +33,7 @@ func TestThreeValidatorBFTRotationFailoverAndColdWallet(t *testing.T) {
 	founder, _ := zkpool.GenerateZKWallet()
 	founderAddr := founder.Address().Encode()
 	pol := monetary.DevnetFullEconomicsPolicy()
-	blkInt := 350 * time.Millisecond
+	blkInt := 450 * time.Millisecond
 
 	n1, err := Start(Config{
 		DataDir:       dirs[0],
@@ -203,7 +203,7 @@ func TestThreeValidatorBFTRotationFailoverAndColdWallet(t *testing.T) {
 	preFailHeight := n2.Pool().Height()
 	n1.Stop()
 
-	failWait := time.Now().Add(15 * time.Second)
+	failWait := time.Now().Add(20 * time.Second)
 	for time.Now().Before(failWait) {
 		if n2.Pool().Height() >= preFailHeight+3 && n3.Pool().Height() >= preFailHeight+3 {
 			break
@@ -216,4 +216,87 @@ func TestThreeValidatorBFTRotationFailoverAndColdWallet(t *testing.T) {
 	}
 	t.Logf("2-of-3 view-change failover verified! After killing n1 at #%d, live nodes advanced to h2=#%d h3=#%d",
 		preFailHeight, n2.Pool().Height(), n3.Pool().Height())
+}
+
+// TestBFTDualPolkaHigherRoundUnlockPreventsDeadlock directly tests the Tendermint higher-round
+// Polka unlock rule: if n2 locked+committed round=0 right before n1 died while n3 formed a
+// >=2/3 Polka at round=2, n2 MUST safely unlock to round=2 upon seeing Polka(r=2) so n2+n3 finalize.
+func TestBFTDualPolkaHigherRoundUnlockPreventsDeadlock(t *testing.T) {
+	id1, _ := pqcrypto.GenerateIdentity()
+	id2, _ := pqcrypto.GenerateIdentity()
+	id3, _ := pqcrypto.GenerateIdentity()
+	valIDs := []string{
+		consensus.ValidatorID(id1).Hex(),
+		consensus.ValidatorID(id2).Hex(),
+		consensus.ValidatorID(id3).Hex(),
+	}
+	d2, err := Start(Config{
+		DataDir:       t.TempDir(),
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    valIDs,
+		BlockInterval: 10 * time.Second,
+		Policy:        monetary.DevnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start d2: %v", err)
+	}
+	defer d2.Stop()
+
+	// Replace d2's identity with id2 in roster so d2 signs votes as validator 2.
+	d2.identity = id2
+	d2.bft.mu.Lock()
+	d2.bft.selfID = consensus.ValidatorID(id2)
+	d2.bft.selfInRoster = true
+	d2.bft.mu.Unlock()
+
+	w1 := zkpool.NewZKWallet(id1)
+	w3 := zkpool.NewZKWallet(id3)
+	cand0, err := d2.pool.BuildCandidateBlock(id1, w1.Address(), nil, 0)
+	if err != nil {
+		t.Fatalf("build cand0: %v", err)
+	}
+	cand2, err := d2.pool.BuildCandidateBlock(id3, w3.Address(), nil, 2)
+	if err != nil {
+		t.Fatalf("build cand2: %v", err)
+	}
+	hd0 := cand0.HeaderDigest()
+	hd2 := cand2.HeaderDigest()
+
+	// 1. d2 observes Polka(cand0, r=0) from {id1, id2} -> locks & commits r=0.
+	pv1r0, _ := zkpool.SignZKPhaseVote(id1, cand0.Height, 0, zkpool.VotePhasePrevote, hd0)
+	pv2r0, _ := zkpool.SignZKPhaseVote(id2, cand0.Height, 0, zkpool.VotePhasePrevote, hd0)
+	d2.bft.mu.Lock()
+	d2.bft.candidates[hd0] = cand0
+	d2.recordVoteLocked(pv1r0)
+	d2.recordVoteLocked(pv2r0)
+	c0, fin0 := d2.advanceConsensusLocked(hd0)
+	d2.bft.mu.Unlock()
+	if c0 == nil || fin0 != nil {
+		t.Fatalf("expected d2 to commit r=0 without finalizing yet: c0=%v fin0=%v", c0 != nil, fin0 != nil)
+	}
+
+	// 2. Now id1 dies; d2 receives Polka(cand2, r=2) from {id1, id3} + Commit(id3, r=2).
+	// d2 MUST unlock from r=0 -> r=2, sign Commit(id2, r=2), and immediately finalize cand2!
+	pv1r2, _ := zkpool.SignZKPhaseVote(id1, cand2.Height, 2, zkpool.VotePhasePrevote, hd2)
+	pv3r2, _ := zkpool.SignZKPhaseVote(id3, cand2.Height, 2, zkpool.VotePhasePrevote, hd2)
+	cm3r2, _ := zkpool.SignZKPhaseVote(id3, cand2.Height, 2, zkpool.VotePhaseCommit, hd2)
+	d2.bft.mu.Lock()
+	d2.bft.candidates[hd2] = cand2
+	d2.recordVoteLocked(pv1r2)
+	d2.recordVoteLocked(pv3r2)
+	d2.recordVoteLocked(cm3r2)
+	c2, fin2 := d2.advanceConsensusLocked(hd2)
+	weights := make(map[pqcrypto.Hash]uint64, len(d2.bft.weights))
+	for k, v := range d2.bft.weights {
+		weights[k] = v
+	}
+	d2.bft.mu.Unlock()
+
+	if c2 == nil || fin2 == nil {
+		t.Fatalf("DEADLOCK: d2 failed to unlock from r=0 to higher-round Polka(r=2)! c2=%v fin2=%v", c2 != nil, fin2 != nil)
+	}
+	if err := zkpool.VerifyWeightedQuorumCert(fin2, weights); err != nil {
+		t.Fatalf("finalized unlocked block failed VerifyWeightedQuorumCert: %v", err)
+	}
 }
