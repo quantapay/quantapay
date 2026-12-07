@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,11 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/status", withPublicCORS(d.handleStatus))
 	mux.HandleFunc("/api/blocks", withPublicCORS(d.handleBlocks))
 	mux.HandleFunc("/api/proposals", withPublicCORS(d.handleProposals))
+
+	// Public cold-wallet / web-wallet light-client endpoints (encrypted outputs & client-proved zk-STARK broadcast).
+	mux.HandleFunc("/api/outputs", withPublicCORS(d.handleOutputs))
+	mux.HandleFunc("/api/nullifiers/check", withPublicCORS(d.handleCheckNullifiers))
+	mux.HandleFunc("/api/tx/submit", withPublicCORS(d.handleSubmitRawTx))
 
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
@@ -63,7 +69,8 @@ func (d *Daemon) startRPC() error {
 func withPublicCORS(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -139,6 +146,23 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	d.mu.Unlock()
 
 	pol := d.pool.Policy()
+	d.bft.mu.Lock()
+	bftEnabled := d.bft.enabled()
+	rosterHex := make([]string, len(d.bft.roster))
+	for i, id := range d.bft.roster {
+		rosterHex[i] = id.Hex()
+	}
+	quorumReq := d.bft.quorum
+	equivs := d.bft.equivocations
+	selfValID := d.bft.selfID.Hex()
+	selfInRoster := d.bft.selfInRoster
+	d.bft.mu.Unlock()
+
+	consensusMode := "Single-Validator"
+	if bftEnabled {
+		consensusMode = fmt.Sprintf("Multi-Validator BFT (%d/%d ML-DSA-65 QC)", quorumReq, len(rosterHex))
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"brand":                "QuantaPay",
 		"ticker":               monetary.Ticker,
@@ -152,13 +176,18 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"fee_vault_qtp":        monetary.FormatQTP(d.pool.FeeVaultBalance()),
 		"max_supply":           pol.MaxSupply,
 		"max_supply_qtp":       monetary.FormatQTP(pol.MaxSupply),
-		"founder_stream_rule":  "Zcash Epoch-0 20% (=10% total over 4y, 0% pre-mine)",
+		"founder_stream_rule":  "90% Validators / 10% Founder lifetime (80/20 per block in Years 0-4, 0% forever Yr 4+)",
 		"fee_smoothing_rule":   fmt.Sprintf("%d%% immediate tip / %d%% smoothed vault (%.2f%%/block)", pol.FeeImmediateBps/100, (10000-pol.FeeImmediateBps)/100, float64(pol.FeeVaultReleaseBps)/100.0),
 		"peer_count":           d.net.PeerCount(),
 		"p2p_addr":             d.net.Addr(),
 		"pq_tls_curve":         curveName,
 		"mempool_size":         memSize,
-		"validator":            d.cfg.Validator,
+		"validator":            d.cfg.Validator || selfInRoster,
+		"validator_id":         selfValID,
+		"consensus_mode":       consensusMode,
+		"validator_set":        rosterHex,
+		"quorum_required":      quorumReq,
+		"equivocations":        equivs,
 		"uptime_sec":           int(time.Since(d.started).Seconds()),
 		"runtime_version":      rt.Version,
 		"runtime_name":         rt.Name,
@@ -173,8 +202,11 @@ func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	blocks := d.pool.RecentBlocks(20)
 	type blockDTO struct {
 		Height        uint64 `json:"height"`
+		Round         uint64 `json:"round"`
 		Timestamp     string `json:"timestamp"`
 		NewRoot       string `json:"new_root"`
+		Proposer      string `json:"proposer"`
+		QuorumVotes   int    `json:"quorum_votes"`
 		TxCount       int    `json:"tx_count"`
 		ValidatorPay  string `json:"validator_pay"`
 		FounderPay    string `json:"founder_pay"`
@@ -184,8 +216,11 @@ func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	for _, b := range blocks {
 		out = append(out, blockDTO{
 			Height:        b.Height,
+			Round:         b.Round,
 			Timestamp:     time.Unix(b.TimestampUnix, 0).UTC().Format(time.RFC3339),
 			NewRoot:       b.NewRoot.Short(),
+			Proposer:      b.ProposerPKHash.Short(),
+			QuorumVotes:   len(b.QuorumCert),
 			TxCount:       len(b.Txs),
 			ValidatorPay:  monetary.FormatQTP(b.ValidatorPay),
 			FounderPay:    monetary.FormatQTP(b.FounderPay),
@@ -193,6 +228,121 @@ func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"blocks": out})
+}
+
+// handleOutputs serves paginated public encrypted shielded outputs for standalone cold wallets.
+func (d *Daemon) handleOutputs(w http.ResponseWriter, r *http.Request) {
+	var since uint64
+	if s := r.URL.Query().Get("since"); s != "" {
+		v, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid since parameter"})
+			return
+		}
+		since = v
+	}
+	limit := 500
+	if l := r.URL.Query().Get("limit"); l != "" {
+		v, err := strconv.Atoi(l)
+		if err == nil && v > 0 {
+			if v > 2000 {
+				v = 2000
+			}
+			limit = v
+		}
+	}
+
+	all := d.pool.OutputsSince(since)
+	hasMore := false
+	page := all
+	if len(page) > limit {
+		page = page[:limit]
+		hasMore = true
+	}
+	nextSince := since
+	if len(page) > 0 {
+		nextSince = page[len(page)-1].LeafIndex + 1
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"height":     d.pool.Height(),
+		"state_root": d.pool.Root().Hex(),
+		"min_tx_fee": d.host.ActiveRuntime().MinTxFee,
+		"next_since": nextSince,
+		"has_more":   hasMore,
+		"outputs":    page,
+	})
+}
+
+// handleCheckNullifiers reports whether requested nullifier digests are already spent on-chain.
+func (d *Daemon) handleCheckNullifiers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	var req struct {
+		Nullifiers []stark.Digest `json:"nullifiers"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
+		return
+	}
+	if len(req.Nullifiers) > 1000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max 1000 nullifiers per request"})
+		return
+	}
+	spent := make(map[string]bool, len(req.Nullifiers))
+	for _, nf := range req.Nullifiers {
+		spent[nf.Hex()] = d.pool.HasNullifier(nf)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spent": spent})
+}
+
+// handleSubmitRawTx accepts a client-proved (cold wallet) Goldilocks zk-STARK transaction
+// permissionlessly, verifies it, and diffuses it via Dandelion++.
+func (d *Daemon) handleSubmitRawTx(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	// Rate-limit public raw STARK verification to protect node CPU (max 20/min).
+	now := time.Now()
+	d.submitMu.Lock()
+	cutoff := now.Add(-time.Minute)
+	kept := d.submitTimes[:0]
+	for _, ts := range d.submitTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= 20 {
+		d.submitTimes = kept
+		d.submitMu.Unlock()
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "raw tx submit rate limit exceeded (max 20/min)"})
+		return
+	}
+	d.submitTimes = append(kept, now)
+	d.submitMu.Unlock()
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var tx zkpool.ZKTransaction
+	if err := json.NewDecoder(r.Body).Decode(&tx); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ZKTransaction JSON"})
+		return
+	}
+	if err := d.SubmitRawZKTransaction(&tx); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	sh := tx.SigHash()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "submitted_via_dandelion",
+		"tx_sighash": hex.EncodeToString(sh[:]),
+		"nullifiers": len(tx.Nullifiers),
+		"outputs":    len(tx.OutCommitments),
+		"proof_kb":   math.Round(float64(len(tx.ProofBytes))/102.4) / 10.0,
+		"fee_atomic": tx.Fee,
+	})
 }
 
 func (d *Daemon) handleWallet(w http.ResponseWriter, r *http.Request) {

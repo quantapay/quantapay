@@ -6,6 +6,11 @@
 /dist/
 *.tar.gz
 *.zip
+wallet-web/*.wasm
+wallet-web/wasm_exec.js
+wallet-web/quantapay-wallet-offline.html
+wallet-web/SHA256SUMS.txt
+quantapay-wallet*.json
 
 # Node runtime state & secrets (NEVER commit!)
 pqpay-data/

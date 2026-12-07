@@ -31,6 +31,8 @@ func main() {
 	switch os.Args[1] {
 	case "keygen":
 		runKeygen()
+	case "wallet":
+		runWalletCmd(os.Args[2:])
 	case "devnet":
 		runDevnet(os.Args[2:])
 	case "contracts":
@@ -53,6 +55,7 @@ func usage() {
 	fmt.Println("pqpay — Lightweight Post-Quantum Zero-Knowledge Private Cryptocurrency")
 	fmt.Println("Usage:")
 	fmt.Println("  pqpay keygen                              Generate ML-DSA-87 + ML-KEM-1024 wallet")
+	fmt.Println("  pqpay wallet <init|address|balance|send>  Standalone self-custody cold wallet CLI")
 	fmt.Println("  pqpay devnet [--validators=5] [--txs=15]  Run live PQ TLS 1.3 Snowman devnet")
 	fmt.Println("  pqpay contracts                           Run live multi-node Escrow + HTLC + Private Token demo")
 	fmt.Println("  pqpay zk                                  Run Phase 2 full zero-knowledge STARK private payment demo")

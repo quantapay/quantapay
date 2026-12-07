@@ -23,16 +23,17 @@ import (
 	"pqpay/pkg/zkpool"
 )
 
-// Config configures a standalone pqpayd node instance (local, Docker, or OCI VM).
+// Config configures a standalone pqpayd node instance (local, Docker, or OCI/GCP VM).
 type Config struct {
 	DataDir       string
 	P2PListen     string
 	RPCListen     string
 	Peers         []string
 	Validator     bool
+	Validators    []string // Optional multi-validator ML-DSA-65 ValidatorID hex roster for rotating-leader BFT
 	BlockInterval time.Duration
-	FounderAddr   string // Optional "pqzk1..." address for Epoch-0 20% Zcash-style founder stream
-	APIToken      string // Optional Bearer token protecting mutating RPC endpoints
+	FounderAddr   string // Optional "qtpzk1..." address for Epoch-0 20% Zcash-style founder stream
+	APIToken      string // Optional Bearer token protecting wallet & admin RPC endpoints
 	Policy        monetary.Policy
 	TimelockBlks  uint64
 }
@@ -48,9 +49,12 @@ type Daemon struct {
 	gov      *governance.Engine
 	net      *p2p.Node
 	httpSrv  *http.Server
+	bft      *bftState
 
 	mu            sync.Mutex
 	syncMu        sync.Mutex
+	submitMu      sync.Mutex
+	submitTimes   []time.Time
 	mempool       map[pqcrypto.Hash]*zkpool.ZKTransaction
 	proposalTrees map[uint64]*stark.PoseidonTree
 	started       time.Time
@@ -140,6 +144,11 @@ func Start(cfg Config) (*Daemon, error) {
 
 	_, _ = w.Scan(pool)
 
+	bft, err := parseValidatorRoster(cfg.Validators, id)
+	if err != nil {
+		return nil, err
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
 		cfg:           cfg,
@@ -149,6 +158,7 @@ func Start(cfg Config) (*Daemon, error) {
 		pool:          pool,
 		host:          host,
 		gov:           gov,
+		bft:           bft,
 		mempool:       make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
 		proposalTrees: make(map[uint64]*stark.PoseidonTree),
 		started:       time.Now(),
@@ -174,6 +184,12 @@ func Start(cfg Config) (*Daemon, error) {
 		OnZKSyncSnapshot: func(snap *zkpool.PoolSnapshot) {
 			d.handleRemoteSnapshot(snap)
 		},
+		OnZKProposal: func(b *zkpool.ZKBlock) {
+			d.handleRemoteProposal(b)
+		},
+		OnZKVote: func(v *zkpool.ZKVote) {
+			d.handleRemoteVote(v)
+		},
 	})
 	if err != nil {
 		cancel()
@@ -182,10 +198,11 @@ func Start(cfg Config) (*Daemon, error) {
 	d.net = netNode
 
 	if createdKey {
-		log.Printf("[pqpayd] Generated new post-quantum identity in %s (SpendPKHash=%s)", cfg.DataDir, id.SpendPKHash.Short())
+		log.Printf("[pqpayd] Generated new post-quantum identity in %s (SpendPKHash=%s, ValidatorID=%s)",
+			cfg.DataDir, id.SpendPKHash.Short(), bft.selfID.Hex())
 	} else {
-		log.Printf("[pqpayd] Loaded existing post-quantum identity (SpendPKHash=%s, Height=%d, Root=%s)",
-			id.SpendPKHash.Short(), pool.Height(), pool.Root().Short())
+		log.Printf("[pqpayd] Loaded existing post-quantum identity (SpendPKHash=%s, ValidatorID=%s, Height=%d, Root=%s)",
+			id.SpendPKHash.Short(), bft.selfID.Hex(), pool.Height(), pool.Root().Short())
 	}
 
 	if cfg.RPCListen != "" {
@@ -202,14 +219,24 @@ func Start(cfg Config) (*Daemon, error) {
 		go d.peerSyncLoop(ctx)
 	}
 
-	// Validator block production loop.
-	if cfg.Validator {
+	// Consensus block production loop: multi-validator rotating BFT takes priority over single-validator mode.
+	if d.bft.enabled() {
+		log.Printf("[pqpayd] Multi-Validator BFT ACTIVE | roster=%d validators | quorum=%d | selfInRoster=%v",
+			len(d.bft.roster), d.bft.quorum, d.bft.selfInRoster)
+		if d.bft.selfInRoster {
+			d.wg.Add(1)
+			go d.bftLoop(ctx)
+		}
+	} else if cfg.Validator {
 		d.wg.Add(1)
 		go d.validatorLoop(ctx)
 	}
 
 	return d, nil
 }
+
+// ValidatorID returns this node's ML-DSA-65 consensus validator identifier.
+func (d *Daemon) ValidatorID() pqcrypto.Hash { return d.bft.selfID }
 
 // P2PAddr returns the actual bound P2P address (useful when listening on :0 in tests).
 func (d *Daemon) P2PAddr() string { return d.net.Addr() }
@@ -306,13 +333,22 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
 		return
 	}
+	if d.bft.enabled() {
+		if err := zkpool.VerifyQuorumCert(b, d.bft.rosterSet, d.bft.quorum); err != nil {
+			log.Printf("[pqpayd] Rejected remote block #%d without valid ML-DSA-65 QuorumCert: %v", b.Height, err)
+			return
+		}
+	}
 	if err := d.pool.ApplyReplicatedBlock(b); err != nil {
 		log.Printf("[pqpayd] Rejected remote block #%d: %v", b.Height, err)
 		return
 	}
 	d.onBlockCommitted(b)
-	log.Printf("[pqpayd] Synced remote block #%d | txs=%d | root=%s",
-		b.Height, len(b.Txs), b.NewRoot.Short())
+	d.bft.mu.Lock()
+	d.bft.resetForHeightLocked(b.Height)
+	d.bft.mu.Unlock()
+	log.Printf("[pqpayd] Synced remote block #%d | proposer=%s | QC=%d | txs=%d | root=%s",
+		b.Height, b.ProposerPKHash.Short(), len(b.QuorumCert), len(b.Txs), b.NewRoot.Short())
 }
 
 func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
@@ -345,6 +381,9 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 	if applied > 0 {
 		_, _ = d.wallet.Scan(d.pool)
 		d.persistLocked()
+		d.bft.mu.Lock()
+		d.bft.resetForHeightLocked(newHeight)
+		d.bft.mu.Unlock()
 		log.Printf("[pqpayd] Synced batch of %d blocks -> Height #%d | root=%s | more=%v",
 			applied, newHeight, newRoot.Short(), hasMore)
 	}
@@ -371,8 +410,32 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 	}
 	_, _ = d.wallet.Scan(d.pool)
 	d.persistLocked()
+	d.bft.mu.Lock()
+	d.bft.resetForHeightLocked(d.pool.Height())
+	d.bft.mu.Unlock()
 	log.Printf("[pqpayd] Fast-synced verified state snapshot -> Height #%d | outputs=%d | root=%s",
 		d.pool.Height(), len(snap.Outputs), d.pool.Root().Short())
+}
+
+// SubmitRawZKTransaction validates a client-proved (cold wallet) Goldilocks zk-STARK
+// transaction and gossips it across the PQ TLS 1.3 mesh via Dandelion++.
+func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
+	if tx == nil {
+		return errors.New("nil transaction")
+	}
+	minFee := d.host.ActiveRuntime().MinTxFee
+	if tx.Fee < minFee {
+		return fmt.Errorf("fee %d below active minimum %d", tx.Fee, minFee)
+	}
+	if err := d.pool.VerifyZKTransaction(tx); err != nil {
+		return fmt.Errorf("zk-STARK verification failed: %w", err)
+	}
+	id := pqcrypto.Hash(tx.SigHash())
+	d.mu.Lock()
+	d.mempool[id] = tx
+	d.mu.Unlock()
+	_ = d.net.SubmitZKTxDandelion(tx)
+	return nil
 }
 
 // ProduceBlockNow immediately produces, broadcasts, and persists one block (used by validator loop & tests).

@@ -2,7 +2,7 @@
 
 **Lightweight, Post-Quantum, Zero-Knowledge Private Digital Cash**
 
-[Website](https://quantapay.org) · [Technical Whitepaper v1.0](https://quantapay.org/whitepaper.html) · [Live Testnet Explorer](https://explorer.quantapay.org) · [Status API](https://explorer.quantapay.org/api/status)
+[Website](https://quantapay.org) · [Web Wallet (WASM)](https://wallet.quantapay.org) · [Wallet Setup Guide](https://quantapay.org/wallet-guide.html) · [Technical Whitepaper v1.0](https://quantapay.org/whitepaper.html) · [Live Testnet Explorer](https://explorer.quantapay.org)
 
 QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineered from the transport socket up to zero-knowledge proofs to resist cryptographically relevant quantum computers (CRQCs) and "harvest-now, decrypt-later" adversaries — while keeping node footprints tiny (~2–15 MB RAM) and verification fast.
 
@@ -20,9 +20,35 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineere
   - ~88-year smooth 4-year halving emission schedule.
   - **Zcash-Style Streaming Founders' Reward (90% / 10% Lifetime Split)**: Across all `21,000,000 QTP`, **90% (`18.9M QTP`)** goes to validators and **10% (`2.1M QTP`)** funds protocol development. Because Epoch 0 (Years 0–4) mints the first 50% of total supply, each Epoch-0 block splits **80% validators / 20% founder** (`20% × 50% = 10%` of total supply), then locks permanently to **100% validators / 0% founder** from Epoch 1 (Year 4) onward.
   - **Zero-Inflation Fee Smoothing Vault**: Transaction fees split **20%** immediate proposer tip + **80%** smoothed vault releasing `0.05%/block` (mainnet) to sustain predictable validator yield after subsidies fade.
-- **Fast Consensus & Multi-Cloud Fast-Sync**: Avalanche **Snowman** metastable PoS with ML-DSA-65 voting and 50% Byzantine equivocation slashing, paginated 50-block catch-up sync, and **Verified State Snapshot Fast-Sync** (verifying ML-DSA-65 signed tip headers and deterministically rebuilding the Poseidon Merkle root).
+- **Multi-Validator ML-DSA-65 BFT & Multi-Cloud Fast-Sync**: Rotating-leader BFT with `ceil(2N/3)` ML-DSA-65 Quorum Certificates, automatic round view-change failover, Byzantine equivocation detection, Avalanche **Snowman** metastable PoS, paginated 50-block catch-up sync, and **Verified State Snapshot Fast-Sync** (verifying ML-DSA-65 signed tip headers and deterministically rebuilding the Poseidon Merkle root).
+- **Zero-Custody WASM Web Wallet & Un-losable Quantum-Safe Recovery**: 100% client-side Go-WebAssembly wallet ([wallet.quantapay.org](https://wallet.quantapay.org)) + single-file air-gapped offline HTML + standalone Cold Wallet CLI (`pqpay wallet`). Features AES-256-GCM local vault encryption (310k PBKDF2), deterministic 24-word recovery phrases, and **information-theoretically quantum-safe `M-of-N` GF(256) Shamir Secret Sharing** (lose any device/backup and recover 100%; stealing `< M` shares reveals mathematically 0 bits even to an infinite-power quantum computer).
 - **Private Note-Predicate Smart Contracts**: Gas-bounded (`MaxGas = 10,000`) deterministic VM supporting Timelocks, M-of-N ML-DSA Multisig, SHA-3 HTLC Atomic Swaps, 2-of-3 Mediated Escrow, Covenant Vaults, and hard-capped confidential tokens.
 - **Bicameral ZK Democracy & Forkless Upgrades**: Chamber 1 private STARK quadratic voting ($w^2 \le v$ against historical snapshot Merkle roots) + Chamber 2 1-person-1-vote ML-DSA-87 Citizen Veto Council, timelocked hot-swappable runtimes, a versioned Crypto-Agility Registry, and hardcoded Constitutional invariants that reject supply-cap violations.
+
+---
+
+## Step-by-Step Wallet Setup & Quantum-Safe Recovery
+
+Full illustrated guide: **[https://quantapay.org/wallet-guide.html](https://quantapay.org/wallet-guide.html)**
+
+### Option A — Zero-Custody Web Wallet (`https://wallet.quantapay.org`, ~2 min)
+1. **Open [https://wallet.quantapay.org](https://wallet.quantapay.org)** (or download the single-file offline `quantapay-wallet-offline.html` for air-gapped use). Wait ~1s for `PQ-WASM Ready`.
+2. **Create New Wallet**: Choose an AES-256-GCM local vault passphrase (310,000 PBKDF2 iterations + 15m auto-lock) or leave blank for RAM-only ephemeral mode.
+3. **Create a 2-of-3 Quantum-Safe Shamir Backup**: Open *Un-losable Recovery (Shamir)* → **Generate Quantum-Safe Recovery Shares** → click **Self-Test Recovery Math** → print/save the 3 cards in separate locations (e.g., Password Manager, Home Safe, Trusted Family). Lose any device or 1 card and still recover 100%; stealing 1 card leaks mathematically **0 bits** even against a quantum computer.
+4. **Receive & Send Privately**: Share your `qtpzk1...` stealth address, click **Sync Shielded Notes** to decrypt incoming outputs locally, and prove Goldilocks zk-STARK transactions directly in WebAssembly.
+5. **Recover Anytime**: On any new device, open `wallet.quantapay.org` → **Recover from Shares** → paste any 2 of your 3 `qtpshare1-...` cards.
+
+### Option B — Standalone Cold Wallet CLI (`pqpay wallet`, macOS / Linux)
+Every 24-word phrase and `qtpshare1-...` card is 100% cross-compatible between the Web Wallet and CLI:
+
+```bash
+go build -trimpath -ldflags="-s -w" -o pqpay ./cmd/pqpay
+./pqpay wallet init --file=my-wallet.json                          # 0600 keyfile + 24-word phrase
+./pqpay wallet split --file=my-wallet.json --threshold=2 --shares=3 # 2-of-3 GF(256) Shamir cards
+./pqpay wallet balance --file=my-wallet.json                       # local ML-KEM-1024 decryption
+./pqpay wallet send --file=my-wallet.json --to=qtpzk1... --amount=1.5 --memo="hello"
+./pqpay wallet recover --file=restored.json "qtpshare1-..." "qtpshare1-..."
+```
 
 ---
 
@@ -43,10 +69,15 @@ Active public PQ TLS 1.3 (`X25519MLKEM768`) seed nodes:
 go build -trimpath -ldflags="-s -w" -o pqpay  ./cmd/pqpay
 go build -trimpath -ldflags="-s -w" -o pqpayd ./cmd/pqpayd
 
-# 2. Generate a Post-Quantum ML-DSA-87 + ML-KEM-1024 wallet (keep Master Seed offline!)
-./pqpay keygen
+# 2. Create a Standalone Self-Custody Cold Wallet + Quantum-Safe 2-of-3 Shamir Backup
+./pqpay wallet init --file=my-wallet.json
+./pqpay wallet split --file=my-wallet.json --threshold=2 --shares=3
+./pqpay wallet balance --file=my-wallet.json
 
-# 3. Sync with the live multi-cloud testnet over PQ TLS 1.3
+# 3. Build the 100% Client-Side WASM Web Wallet + Single-File Offline HTML
+./scripts/build-wallet-web.sh
+
+# 4. Sync with the live multi-cloud testnet over PQ TLS 1.3
 ./pqpayd \
   --data-dir=./pqpay-data \
   --p2p-listen=0.0.0.0:9000 \
@@ -61,7 +92,7 @@ Open `http://127.0.0.1:8080` locally to inspect your synced node, or view the li
 ## Running Tests & Demos
 
 ```bash
-# Full race-checked unit, adversarial, and multi-node integration suite (15 packages)
+# Full race-checked unit, adversarial, and multi-node integration suite (16 packages)
 go test -race -count=1 ./...
 
 # Interactive protocol demos & benchmarks
@@ -80,6 +111,7 @@ go run ./cmd/pqpay bench --batch=200                # Parallel PQ UTXO verificat
 | Path | Responsibility |
 | :--- | :--- |
 | `pkg/pqcrypto` | NIST ML-DSA-87/65, ML-KEM-1024 + AES-256-GCM stealth notes, ViewTag fast-reject, SHA3-256 |
+| `pkg/recovery` | Deterministic 24-word recovery mnemonic (2048 unique-prefix wordlist) + constant-time GF(256) Shamir Secret Sharing |
 | `pkg/stark` | Pure-Go Goldilocks $\mathbb{F}_p$/$\mathbb{F}_{p^2}$ DEEP-ALI + FRI zk-STARK engine, Poseidon-Goldilocks, Shielded Tx AIR, Block Aggregator, Quadratic Vote AIR, binary codec |
 | `pkg/zkpool` | Full zero-knowledge shielded pool, replicable `ZKBlock`s, historical Merkle snapshots, verified snapshot fast-sync |
 | `pkg/merkle` | Depth-32 SHA3-256 commitment tree with stateless inclusion proofs |
@@ -93,9 +125,10 @@ go run ./cmd/pqpay bench --batch=200                # Parallel PQ UTXO verificat
 | `pkg/storage` | Crash-safe `0600` node identity persistence + atomic fsync'd `state.json` |
 | `pkg/node` | Persistent daemon (`pqpayd`), hardened JSON-RPC API with Bearer auth, embedded Web Explorer & ZK Wallet UI |
 | `pkg/wallet`, `pkg/devnet` | Seed-derived PQ HD wallet helpers and localhost multi-validator devnet harness |
-| `cmd/pqpay`, `cmd/pqpayd` | CLI toolkit (`keygen`, demos, benchmarks) and production node daemon |
+| `cmd/pqpay`, `cmd/pqpayd`, `cmd/pqpay-wasm` | Cold Wallet CLI (`wallet init/split/recover/balance/send`), BFT daemon, and browser Go-WASM engine |
+| `wallet-web/`, `scripts/build-wallet-web.sh` | Zero-custody Web Wallet (`https://wallet.quantapay.org`) & air-gapped single-file offline HTML builder |
 | `deploy/oci/` | Hardened systemd unit, `setup-oci.sh`, Docker Compose, and cloud deployment guide |
-| `site/` | Official static website & Technical Whitepaper (`https://quantapay.org`) |
+| `site/`, `docs/` | Official static website, Technical Whitepaper (`https://quantapay.org`), and system blueprint |
 
 ---
 

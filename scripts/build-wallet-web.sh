@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+mkdir -p wallet-web
+
+echo "==> Building QuantaPay Go-WebAssembly client wallet..."
+GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o wallet-web/quantapay-wallet.wasm ./cmd/pqpay-wasm
+
+GOROOT="$(go env GOROOT)"
+if [[ -f "$GOROOT/lib/wasm/wasm_exec.js" ]]; then
+  cp "$GOROOT/lib/wasm/wasm_exec.js" wallet-web/wasm_exec.js
+elif [[ -f "$GOROOT/misc/wasm/wasm_exec.js" ]]; then
+  cp "$GOROOT/misc/wasm/wasm_exec.js" wallet-web/wasm_exec.js
+else
+  echo "ERROR: wasm_exec.js not found in $GOROOT" >&2
+  exit 1
+fi
+cp site/favicon.svg wallet-web/favicon.svg
+
+echo "==> Building single-file offline air-gapped HTML wallet..."
+python3 - << 'EOF'
+import base64, gzip, pathlib
+
+root = pathlib.Path("wallet-web")
+html = (root / "index.html").read_text(encoding="utf-8")
+wasm_exec = (root / "wasm_exec.js").read_text(encoding="utf-8")
+wasm_raw = (root / "quantapay-wallet.wasm").read_bytes()
+wasm_gz_b64 = base64.b64encode(gzip.compress(wasm_raw, compresslevel=9)).decode("ascii")
+
+# Inline wasm_exec.js and gzipped WASM payload so the file opens directly from disk (file://) with zero network.
+inline_block = (
+    "<script>\n"
+    f"window.__EMBEDDED_WASM_GZIP_B64__ = \"{wasm_gz_b64}\";\n"
+    "</script>\n"
+    "<script>\n"
+    f"{wasm_exec}\n"
+    "</script>"
+)
+target = '<script src="./wasm_exec.js"></script>'
+assert target in html, "wasm_exec.js script tag not found in wallet-web/index.html"
+offline_html = html.replace(target, inline_block, 1)
+
+# Inline SVG favicon as data URI so offline tab icon works too.
+svg = (root / "favicon.svg").read_bytes()
+svg_b64 = base64.b64encode(svg).decode("ascii")
+offline_html = offline_html.replace(
+    'href="./favicon.svg"',
+    f'href="data:image/svg+xml;base64,{svg_b64}"',
+    1,
+)
+
+(root / "quantapay-wallet-offline.html").write_text(offline_html, encoding="utf-8")
+print(f"Wrote wallet-web/quantapay-wallet-offline.html ({len(offline_html)/1048576:.2f} MB)")
+EOF
+
+(cd wallet-web && sha256sum quantapay-wallet.wasm wasm_exec.js index.html quantapay-wallet-offline.html > SHA256SUMS.txt)
+cat wallet-web/SHA256SUMS.txt
