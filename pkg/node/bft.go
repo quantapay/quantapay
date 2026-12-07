@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -39,6 +40,10 @@ type bftState struct {
 	mu               sync.Mutex
 	roster           []pqcrypto.Hash            // canonically sorted active validator IDs
 	rosterSet        map[pqcrypto.Hash]struct{} // O(1) membership lookup
+	weights          map[pqcrypto.Hash]uint64   // bonded QTP stake weight per active validator
+	totalStake       uint64                     // sum of active validator stake weights
+	quorumStake      uint64                     // ceil(2/3 * totalStake) stake-weighted quorum threshold
+	equalWeights     bool                       // true when every active validator has identical stake
 	selfID           pqcrypto.Hash
 	selfInRoster     bool
 	quorum           int
@@ -61,6 +66,7 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 	selfID := consensus.ValidatorID(self)
 	bs := &bftState{
 		rosterSet:        make(map[pqcrypto.Hash]struct{}),
+		weights:          make(map[pqcrypto.Hash]uint64),
 		selfID:           selfID,
 		heightEnteredAt:  time.Now(),
 		proposed:         make(map[heightRoundKey]bool),
@@ -87,6 +93,7 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 		copy(h[:], b)
 		if _, dup := bs.rosterSet[h]; !dup {
 			bs.rosterSet[h] = struct{}{}
+			bs.weights[h] = 1
 			bs.roster = append(bs.roster, h)
 		}
 	}
@@ -95,6 +102,9 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 	})
 	if len(bs.roster) > 0 {
 		bs.quorum = zkpool.QuorumThreshold(len(bs.roster))
+		bs.totalStake = uint64(len(bs.roster))
+		bs.quorumStake = zkpool.WeightedQuorumThreshold(bs.totalStake)
+		bs.equalWeights = true
 		_, bs.selfInRoster = bs.rosterSet[selfID]
 	}
 	return bs, nil
@@ -116,33 +126,110 @@ func (b *bftState) snapshotRoster() (map[pqcrypto.Hash]struct{}, int) {
 	return cp, b.quorum
 }
 
-// UpdateRoster atomically switches the active BFT validator set at a staking epoch boundary.
-func (b *bftState) UpdateRoster(activeIDs []pqcrypto.Hash) {
+func (b *bftState) snapshotWeights() (map[pqcrypto.Hash]uint64, uint64, uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(activeIDs) == 0 {
+	cp := make(map[pqcrypto.Hash]uint64, len(b.weights))
+	for k, w := range b.weights {
+		cp[k] = w
+	}
+	return cp, b.totalStake, b.quorumStake
+}
+
+// UpdateRoster atomically switches the active BFT validator set with equal unit weights.
+func (b *bftState) UpdateRoster(activeIDs []pqcrypto.Hash) {
+	weights := make(map[pqcrypto.Hash]uint64, len(activeIDs))
+	for _, id := range activeIDs {
+		weights[id] = 1
+	}
+	b.UpdateWeightedRoster(weights)
+}
+
+// UpdateWeightedRoster atomically switches the active BFT validator set using real bonded
+// QTP stake weights so quorum requires ceil(2/3) of total bonded stake (Sybil-proof).
+func (b *bftState) UpdateWeightedRoster(activeWeights map[pqcrypto.Hash]uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.updateWeightedRosterLocked(activeWeights)
+}
+
+func (b *bftState) updateWeightedRosterLocked(activeWeights map[pqcrypto.Hash]uint64) {
+	if len(activeWeights) == 0 {
 		return
 	}
-	nextSet := make(map[pqcrypto.Hash]struct{}, len(activeIDs))
-	nextList := make([]pqcrypto.Hash, 0, len(activeIDs))
-	for _, id := range activeIDs {
+	nextSet := make(map[pqcrypto.Hash]struct{}, len(activeWeights))
+	nextWeights := make(map[pqcrypto.Hash]uint64, len(activeWeights))
+	nextList := make([]pqcrypto.Hash, 0, len(activeWeights))
+	var total uint64
+	var firstWeight uint64
+	allEqual := true
+	for id, w := range activeWeights {
+		if w == 0 {
+			continue
+		}
 		if _, dup := nextSet[id]; !dup {
 			nextSet[id] = struct{}{}
+			nextWeights[id] = w
 			nextList = append(nextList, id)
+			total += w
+			if firstWeight == 0 {
+				firstWeight = w
+			} else if w != firstWeight {
+				allEqual = false
+			}
 		}
+	}
+	if len(nextList) == 0 {
+		return
 	}
 	sort.Slice(nextList, func(i, j int) bool {
 		return nextList[i].Hex() < nextList[j].Hex()
 	})
 	b.roster = nextList
 	b.rosterSet = nextSet
+	b.weights = nextWeights
+	b.totalStake = total
+	b.quorumStake = zkpool.WeightedQuorumThreshold(total)
+	b.equalWeights = allEqual
 	b.quorum = zkpool.QuorumThreshold(len(nextList))
 	_, b.selfInRoster = nextSet[b.selfID]
 }
 
+// leaderFor selects the deterministic block proposer for (height, round):
+//   - Equal-stake rosters use clean round-robin (height + round) % N.
+//   - Heterogeneous stake rosters select round-0 leader strictly proportional to bonded QTP
+//     stake via SHA3-256, then deterministically advance across distinct validators on round > 0
+//     so leader failover never starves.
 func (b *bftState) leaderFor(height, round uint64) pqcrypto.Hash {
-	idx := (height + round) % uint64(len(b.roster))
-	return b.roster[idx]
+	n := uint64(len(b.roster))
+	if n == 0 {
+		return pqcrypto.Hash{}
+	}
+	if b.equalWeights || b.totalStake == 0 {
+		return b.roster[(height+round)%n]
+	}
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], height)
+	seed := pqcrypto.HashDomain("pqpay.bft.leader.v1", buf[:])
+	target := binary.LittleEndian.Uint64(seed[:8]) % b.totalStake
+	var acc uint64
+	var idx0 uint64
+	for i, id := range b.roster {
+		acc += b.weights[id]
+		if target < acc {
+			idx0 = uint64(i)
+			break
+		}
+	}
+	return b.roster[(idx0+round)%n]
+}
+
+func (b *bftState) stakeOfVotesLocked(votes map[pqcrypto.Hash]*zkpool.ZKVote) uint64 {
+	var sum uint64
+	for voterID := range votes {
+		sum += b.weights[voterID]
+	}
+	return sum
 }
 
 func (b *bftState) resetForHeightLocked(committedHeight uint64) {
@@ -422,8 +509,9 @@ func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
 			v.VoterID.Short(), v.Phase, v.Height, v.Round, prev.Short(), v.BlockDigest.Short())
 		if d.staking != nil {
 			if slashed, _, ok := d.staking.SlashEquivocation(v.VoterID, v.Height); ok {
-				log.Printf("[pqpayd] SLASHED 50%% stake (%s) from equivocating validator %s",
+				log.Printf("[pqpayd] SLASHED 50%% stake (%s) from equivocating validator %s — removing from active BFT weights",
 					monetary.FormatQTP(slashed), v.VoterID.Short())
+				d.bft.updateWeightedRosterLocked(d.staking.ActiveWeights())
 			}
 		}
 		return
@@ -450,13 +538,12 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (myCommit *zkpool.
 		return nil, nil
 	}
 
-	// Phase 1 -> Phase 2 (2/3 Prevote Polka Lock + Strict 1-Commit-Per-Height Safety):
+	// Phase 1 -> Phase 2 (Stake-Weighted 2/3 Prevote Polka Lock + Strict 1-Commit-Per-Height Safety):
 	// Every honest validator signs at most ONE Commit vote per Height (committedHeight[h]).
-	// By quorum intersection (ceil(2N/3) + ceil(2N/3) > N), two conflicting blocks can NEVER
-	// both collect a 2/3 Commit QuorumCert at the same height unless >= 1/3 equivocate.
-	// Any uncommitted validator receiving a valid 2/3 Polka immediately locks and commits it,
-	// eliminating deadlocks when a prior leader crashes right after forming a Polka.
-	if len(d.bft.prevotesByDigest[digest]) >= d.bft.quorum {
+	// Requiring ceil(2/3) of total bonded QTP stake guarantees that splitting stake across
+	// dozens of Sybil validators yields ZERO extra voting power, while quorum intersection
+	// prevents conflicting commits unless >= 1/3 of total bonded stake equivocates (50% slash).
+	if d.bft.quorumStake > 0 && d.bft.stakeOfVotesLocked(d.bft.prevotesByDigest[digest]) >= d.bft.quorumStake {
 		if _, committed := d.bft.committedHeight[cand.Height]; !committed {
 			d.bft.lockedDigest[cand.Height] = digest
 			d.bft.lockedRound[cand.Height] = cand.Round
@@ -471,9 +558,9 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (myCommit *zkpool.
 		}
 	}
 
-	// Phase 2 -> Finalize: 2/3 Commit votes form an unforgeable ML-DSA-65 QuorumCert!
+	// Phase 2 -> Finalize: >= 2/3 bonded stake Commit votes form an unforgeable ML-DSA-65 QuorumCert!
 	commits := d.bft.commitsByDigest[digest]
-	if len(commits) >= d.bft.quorum {
+	if d.bft.quorumStake > 0 && d.bft.stakeOfVotesLocked(commits) >= d.bft.quorumStake {
 		qc := make([]*zkpool.ZKVote, 0, len(commits))
 		for _, v := range commits {
 			qc = append(qc, v)
@@ -494,8 +581,8 @@ func (d *Daemon) finalizeBFTBlock(blk *zkpool.ZKBlock) {
 		d.syncMu.Unlock()
 		return
 	}
-	rosterSet, quorum := d.bft.snapshotRoster()
-	if err := zkpool.VerifyQuorumCert(blk, rosterSet, quorum); err != nil {
+	weights, _, _ := d.bft.snapshotWeights()
+	if err := zkpool.VerifyWeightedQuorumCert(blk, weights); err != nil {
 		d.syncMu.Unlock()
 		log.Printf("[pqpayd] BFT finalize QC verification failed #%d: %v", blk.Height, err)
 		return
@@ -515,6 +602,6 @@ func (d *Daemon) finalizeBFTBlock(blk *zkpool.ZKBlock) {
 	_ = d.net.BroadcastZKBlock(blk)
 	log.Printf("[pqpayd] BFT FINALIZED Block #%d (round=%d, proposer=%s, QC=%d/%d ML-DSA-65, txs=%d, val=%s, root=%s)",
 		blk.Height, blk.Round, blk.ProposerPKHash.Short(),
-		len(blk.QuorumCert), len(rosterSet),
+		len(blk.QuorumCert), len(weights),
 		len(blk.Txs), monetary.FormatQTP(blk.ValidatorPay), blk.NewRoot.Short())
 }

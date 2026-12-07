@@ -24,46 +24,54 @@ const (
 	StatusLocked   = "LOCKED"
 	StatusClaimed  = "CLAIMED"
 	StatusRefunded = "REFUNDED"
+	StatusPunished = "PUNISHED"
 
 	MinRefundBlocks uint64 = 4
+	MinPunishGap    uint64 = 4
 	MaxSwaps               = 2048
 )
 
-// Swap tracks a trustless cross-chain HTLC atomic swap between QTP and EVM USDC/USDT.
+// Swap tracks a trustless cross-chain atomic swap between QTP and EVM (LUSD/DAI/ETH/POL/USDC/USDT),
+// Bitcoin (BTC P2WSH), Zcash (ZEC P2SH t3/t2), or Monero (XMR Ed25519 split-key Cancel/Punish).
 type Swap struct {
-	ID               pqcrypto.Hash `json:"id"`
-	Direction        string        `json:"direction"` // "QTP_TO_EVM" or "EVM_TO_QTP"
-	InitiatorPKHash  pqcrypto.Hash `json:"initiator_pk_hash"`
-	RecipientPKHash  pqcrypto.Hash `json:"recipient_pk_hash"`
-	RecipientAddress string        `json:"recipient_address,omitempty"`
-	QTPAmountAtomic  uint64        `json:"qtp_amount_atomic"`
-	QTPAmount        string        `json:"qtp_amount"`
-	HashLock         pqcrypto.Hash `json:"hash_lock"` // 32-byte NIST SHA-256(preimage), identical to Solidity sha256()
-	PredicateHash    pqcrypto.Hash `json:"predicate_hash"`
-	EVMChain         string        `json:"evm_chain"`
-	EVMToken         string        `json:"evm_token"` // "USDC" or "USDT"
-	EVMAmount        string        `json:"evm_amount"`
-	EVMTokenContract string        `json:"evm_token_contract,omitempty"`
-	EVMHTLCContract  string        `json:"evm_htlc_contract,omitempty"`
-	EVMMode          string        `json:"evm_mode,omitempty"` // "EPHEMERAL_CREATE2", "STANDARD_HTLC", or "BTC_HTLC"
-	EVMSwapID        string        `json:"evm_swap_id,omitempty"`
-	CreatedHeight    uint64        `json:"created_height"`
-	RefundHeight     uint64        `json:"refund_height"`
-	Nonce            uint64        `json:"nonce"`
-	Status           string        `json:"status"`
-	RevealedPreimage string        `json:"revealed_preimage,omitempty"` // 0x-prefixed 32-byte hex revealed upon verified Claim
-	ClaimedHeight    uint64        `json:"claimed_height,omitempty"`
-	RefundedHeight   uint64        `json:"refunded_height,omitempty"`
-	VMGasUsed        uint64        `json:"vm_gas_used,omitempty"`
+	ID                   pqcrypto.Hash `json:"id"`
+	Direction            string        `json:"direction"` // "QTP_TO_EVM", "EVM_TO_QTP", "QTP_TO_XMR", "QTP_TO_ZEC", etc.
+	InitiatorPKHash      pqcrypto.Hash `json:"initiator_pk_hash"`
+	RecipientPKHash      pqcrypto.Hash `json:"recipient_pk_hash"`
+	RecipientAddress     string        `json:"recipient_address,omitempty"`
+	QTPAmountAtomic      uint64        `json:"qtp_amount_atomic"`
+	QTPAmount            string        `json:"qtp_amount"`
+	HashLock             pqcrypto.Hash `json:"hash_lock"`                // SHA-256(preimage) for EVM/BTC/ZEC; xmrClaimPub (P_A) for XMR_ED25519
+	XMRRefundPub         pqcrypto.Hash `json:"xmr_refund_pub,omitempty"` // P_B = s_B*B required on XMR_ED25519 Refund-Reveal
+	PredicateHash        pqcrypto.Hash `json:"predicate_hash"`
+	EVMChain             string        `json:"evm_chain"`
+	EVMToken             string        `json:"evm_token"` // "LUSD", "DAI", "ETH", "POL", "USDC", "USDT", "BTC", "ZEC", or "XMR"
+	EVMAmount            string        `json:"evm_amount"`
+	EVMTokenContract     string        `json:"evm_token_contract,omitempty"`
+	EVMHTLCContract      string        `json:"evm_htlc_contract,omitempty"`
+	EVMMode              string        `json:"evm_mode,omitempty"` // "EPHEMERAL_CREATE2", "STANDARD_HTLC", "BTC_HTLC", "ZEC_P2SH", or "XMR_ED25519"
+	EVMSwapID            string        `json:"evm_swap_id,omitempty"`
+	CreatedHeight        uint64        `json:"created_height"`
+	RefundHeight         uint64        `json:"refund_height"`
+	PunishHeight         uint64        `json:"punish_height,omitempty"` // For XMR_ED25519: height after which recipient can seize QTP if initiator fails to reveal s_B
+	Nonce                uint64        `json:"nonce"`
+	Status               string        `json:"status"`
+	RevealedPreimage     string        `json:"revealed_preimage,omitempty"`      // Revealed 32-byte secret (or XMR s_A) upon Claim
+	RevealedRefundSecret string        `json:"revealed_refund_secret,omitempty"` // Revealed XMR s_B upon Refund-Reveal
+	ClaimedHeight        uint64        `json:"claimed_height,omitempty"`
+	RefundedHeight       uint64        `json:"refunded_height,omitempty"`
+	PunishedHeight       uint64        `json:"punished_height,omitempty"`
+	VMGasUsed            uint64        `json:"vm_gas_used,omitempty"`
 }
 
-// CreateSwapRequest is signed by the QTP HTLC initiator's ML-DSA-87 SpendKey.
+// CreateSwapRequest is signed by the QTP swap initiator's ML-DSA-87 SpendKey.
 type CreateSwapRequest struct {
 	Direction        string                      `json:"direction"`
 	RecipientPKHash  pqcrypto.Hash               `json:"recipient_pk_hash"`
 	RecipientAddress string                      `json:"recipient_address,omitempty"`
 	QTPAmountAtomic  uint64                      `json:"qtp_amount_atomic"`
 	HashLock         pqcrypto.Hash               `json:"hash_lock"`
+	XMRRefundPub     pqcrypto.Hash               `json:"xmr_refund_pub,omitempty"`
 	EVMChain         string                      `json:"evm_chain"`
 	EVMToken         string                      `json:"evm_token"`
 	EVMAmount        string                      `json:"evm_amount"`
@@ -72,21 +80,30 @@ type CreateSwapRequest struct {
 	EVMMode          string                      `json:"evm_mode,omitempty"`
 	EVMSwapID        string                      `json:"evm_swap_id,omitempty"`
 	RefundBlocks     uint64                      `json:"refund_blocks"`
+	PunishBlocks     uint64                      `json:"punish_blocks,omitempty"` // Extra blocks past RefundHeight for XMR Punish window
 	Nonce            uint64                      `json:"nonce"`
 	InitiatorSig     *pqcrypto.SignatureEnvelope `json:"initiator_sig"`
 }
 
-// ClaimSwapRequest reveals the 32-byte preimage and is signed by the recipient's ML-DSA-87 SpendKey.
+// ClaimSwapRequest reveals the 32-byte preimage (or Monero spend-key share s_A) signed by recipient.
 type ClaimSwapRequest struct {
 	SwapID       pqcrypto.Hash               `json:"swap_id"`
 	PreimageHex  string                      `json:"preimage_hex"` // 64 hex chars (optional 0x prefix)
 	RecipientSig *pqcrypto.SignatureEnvelope `json:"recipient_sig"`
 }
 
-// RefundSwapRequest reclaims an expired HTLC once BlockHeight >= RefundHeight, signed by initiator.
+// RefundSwapRequest reclaims an expired swap once BlockHeight >= RefundHeight, signed by initiator.
+// For XMR_ED25519 swaps, RefundSecretHex MUST carry initiator's Monero spend-key share s_B (s_B*B == P_B).
 type RefundSwapRequest struct {
+	SwapID          pqcrypto.Hash               `json:"swap_id"`
+	RefundSecretHex string                      `json:"refund_secret_hex,omitempty"`
+	InitiatorSig    *pqcrypto.SignatureEnvelope `json:"initiator_sig"`
+}
+
+// PunishSwapRequest lets the XMR recipient seize locked QTP if initiator fails to reveal s_B by PunishHeight.
+type PunishSwapRequest struct {
 	SwapID       pqcrypto.Hash               `json:"swap_id"`
-	InitiatorSig *pqcrypto.SignatureEnvelope `json:"initiator_sig"`
+	RecipientSig *pqcrypto.SignatureEnvelope `json:"recipient_sig"`
 }
 
 // Snapshot serializes all swaps for crash-safe persistence in storage.DiskState.
@@ -182,7 +199,7 @@ func CreateDigest(req *CreateSwapRequest) pqcrypto.Hash {
 	binary.LittleEndian.PutUint64(nums[0:8], req.QTPAmountAtomic)
 	binary.LittleEndian.PutUint64(nums[8:16], req.RefundBlocks)
 	binary.LittleEndian.PutUint64(nums[16:24], req.Nonce)
-	return pqcrypto.HashDomain("pqpay.swap.create.v1",
+	parts := [][]byte{
 		[]byte(strings.TrimSpace(req.Direction)),
 		req.RecipientPKHash[:],
 		[]byte(strings.TrimSpace(req.RecipientAddress)),
@@ -195,7 +212,13 @@ func CreateDigest(req *CreateSwapRequest) pqcrypto.Hash {
 		[]byte(strings.TrimSpace(req.EVMMode)),
 		[]byte(strings.TrimSpace(req.EVMSwapID)),
 		nums[:],
-	)
+	}
+	if !req.XMRRefundPub.IsZero() || req.PunishBlocks > 0 {
+		var pb [8]byte
+		binary.LittleEndian.PutUint64(pb[:], req.PunishBlocks)
+		parts = append(parts, req.XMRRefundPub[:], pb[:])
+	}
+	return pqcrypto.HashDomain("pqpay.swap.create.v1", parts...)
 }
 
 // ClaimDigest computes the canonical SigHash signed by the recipient under pqcrypto.CtxSpendAuth
@@ -210,6 +233,14 @@ func RefundDigest(swapID pqcrypto.Hash, refundHeight uint64) pqcrypto.Hash {
 	var buf [8]byte
 	binary.LittleEndian.PutUint64(buf[:], refundHeight)
 	return pqcrypto.HashDomain("pqpay.swap.refund.v1", swapID[:], buf[:])
+}
+
+// PunishDigest computes the canonical SigHash signed by the XMR recipient under pqcrypto.CtxSpendAuth
+// for the pkg/contracts VM anti-grief Punish branch (BlockHeight >= PunishHeight).
+func PunishDigest(swapID pqcrypto.Hash, punishHeight uint64) pqcrypto.Hash {
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], punishHeight)
+	return pqcrypto.HashDomain("pqpay.swap.punish.v1", swapID[:], buf[:])
 }
 
 // SignCreateSwap populates InitiatorSig on req using initiator's ML-DSA-87 SpendKey.
@@ -227,7 +258,7 @@ func SignCreateSwap(initiator *pqcrypto.Identity, req *CreateSwapRequest) (*Crea
 	return &cp, nil
 }
 
-// SignClaimSwap creates an ML-DSA-87 signed ClaimSwapRequest revealing preimage.
+// SignClaimSwap creates an ML-DSA-87 signed ClaimSwapRequest revealing preimage (or XMR s_A).
 func SignClaimSwap(recipient *pqcrypto.Identity, swapID pqcrypto.Hash, preimage []byte) (*ClaimSwapRequest, error) {
 	if recipient == nil {
 		return nil, errors.New("nil recipient identity")
@@ -249,22 +280,62 @@ func SignClaimSwap(recipient *pqcrypto.Identity, swapID pqcrypto.Hash, preimage 
 
 // SignRefundSwap creates an ML-DSA-87 signed RefundSwapRequest for an expired HTLC.
 func SignRefundSwap(initiator *pqcrypto.Identity, swapID pqcrypto.Hash, refundHeight uint64) (*RefundSwapRequest, error) {
+	return SignRefundSwapWithSecret(initiator, swapID, refundHeight, nil)
+}
+
+// SignRefundSwapWithSecret creates an ML-DSA-87 signed RefundSwapRequest carrying initiator's
+// 32-byte Monero spend-key share s_B (required for XMR_ED25519 swaps so XMR maker recovers funds).
+func SignRefundSwapWithSecret(initiator *pqcrypto.Identity, swapID pqcrypto.Hash, refundHeight uint64, refundSecret []byte) (*RefundSwapRequest, error) {
 	if initiator == nil {
 		return nil, errors.New("nil initiator identity")
+	}
+	if len(refundSecret) > 0 && len(refundSecret) != 32 {
+		return nil, errors.New("refundSecret must be 32 bytes")
 	}
 	digest := RefundDigest(swapID, refundHeight)
 	sig, err := pqcrypto.SignMessage(initiator.SpendKey, pqcrypto.CtxSpendAuth, digest[:])
 	if err != nil {
 		return nil, err
 	}
-	return &RefundSwapRequest{
+	req := &RefundSwapRequest{
 		SwapID:       swapID,
 		InitiatorSig: sig,
+	}
+	if len(refundSecret) == 32 {
+		req.RefundSecretHex = "0x" + hex.EncodeToString(refundSecret)
+	}
+	return req, nil
+}
+
+// SignPunishSwap creates an ML-DSA-87 signed PunishSwapRequest for an XMR_ED25519 swap once
+// BlockHeight >= PunishHeight and initiator failed to reveal s_B.
+func SignPunishSwap(recipient *pqcrypto.Identity, swapID pqcrypto.Hash, punishHeight uint64) (*PunishSwapRequest, error) {
+	if recipient == nil {
+		return nil, errors.New("nil recipient identity")
+	}
+	digest := PunishDigest(swapID, punishHeight)
+	sig, err := pqcrypto.SignMessage(recipient.SpendKey, pqcrypto.CtxSpendAuth, digest[:])
+	if err != nil {
+		return nil, err
+	}
+	return &PunishSwapRequest{
+		SwapID:       swapID,
+		RecipientSig: sig,
 	}, nil
 }
 
-// Create verifies the initiator's ML-DSA-87 signature, compiles the OpSHA256 cross-chain
-// HTLC predicate bytecode, and locks the swap on-chain.
+func swapPredicate(s *Swap) *contracts.Program {
+	if strings.EqualFold(s.EVMMode, "XMR_ED25519") {
+		return contracts.NewXMREd25519SwapPredicate(
+			s.HashLock, s.XMRRefundPub, s.RecipientPKHash, s.InitiatorPKHash,
+			s.RefundHeight, s.PunishHeight,
+		)
+	}
+	return contracts.NewCrossChainHTLCPredicate(s.HashLock, s.RecipientPKHash, s.InitiatorPKHash, s.RefundHeight)
+}
+
+// Create verifies the initiator's ML-DSA-87 signature, compiles the OpSHA256 HTLC or
+// OpEd25519PubCheck (Monero Cancel/Punish) predicate bytecode, and locks the swap on-chain.
 func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, error) {
 	if req == nil || req.InitiatorSig == nil || req.InitiatorSig.Alg != pqcrypto.SigAlgMLDSA87 {
 		return nil, errors.New("valid ML-DSA-87 initiator_sig required")
@@ -273,7 +344,7 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		return nil, errors.New("qtp_amount_atomic must be > 0")
 	}
 	if req.HashLock.IsZero() {
-		return nil, errors.New("32-byte SHA-256 hash_lock is required")
+		return nil, errors.New("32-byte hash_lock (or XMR Ed25519 claim pubkey) is required")
 	}
 	if req.RecipientPKHash.IsZero() {
 		return nil, errors.New("recipient_pk_hash is required")
@@ -291,25 +362,61 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		token = "LUSD"
 	}
 	switch token {
-	case "USDC", "USDT", "LUSD", "DAI", "ETH", "POL", "BTC":
+	case "USDC", "USDT", "LUSD", "DAI", "ETH", "POL", "BTC", "ZEC", "XMR":
 	default:
-		return nil, fmt.Errorf("unsupported asset %q (use LUSD, DAI, ETH, POL, USDC, USDT, or BTC)", token)
+		return nil, fmt.Errorf("unsupported asset %q (use LUSD, DAI, ETH, POL, USDC, USDT, BTC, ZEC, or XMR)", token)
 	}
 	mode := strings.ToUpper(strings.TrimSpace(req.EVMMode))
 	if mode == "" {
-		if token == "BTC" {
+		switch token {
+		case "BTC":
 			mode = "BTC_HTLC"
-		} else {
+		case "ZEC":
+			mode = "ZEC_P2SH"
+		case "XMR":
+			mode = "XMR_ED25519"
+		default:
 			mode = "EPHEMERAL_CREATE2"
 		}
 	}
 	chain := strings.TrimSpace(req.EVMChain)
 	if chain == "" {
-		chain = "Base"
+		switch token {
+		case "BTC":
+			chain = "Bitcoin"
+		case "ZEC":
+			chain = "Zcash"
+		case "XMR":
+			chain = "Monero"
+		default:
+			chain = "Base"
+		}
 	}
 	dir := strings.TrimSpace(req.Direction)
 	if dir == "" {
 		dir = "QTP_TO_EVM"
+	}
+
+	var punishHeight uint64
+	refundHeight := currentHeight + req.RefundBlocks
+	if mode == "XMR_ED25519" {
+		if err := pqcrypto.Ed25519ValidatePoint(req.HashLock[:]); err != nil {
+			return nil, fmt.Errorf("XMR_ED25519 requires valid 32-byte Ed25519 claim pubkey (P_A) in hash_lock: %w", err)
+		}
+		if req.XMRRefundPub.IsZero() {
+			return nil, errors.New("XMR_ED25519 requires initiator's 32-byte Ed25519 refund pubkey (xmr_refund_pub / P_B)")
+		}
+		if err := pqcrypto.Ed25519ValidatePoint(req.XMRRefundPub[:]); err != nil {
+			return nil, fmt.Errorf("invalid xmr_refund_pub Ed25519 point: %w", err)
+		}
+		pb := req.PunishBlocks
+		if pb == 0 {
+			pb = req.RefundBlocks
+		}
+		if pb < MinPunishGap {
+			return nil, fmt.Errorf("punish_blocks must be >= %d", MinPunishGap)
+		}
+		punishHeight = refundHeight + pb
 	}
 
 	digest := CreateDigest(req)
@@ -317,22 +424,8 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		return nil, fmt.Errorf("invalid ML-DSA-87 initiator signature: %w", err)
 	}
 	initiatorPK := pqcrypto.PubKeyHash(req.InitiatorSig)
-	refundHeight := currentHeight + req.RefundBlocks
-
-	prog := contracts.NewCrossChainHTLCPredicate(req.HashLock, req.RecipientPKHash, initiatorPK, refundHeight)
-	swapID := pqcrypto.HashDomain("pqpay.swap.id.v1", initiatorPK[:], digest[:])
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.swaps) >= MaxSwaps {
-		return nil, errors.New("maximum swaps limit reached")
-	}
-	if _, dup := r.swaps[swapID]; dup {
-		return nil, errors.New("swap already exists (use a different nonce)")
-	}
 
 	s := &Swap{
-		ID:               swapID,
 		Direction:        dir,
 		InitiatorPKHash:  initiatorPK,
 		RecipientPKHash:  req.RecipientPKHash,
@@ -340,7 +433,7 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		QTPAmountAtomic:  req.QTPAmountAtomic,
 		QTPAmount:        monetary.FormatQTP(req.QTPAmountAtomic),
 		HashLock:         req.HashLock,
-		PredicateHash:    prog.Hash(),
+		XMRRefundPub:     req.XMRRefundPub,
 		EVMChain:         chain,
 		EVMToken:         token,
 		EVMAmount:        strings.TrimSpace(req.EVMAmount),
@@ -350,17 +443,30 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		EVMSwapID:        strings.TrimSpace(req.EVMSwapID),
 		CreatedHeight:    currentHeight,
 		RefundHeight:     refundHeight,
+		PunishHeight:     punishHeight,
 		Nonce:            req.Nonce,
 		Status:           StatusLocked,
+	}
+	prog := swapPredicate(s)
+	swapID := pqcrypto.HashDomain("pqpay.swap.id.v1", initiatorPK[:], digest[:])
+	s.ID = swapID
+	s.PredicateHash = prog.Hash()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.swaps) >= MaxSwaps {
+		return nil, errors.New("maximum swaps limit reached")
+	}
+	if _, dup := r.swaps[swapID]; dup {
+		return nil, errors.New("swap already exists (use a different nonce)")
 	}
 	r.swaps[swapID] = s
 	cp := *s
 	return &cp, nil
 }
 
-// Claim executes the OpSHA256 + ML-DSA-87 Claim branch inside pkg/contracts VM,
-// settling the QTP leg and publicly revealing the exact 0x-prefixed 32-byte preimage
-// so the counterparty can immediately call claim() on QuantaPayHTLC.sol for USDC/USDT!
+// Claim executes the Claim branch inside pkg/contracts VM (OpSHA256 for EVM/BTC/ZEC,
+// or OpEd25519PubCheck for Monero XMR), revealing the exact 32-byte secret / s_A on-chain!
 func (r *Registry) Claim(req *ClaimSwapRequest, currentHeight uint64) (*Swap, error) {
 	if req == nil || req.RecipientSig == nil || req.RecipientSig.Alg != pqcrypto.SigAlgMLDSA87 {
 		return nil, errors.New("valid ML-DSA-87 recipient_sig required")
@@ -381,17 +487,17 @@ func (r *Registry) Claim(req *ClaimSwapRequest, currentHeight uint64) (*Swap, er
 		return nil, fmt.Errorf("swap is not LOCKED (status=%s)", s.Status)
 	}
 
-	prog := contracts.NewCrossChainHTLCPredicate(s.HashLock, s.RecipientPKHash, s.InitiatorPKHash, s.RefundHeight)
+	prog := swapPredicate(s)
 	digest := ClaimDigest(s.ID, preimage)
 	res, err := contracts.Execute(prog, &contracts.Witness{
-		StackItems: [][]byte{{1}, preimage}, // Claim branch + 32-byte preimage
+		StackItems: [][]byte{{1}, preimage}, // Claim branch + 32-byte preimage / XMR s_A
 		Signatures: []*pqcrypto.SignatureEnvelope{req.RecipientSig},
 	}, contracts.EvalContext{
 		BlockHeight: currentHeight,
 		SigHash:     digest,
 	})
 	if err != nil || !res.Passed {
-		return nil, fmt.Errorf("contracts VM rejected HTLC claim (wrong preimage or signature): %v", err)
+		return nil, fmt.Errorf("contracts VM rejected swap claim (wrong secret or signature): %v", err)
 	}
 
 	s.Status = StatusClaimed
@@ -403,6 +509,8 @@ func (r *Registry) Claim(req *ClaimSwapRequest, currentHeight uint64) (*Swap, er
 }
 
 // Refund executes the timelocked Refund branch inside pkg/contracts VM once BlockHeight >= RefundHeight.
+// For XMR_ED25519 swaps, initiator MUST reveal their Monero scalar s_B (refund_secret_hex) so the
+// XMR holder can combine (s_A + s_B mod L) and recover 100% of their Monero!
 func (r *Registry) Refund(req *RefundSwapRequest, currentHeight uint64) (*Swap, error) {
 	if req == nil || req.InitiatorSig == nil || req.InitiatorSig.Alg != pqcrypto.SigAlgMLDSA87 {
 		return nil, errors.New("valid ML-DSA-87 initiator_sig required")
@@ -418,22 +526,78 @@ func (r *Registry) Refund(req *RefundSwapRequest, currentHeight uint64) (*Swap, 
 		return nil, fmt.Errorf("swap is not LOCKED (status=%s)", s.Status)
 	}
 
-	prog := contracts.NewCrossChainHTLCPredicate(s.HashLock, s.RecipientPKHash, s.InitiatorPKHash, s.RefundHeight)
+	prog := swapPredicate(s)
 	digest := RefundDigest(s.ID, s.RefundHeight)
+	var stackItems [][]byte
+	var revealedSB string
+	if strings.EqualFold(s.EVMMode, "XMR_ED25519") {
+		sbHex := strings.TrimPrefix(strings.TrimSpace(strings.ToLower(req.RefundSecretHex)), "0x")
+		sb, err := hex.DecodeString(sbHex)
+		if err != nil || len(sb) != 32 {
+			return nil, errors.New("XMR_ED25519 refund requires initiator's 32-byte Monero secret share s_B (refund_secret_hex)")
+		}
+		stackItems = [][]byte{{0}, {1}, sb}
+		revealedSB = "0x" + hex.EncodeToString(sb)
+	} else {
+		stackItems = [][]byte{{0}}
+	}
+
 	res, err := contracts.Execute(prog, &contracts.Witness{
-		StackItems: [][]byte{{0}}, // Refund branch
+		StackItems: stackItems,
 		Signatures: []*pqcrypto.SignatureEnvelope{req.InitiatorSig},
 	}, contracts.EvalContext{
 		BlockHeight: currentHeight,
 		SigHash:     digest,
 	})
 	if err != nil || !res.Passed {
-		return nil, fmt.Errorf("contracts VM rejected HTLC refund (timelock #%d vs current #%d or bad sig): %v",
+		return nil, fmt.Errorf("contracts VM rejected swap refund (timelock #%d vs current #%d, secret, or bad sig): %v",
 			s.RefundHeight, currentHeight, err)
 	}
 
 	s.Status = StatusRefunded
 	s.RefundedHeight = currentHeight
+	s.RevealedRefundSecret = revealedSB
+	s.VMGasUsed = res.GasUsed
+	cp := *s
+	return &cp, nil
+}
+
+// Punish executes the XMR_ED25519 anti-griefing Punish branch inside pkg/contracts VM once
+// BlockHeight >= PunishHeight if initiator refused to reveal s_B during the Refund window.
+func (r *Registry) Punish(req *PunishSwapRequest, currentHeight uint64) (*Swap, error) {
+	if req == nil || req.RecipientSig == nil || req.RecipientSig.Alg != pqcrypto.SigAlgMLDSA87 {
+		return nil, errors.New("valid ML-DSA-87 recipient_sig required")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.swaps[req.SwapID]
+	if !ok {
+		return nil, errors.New("swap not found")
+	}
+	if !strings.EqualFold(s.EVMMode, "XMR_ED25519") {
+		return nil, errors.New("punish branch applies only to XMR_ED25519 split-key swaps")
+	}
+	if s.Status != StatusLocked {
+		return nil, fmt.Errorf("swap is not LOCKED (status=%s)", s.Status)
+	}
+
+	prog := swapPredicate(s)
+	digest := PunishDigest(s.ID, s.PunishHeight)
+	res, err := contracts.Execute(prog, &contracts.Witness{
+		StackItems: [][]byte{{0}, {0}}, // Punish branch
+		Signatures: []*pqcrypto.SignatureEnvelope{req.RecipientSig},
+	}, contracts.EvalContext{
+		BlockHeight: currentHeight,
+		SigHash:     digest,
+	})
+	if err != nil || !res.Passed {
+		return nil, fmt.Errorf("contracts VM rejected XMR punish (timelock #%d vs current #%d or bad sig): %v",
+			s.PunishHeight, currentHeight, err)
+	}
+
+	s.Status = StatusPunished
+	s.PunishedHeight = currentHeight
 	s.VMGasUsed = res.GasUsed
 	cp := *s
 	return &cp, nil

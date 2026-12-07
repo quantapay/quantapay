@@ -8,6 +8,7 @@ import (
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
 	"pqpay/pkg/vault"
+	"pqpay/pkg/zkpool"
 )
 
 func (d *Daemon) handleListVaults(w http.ResponseWriter, r *http.Request) {
@@ -119,15 +120,23 @@ func (d *Daemon) handleListValidators(w http.ResponseWriter, r *http.Request) {
 	pol := d.staking.Policy()
 	list := d.staking.List()
 	active := d.staking.ActiveRoster()
+	totalStake := d.staking.TotalActiveStake()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"height":              h,
-		"epoch_blocks":        pol.EpochBlocks,
-		"next_epoch_height":   d.staking.NextEpochBoundary(h),
-		"min_stake_atomic":    pol.MinStakeAtomic,
-		"min_stake_qtp":       monetary.FormatQTP(pol.MinStakeAtomic),
-		"unbond_delay_blocks": pol.UnbondDelayBlocks,
-		"active_count":        len(active),
-		"validators":          list,
+		"height":                    h,
+		"epoch_blocks":              pol.EpochBlocks,
+		"next_epoch_height":         d.staking.NextEpochBoundary(h),
+		"min_stake_atomic":          pol.MinStakeAtomic,
+		"min_stake_qtp":             monetary.FormatQTP(pol.MinStakeAtomic),
+		"unbond_delay_blocks":       pol.UnbondDelayBlocks,
+		"max_activations_per_epoch": pol.MaxActivationsPerEpoch,
+		"bootstrap_guard_blocks":    pol.BootstrapGuardBlocks,
+		"require_on_chain_bond":     pol.RequireOnChainBond,
+		"staking_escrow_address":    zkpool.StakingEscrowAddress().Encode(),
+		"total_active_stake_atomic": totalStake,
+		"total_active_stake_qtp":    monetary.FormatQTP(totalStake),
+		"quorum_stake_qtp":          monetary.FormatQTP(zkpool.WeightedQuorumThreshold(totalStake)),
+		"active_count":              len(active),
+		"validators":                list,
 	})
 }
 
@@ -136,16 +145,25 @@ func (d *Daemon) handleRegisterValidator(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	// Allow up to 512 KiB so an optional full Goldilocks zk-STARK BondTx fits cleanly.
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	var req staking.RegisterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid RegisterRequest JSON"})
 		return
 	}
-	rec, err := d.staking.Register(&req, d.pool.Height())
+	rec, err := d.staking.RegisterWithPool(&req, d.pool.Height(), d.pool)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	// If a verified on-chain BondTx was supplied, admit & gossip it via Dandelion++ so its
+	// shielded input nullifiers are permanently consumed on-chain!
+	if req.BondTx != nil {
+		if err := d.SubmitRawZKTransaction(req.BondTx); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bond_tx admission failed: " + err.Error()})
+			return
+		}
 	}
 	d.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -171,7 +189,7 @@ func (d *Daemon) handleUnbondValidator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.bft.enabled() {
-		d.bft.UpdateRoster(d.staking.ActiveRoster())
+		d.bft.UpdateWeightedRoster(d.staking.ActiveWeights())
 	}
 	d.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]any{

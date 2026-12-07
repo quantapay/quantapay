@@ -104,6 +104,56 @@ func NewCrossChainHTLCPredicate(hashLock, recipientPKHash, refundPKHash pqcrypto
 		Program()
 }
 
+// NewXMREd25519SwapPredicate constructs QuantaPay's trustless QTP <-> Monero (XMR)
+// 3-branch split-key atomic swap contract (COMIT / EigenWallet Cancel-Refund-Punish model)
+// verified natively by OpEd25519PubCheck + ML-DSA-87:
+//   - Claim branch (Witness.StackItems = [[1], s_A]):
+//     Reveals Monero spend-key share s_A with s_A*B == xmrClaimPub (P_A) + recipient ML-DSA-87 sig.
+//     Initiator combines (s_A + s_B mod L) to sweep the locked XMR!
+//   - Refund-Reveal branch (Witness.StackItems = [[0], [1], s_B], BlockHeight >= refundHeight):
+//     Initiator reclaims QTP ONLY by revealing s_B with s_B*B == xmrRefundPub (P_B) + initiator ML-DSA-87 sig.
+//     XMR holder combines (s_A + s_B mod L) to recover 100% of their XMR!
+//   - Punish branch (Witness.StackItems = [[0], [0]], BlockHeight >= punishHeight):
+//     If initiator refuses to reveal s_B past punishHeight (> refundHeight), recipient seizes the QTP!
+func NewXMREd25519SwapPredicate(
+	xmrClaimPub, xmrRefundPub, recipientPKHash, initiatorPKHash pqcrypto.Hash,
+	refundHeight, punishHeight uint64,
+) *Program {
+	return NewBuilder().
+		PushWitness(0).
+		Op(OpIf).
+		PushWitness(1).
+		Op(OpEd25519PubCheck).
+		PushHash(xmrClaimPub).
+		Op(OpEqualVerify).
+		PushU64(0).
+		PushHash(recipientPKHash).
+		Op(OpCheckSigMLDSA).
+		Op(OpElse).
+		PushWitness(1).
+		Op(OpIf).
+		PushU64(refundHeight).
+		Op(OpCheckHeightGTE).
+		Op(OpVerify).
+		PushWitness(2).
+		Op(OpEd25519PubCheck).
+		PushHash(xmrRefundPub).
+		Op(OpEqualVerify).
+		PushU64(0).
+		PushHash(initiatorPKHash).
+		Op(OpCheckSigMLDSA).
+		Op(OpElse).
+		PushU64(punishHeight).
+		Op(OpCheckHeightGTE).
+		Op(OpVerify).
+		PushU64(0).
+		PushHash(recipientPKHash).
+		Op(OpCheckSigMLDSA).
+		Op(OpEndIf).
+		Op(OpEndIf).
+		Program()
+}
+
 // NewTimelockPredicate locks a shielded note until BlockHeight >= unlockHeight,
 // after which ownerPKHash can spend it with a valid ML-DSA-87 signature (Witness.Signatures[0]).
 func NewTimelockPredicate(ownerPKHash pqcrypto.Hash, unlockHeight uint64) *Program {
