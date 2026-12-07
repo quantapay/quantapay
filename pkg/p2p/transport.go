@@ -17,6 +17,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -166,9 +167,11 @@ type Node struct {
 	seenBlocks    map[pqcrypto.Hash]struct{}
 	seenProposals map[pqcrypto.Hash]struct{}
 	seenVotes     map[pqcrypto.Hash]struct{}
-	stemPeerID  pqcrypto.Hash
-	stemProbPct int // 0..100 probability of continuing stem phase
-	closed      bool
+	stemPeerID    pqcrypto.Hash
+	stemProbPct   int // 0..100 probability of continuing stem phase
+	socks5Proxy   string
+	socks5All     bool
+	closed        bool
 	stopCh      chan struct{}
 	wg          sync.WaitGroup
 }
@@ -255,12 +258,53 @@ func (n *Node) NegotiatedCurves() []tls.CurveID {
 	return out
 }
 
-// Connect dials a remote peer over PQ TLS 1.3 and performs ML-DSA-87 mutual auth.
+// SetSOCKS5Proxy configures an optional RFC 1928 SOCKS5 proxy (such as Tor on 127.0.0.1:9050).
+// When set, all .onion peers automatically dial through the proxy; if routeAll is true,
+// every outbound P2P peer connection (including clearnet IPs/hostnames) routes through it.
+func (n *Node) SetSOCKS5Proxy(proxyAddr string, routeAll bool) {
+	n.mu.Lock()
+	n.socks5Proxy = strings.TrimSpace(proxyAddr)
+	n.socks5All = routeAll
+	n.mu.Unlock()
+}
+
+// Connect dials a remote peer over PQ TLS 1.3 (directly or via Tor SOCKS5 for .onion / --tor-all)
+// and performs ML-DSA-87 mutual auth.
 func (n *Node) Connect(addr string) error {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", addr, n.tlsClientCfg)
+	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("tls dial %s: %w", addr, err)
+		return fmt.Errorf("invalid peer address %s: %w", addr, err)
+	}
+	n.mu.RLock()
+	proxyAddr := n.socks5Proxy
+	routeAll := n.socks5All
+	n.mu.RUnlock()
+
+	onion := isOnionHost(host)
+	if onion && proxyAddr == "" {
+		return fmt.Errorf("cannot dial .onion peer %s without --tor-proxy (e.g. 127.0.0.1:9050)", addr)
+	}
+
+	var conn *tls.Conn
+	if proxyAddr != "" && (onion || routeAll) {
+		rawConn, err := dialSOCKS5(proxyAddr, addr, 15*time.Second)
+		if err != nil {
+			return fmt.Errorf("socks5 dial %s: %w", addr, err)
+		}
+		tc := tls.Client(rawConn, n.tlsClientCfg.Clone())
+		_ = tc.SetDeadline(time.Now().Add(15 * time.Second))
+		if err := tc.Handshake(); err != nil {
+			_ = tc.Close()
+			return fmt.Errorf("tls handshake over socks5 %s: %w", addr, err)
+		}
+		_ = tc.SetDeadline(time.Time{})
+		conn = tc
+	} else {
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, n.tlsClientCfg)
+		if err != nil {
+			return fmt.Errorf("tls dial %s: %w", addr, err)
+		}
 	}
 	return n.handshakeAndRegister(conn, addr)
 }

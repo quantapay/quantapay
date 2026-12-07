@@ -1,0 +1,68 @@
+name: Reproducible Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-release:
+    name: Test, Reproducible Build & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run full race-checked verification suite
+        run: |
+          go vet ./...
+          GOOS=js GOARCH=wasm go vet ./cmd/pqpay-wasm
+          go test -race -count=1 ./...
+
+      - name: Build deterministic release artifacts (zero workstation metadata)
+        env:
+          TZ: UTC
+        run: |
+          make release
+          # Verify bit-for-bit determinism by rebuilding pqpayd-linux-amd64 into a temp file and comparing SHA-256!
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /tmp/pqpayd-check ./cmd/pqpayd
+          H1=$(sha256sum dist/pqpayd-linux-amd64 | awk '{print $1}')
+          H2=$(sha256sum /tmp/pqpayd-check | awk '{print $1}')
+          echo "Reproducibility check: $H1 == $H2"
+          test "$H1" = "$H2"
+
+      - name: Package wallet-web static bundle
+        env:
+          TZ: UTC
+        run: |
+          (cd wallet-web && zip -q -X ../dist/quantapay-wallet-web.zip index.html quantapay-wallet.wasm wasm_exec.js favicon.svg _headers quantapay-wallet-offline.html SHA256SUMS.txt)
+          (cd dist && LC_ALL=C sha256sum pqpay* quantapay-wallet* > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/pqpayd-linux-amd64 \
+            dist/pqpay-linux-amd64 \
+            dist/pqpayd-linux-arm64 \
+            dist/pqpay-linux-arm64 \
+            dist/pqpay-darwin-arm64 \
+            dist/pqpay-darwin-amd64 \
+            dist/quantapay-wallet.wasm \
+            dist/quantapay-wallet-offline.html \
+            dist/quantapay-wallet-web.zip \
+            dist/SHA256SUMS.txt \
+            --title "QuantaPay ${GITHUB_REF_NAME} (Reproducible Build)" \
+            --notes "Built deterministically on clean ephemeral runners (\`-trimpath -buildvcs=false -ldflags='-s -w -buildid='\`). Verify every file against \`SHA256SUMS.txt\`."
