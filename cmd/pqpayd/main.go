@@ -23,7 +23,8 @@ func main() {
 	validatorsCSV := flag.String("validators", os.Getenv("PQPAY_VALIDATORS"), "comma-separated 64-char hex ML-DSA-65 ValidatorIDs for rotating-leader BFT")
 	validator := flag.Bool("validator", false, "enable single-node block production when --validators is empty")
 	blockInterval := flag.Duration("block-interval", 5*time.Second, "block interval / BFT view-change timeout")
-	founderAddr := flag.String("founder-addr", "", "optional qtpzk1... address for Epoch-0 20% Zcash-style founder stream")
+	founderAddr := flag.String("founder-addr", os.Getenv("PQPAY_FOUNDER_ADDR"), "optional override for consensus-enforced Epoch-0 20% founder address (defaults to canonical network address)")
+	rewardAddr := flag.String("reward-addr", os.Getenv("PQPAY_REWARD_ADDR"), "optional cold qtpzk1... payout address for this validator's 80% block rewards")
 	apiToken := flag.String("api-token", os.Getenv("PQPAY_API_TOKEN"), "optional Bearer token for wallet & mutating RPC/UI actions")
 	timelockBlks := flag.Uint64("timelock-blocks", 4, "minimum constitutional timelock blocks for forkless upgrades")
 	flag.Parse()
@@ -54,6 +55,7 @@ func main() {
 		Validators:    validators,
 		BlockInterval: *blockInterval,
 		FounderAddr:   *founderAddr,
+		RewardAddr:    *rewardAddr,
 		APIToken:      *apiToken,
 		Policy:        monetary.DevnetFullEconomicsPolicy(),
 		TimelockBlks:  *timelockBlks,

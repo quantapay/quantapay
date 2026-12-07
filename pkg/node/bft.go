@@ -171,7 +171,7 @@ func (d *Daemon) bftTick() {
 	d.bft.mu.Unlock()
 
 	pending := d.drainMempool()
-	cand, err := d.pool.BuildCandidateBlock(d.identity, d.wallet.Address(), pending, round)
+	cand, err := d.pool.BuildCandidateBlock(d.identity, d.rewardAddr, pending, round)
 	if err != nil {
 		log.Printf("[pqpayd] BFT candidate build error (h=%d r=%d): %v", nextHeight, round, err)
 		return

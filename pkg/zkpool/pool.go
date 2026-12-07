@@ -210,21 +210,8 @@ func randomFieldElem() (stark.Elem, error) {
 }
 
 // SealZKNote encrypts (value, blinding, memo) to recipient using ML-KEM-1024 + AES-256-GCM
-// and computes the unlinkable algebraic Poseidon commitment.
+// with fresh random blinding and computes the unlinkable algebraic Poseidon commitment.
 func SealZKNote(recipient *ZKAddress, value uint64, memo []byte) (cm stark.Digest, blinding [2]stark.Elem, enc *pqcrypto.EncryptedNote, err error) {
-	if recipient == nil {
-		return stark.Digest{}, [2]stark.Elem{}, nil, errors.New("nil recipient ZKAddress")
-	}
-	if value > stark.MaxShieldedValue {
-		return stark.Digest{}, [2]stark.Elem{}, nil, errors.New("value exceeds 56-bit STARK range bound")
-	}
-	if len(memo) > pqcrypto.MaxMemoSize {
-		return stark.Digest{}, [2]stark.Elem{}, nil, errors.New("memo exceeds max size")
-	}
-	ek, err := mlkem.NewEncapsulationKey1024(recipient.EncapKeyBytes)
-	if err != nil {
-		return stark.Digest{}, [2]stark.Elem{}, nil, fmt.Errorf("parse ML-KEM-1024 key: %w", err)
-	}
 	b0, err := randomFieldElem()
 	if err != nil {
 		return stark.Digest{}, [2]stark.Elem{}, nil, err
@@ -234,25 +221,46 @@ func SealZKNote(recipient *ZKAddress, value uint64, memo []byte) (cm stark.Diges
 		return stark.Digest{}, [2]stark.Elem{}, nil, err
 	}
 	blinding = [2]stark.Elem{b0, b1}
+	cm, enc, err = SealZKNoteWithBlinding(recipient, value, blinding, memo)
+	return cm, blinding, enc, err
+}
+
+// SealZKNoteWithBlinding encrypts (value, blinding, memo) to recipient using ML-KEM-1024 + AES-256-GCM
+// with a caller-supplied Goldilocks blinding pair and computes the algebraic Poseidon commitment.
+func SealZKNoteWithBlinding(recipient *ZKAddress, value uint64, blinding [2]stark.Elem, memo []byte) (cm stark.Digest, enc *pqcrypto.EncryptedNote, err error) {
+	if recipient == nil {
+		return stark.Digest{}, nil, errors.New("nil recipient ZKAddress")
+	}
+	if value > stark.MaxShieldedValue {
+		return stark.Digest{}, nil, errors.New("value exceeds 56-bit STARK range bound")
+	}
+	if len(memo) > pqcrypto.MaxMemoSize {
+		return stark.Digest{}, nil, errors.New("memo exceeds max size")
+	}
+	ek, err := mlkem.NewEncapsulationKey1024(recipient.EncapKeyBytes)
+	if err != nil {
+		return stark.Digest{}, nil, fmt.Errorf("parse ML-KEM-1024 key: %w", err)
+	}
+	b0, b1 := blinding[0], blinding[1]
 	cm = stark.PoseidonNoteCommitment(stark.NewElem(value), stark.Zero, blinding, recipient.OwnerPK)
 
 	sharedSecret, kemCT := ek.Encapsulate()
 	viewTag := pqcrypto.ComputeViewTag(sharedSecret)
 	aeadKey, err := hkdf.Key(sha3.New256, sharedSecret, kemCT, "pqpay.zknote.aead.v2", 32)
 	if err != nil {
-		return stark.Digest{}, [2]stark.Elem{}, nil, err
+		return stark.Digest{}, nil, err
 	}
 	blk, err := aes.NewCipher(aeadKey)
 	if err != nil {
-		return stark.Digest{}, [2]stark.Elem{}, nil, err
+		return stark.Digest{}, nil, err
 	}
 	gcm, err := cipher.NewGCM(blk)
 	if err != nil {
-		return stark.Digest{}, [2]stark.Elem{}, nil, err
+		return stark.Digest{}, nil, err
 	}
 	var nonce [12]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return stark.Digest{}, [2]stark.Elem{}, nil, err
+		return stark.Digest{}, nil, err
 	}
 
 	// Plaintext: value(8) || b0(8) || b1(8) || memoLen(2) || memo
@@ -267,7 +275,7 @@ func SealZKNote(recipient *ZKAddress, value uint64, memo []byte) (cm stark.Diges
 	aad := append(cmBytes[:], kemCT...)
 	ct := gcm.Seal(nil, nonce[:], plain, aad)
 
-	return cm, blinding, &pqcrypto.EncryptedNote{
+	return cm, &pqcrypto.EncryptedNote{
 		KEMAlg:        pqcrypto.KEMAlgMLKEM1024,
 		ViewTag:       viewTag,
 		KEMCiphertext: kemCT,
@@ -931,6 +939,7 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 	}
 
 	nextHeight := p.height + 1
+	parentRoot := p.tree.Root()
 	valSub, fndSub := p.policy.BlockSubsidySplit(nextHeight, p.totalMinted, p.founderMinted)
 	if p.founderAddr == nil {
 		fndSub = 0
@@ -967,7 +976,8 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 		})
 	}
 	if founderPayout > 0 && p.founderAddr != nil {
-		cmFnd, _, encFnd, err := SealZKNote(p.founderAddr, founderPayout, []byte("zk-founders-stream"))
+		fndBlinding := DeterministicFounderBlinding(nextHeight, parentRoot)
+		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, founderPayout, fndBlinding, []byte("zk-founders-stream"))
 		if err != nil {
 			return 0, 0, err
 		}
@@ -1121,7 +1131,8 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 		valRec = &rec
 	}
 	if fndSub > 0 && p.founderAddr != nil {
-		cmFnd, _, encFnd, err := SealZKNote(p.founderAddr, fndSub, []byte("zk-founders-stream"))
+		fndBlinding := DeterministicFounderBlinding(nextHeight, parentRoot)
+		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, fndSub, fndBlinding, []byte("zk-founders-stream"))
 		if err != nil {
 			return nil, err
 		}
@@ -1207,6 +1218,9 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	}
 	if b.TotalMinted != p.totalMinted+newlyMinted || b.FounderMinted != p.founderMinted+founderNewly || b.FeeVaultBalance != nextVault {
 		return errors.New("candidate supply/vault counters mismatch")
+	}
+	if err := p.verifyFounderOutputLocked(b); err != nil {
+		return err
 	}
 	sim := p.tree.Clone()
 	if b.ValOutput != nil {
@@ -1304,7 +1318,8 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		valRec = &rec
 	}
 	if fndSub > 0 && p.founderAddr != nil {
-		cmFnd, _, encFnd, err := SealZKNote(p.founderAddr, fndSub, []byte("zk-founders-stream"))
+		fndBlinding := DeterministicFounderBlinding(nextHeight, parentRoot)
+		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, fndSub, fndBlinding, []byte("zk-founders-stream"))
 		if err != nil {
 			return nil, err
 		}
@@ -1412,6 +1427,9 @@ func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 	}
 	if b.TotalMinted != p.totalMinted+newlyMinted || b.FounderMinted != p.founderMinted+founderNewly || b.FeeVaultBalance != nextVault {
 		return errors.New("replicated block supply/vault counters mismatch")
+	}
+	if err := p.verifyFounderOutputLocked(b); err != nil {
+		return err
 	}
 
 	// Verify exact Merkle root transition on a cloned tree before mutating live state.

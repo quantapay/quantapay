@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,7 +33,8 @@ type Config struct {
 	Validator     bool
 	Validators    []string // Optional multi-validator ML-DSA-65 ValidatorID hex roster for rotating-leader BFT
 	BlockInterval time.Duration
-	FounderAddr   string // Optional "qtpzk1..." address for Epoch-0 20% Zcash-style founder stream
+	FounderAddr   string // Optional override for Epoch-0 20% Zcash-style founder stream (defaults to zkpool.CanonicalFounderAddress)
+	RewardAddr    string // Optional cold qtpzk1... payout address for this validator's 80% block rewards (defaults to node's own wallet)
 	APIToken      string // Optional Bearer token protecting wallet & admin RPC endpoints
 	Policy        monetary.Policy
 	TimelockBlks  uint64
@@ -40,11 +42,12 @@ type Config struct {
 
 // Daemon is a running pqpayd node instance.
 type Daemon struct {
-	cfg      Config
-	store    *storage.Store
-	identity *pqcrypto.Identity
-	wallet   *zkpool.ZKWallet
-	pool     *zkpool.ZKPool
+	cfg        Config
+	store      *storage.Store
+	identity   *pqcrypto.Identity
+	wallet     *zkpool.ZKWallet
+	rewardAddr *zkpool.ZKAddress
+	pool       *zkpool.ZKPool
 	host     *pqruntime.Host
 	gov      *governance.Engine
 	net      *p2p.Node
@@ -93,15 +96,26 @@ func Start(cfg Config) (*Daemon, error) {
 	w := zkpool.NewZKWallet(id)
 
 	var founderAddr *zkpool.ZKAddress
-	if cfg.FounderAddr != "" {
-		founderAddr, err = zkpool.ParseZKAddress(cfg.FounderAddr)
+	if strings.TrimSpace(cfg.FounderAddr) != "" {
+		founderAddr, err = zkpool.ParseZKAddress(strings.TrimSpace(cfg.FounderAddr))
 		if err != nil {
 			return nil, fmt.Errorf("invalid --founder-addr: %w", err)
 		}
 	} else {
-		// Default founder stream on single-node testnets routes to a separate deterministic
-		// founder key derived from the genesis policy or node seed if unspecified.
-		founderAddr = w.Address()
+		// Default to the consensus-enforced canonical Founder address so every node joining
+		// the network automatically verifies & enforces the exact Epoch-0 Founders' Stream.
+		founderAddr, err = zkpool.ParseZKAddress(zkpool.CanonicalFounderAddress)
+		if err != nil {
+			return nil, fmt.Errorf("invalid canonical founder address: %w", err)
+		}
+	}
+
+	rewardAddr := w.Address()
+	if strings.TrimSpace(cfg.RewardAddr) != "" {
+		rewardAddr, err = zkpool.ParseZKAddress(strings.TrimSpace(cfg.RewardAddr))
+		if err != nil {
+			return nil, fmt.Errorf("invalid --reward-addr: %w", err)
+		}
 	}
 
 	// Restore persisted state from disk if present.
@@ -155,6 +169,7 @@ func Start(cfg Config) (*Daemon, error) {
 		store:         store,
 		identity:      id,
 		wallet:        w,
+		rewardAddr:    rewardAddr,
 		pool:          pool,
 		host:          host,
 		gov:           gov,
@@ -441,7 +456,7 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 // ProduceBlockNow immediately produces, broadcasts, and persists one block (used by validator loop & tests).
 func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
 	pending := d.drainMempool()
-	blk, err := d.pool.ProduceBlock(d.identity, d.wallet.Address(), pending)
+	blk, err := d.pool.ProduceBlock(d.identity, d.rewardAddr, pending)
 	if err != nil {
 		return nil, err
 	}

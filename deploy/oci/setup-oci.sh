@@ -31,6 +31,8 @@ PQPAY_PEERS=
 PQPAY_VALIDATORS=
 PQPAY_BLOCK_INTERVAL=5s
 PQPAY_FOUNDER_ADDR=
+# Optional cold qtpzk1... payout address for this validator's 80% block rewards (keeps cloud VM hot wallet empty)
+PQPAY_REWARD_ADDR=
 # Remove --validator on follower nodes that only sync & serve Explorer/RPC
 PQPAY_EXTRA_FLAGS=--validator
 EOF
