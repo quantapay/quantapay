@@ -49,11 +49,11 @@
     }
     .nav-inner {
       display: flex; align-items: center; justify-content: space-between;
-      height: 66px; gap: 16px;
+      height: 66px; gap: 14px; flex-wrap: nowrap;
     }
     .brand {
-      display: flex; align-items: center; gap: 10px;
-      font-weight: 700; font-size: 18px; color: var(--fg); letter-spacing: -0.02em;
+      display: flex; align-items: center; gap: 9px; flex-shrink: 0; white-space: nowrap;
+      font-weight: 700; font-size: 17px; color: var(--fg); letter-spacing: -0.02em;
     }
     .brand:hover { text-decoration: none; }
     .brand-tag {
@@ -61,24 +61,33 @@
       padding: 2px 7px; border-radius: 999px;
       background: rgba(56,189,248,0.12); color: var(--cyan); border: 1px solid rgba(56,189,248,0.3);
     }
-    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--muted); }
-    .nav-links a { color: var(--muted); }
+    .nav-links {
+      display: flex; align-items: center; gap: 15px; font-size: 13.5px; color: var(--muted);
+      flex-wrap: nowrap; white-space: nowrap;
+    }
+    .nav-links a { color: var(--muted); white-space: nowrap; flex-shrink: 0; }
     .nav-links a:hover { color: var(--fg); text-decoration: none; }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-      padding: 10px 18px; border-radius: 9px; font-weight: 600; font-size: 14px;
+      padding: 10px 18px; border-radius: 9px; font-weight: 700; font-size: 14px;
       border: 1px solid transparent; cursor: pointer; transition: all 0.15s ease;
+      white-space: nowrap; flex-shrink: 0;
     }
     .btn:hover { text-decoration: none; transform: translateY(-1px); }
-    .btn-primary {
-      background: linear-gradient(135deg, var(--cyan), #0ea5e9);
-      color: #04101c; box-shadow: 0 6px 24px rgba(56,189,248,0.22);
+    .btn-primary, .nav-links a.btn-primary {
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      color: #ffffff !important; border-color: rgba(56,189,248,0.45);
+      box-shadow: 0 4px 18px rgba(2,132,199,0.32);
     }
-    .btn-secondary {
+    .btn-primary:hover, .nav-links a.btn-primary:hover {
+      background: linear-gradient(135deg, #0ea5e9, #0284c7);
+      color: #ffffff !important;
+    }
+    .btn-secondary, .nav-links a.btn-secondary {
       background: rgba(255,255,255,0.03);
-      color: var(--fg); border-color: var(--border-hi);
+      color: var(--fg) !important; border-color: var(--border-hi);
     }
-    .btn-secondary:hover { background: rgba(255,255,255,0.07); }
+    .btn-secondary:hover, .nav-links a.btn-secondary:hover { background: rgba(255,255,255,0.07); }
     .btn-sm { padding: 7px 13px; font-size: 13px; }
 
     /* Hero */
@@ -220,8 +229,12 @@
       background: rgba(251,191,36,0.06); border: 1px solid rgba(251,191,36,0.22);
       color: #d6c58b; font-size: 12.5px;
     }
+    @media (max-width: 1024px) {
+      .nav-links .hide-md { display: none; }
+    }
     @media (max-width: 720px) {
       .nav-links .hide-sm { display: none; }
+      .nav-links { gap: 10px; font-size: 13px; }
       .hero { padding-top: 48px; }
     }
   </style>
@@ -236,14 +249,15 @@
       <span class="brand-tag">QTP</span>
     </a>
     <div class="nav-links">
-      <a href="#architecture" class="hide-sm">Architecture</a>
-      <a href="#tokenomics" class="hide-sm">Tokenomics</a>
-      <a href="#governance" class="hide-sm">Governance</a>
+      <a href="#architecture" class="hide-md">Architecture</a>
+      <a href="#swaps" class="hide-md">Swaps</a>
+      <a href="#tokenomics" class="hide-md">Tokenomics</a>
+      <a href="#governance" class="hide-md">Governance</a>
       <a href="#run-node" class="hide-sm">Testnet</a>
-      <a href="/whitepaper.html">Whitepaper</a>
-      <a href="/wallet-guide.html">Wallet Guide</a>
-      <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">Web Wallet ↗</a>
-      <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">GitHub ↗</a>
+      <a href="/whitepaper.html" class="hide-sm">Whitepaper</a>
+      <a href="/wallet-guide.html" class="hide-sm">Guide</a>
+      <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">Wallet ↗</a>
+      <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener" class="hide-sm">GitHub ↗</a>
       <a href="https://explorer.quantapay.org" class="btn btn-primary btn-sm" target="_blank" rel="noopener">Live Explorer ↗</a>
     </div>
   </div>
@@ -254,17 +268,17 @@
     <div class="container">
       <div class="badge-live">
         <span class="pulse"></span>
-        <span id="live-banner">Multi-Cloud Post-Quantum Testnet Live · OCI San Jose + GCP Oregon</span>
+        <span id="live-banner">3-Validator Multi-Cloud BFT Testnet Live · OCI San Jose + GCP Oregon</span>
       </div>
       <h1><span class="grad-text">Post-Quantum, Zero-Knowledge</span><br/>Digital Cash Built for the Next Century</h1>
       <p class="hero-sub">
-        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, transparent hash-based Goldilocks zk-STARKs, sub-second Snowman finality, a hardcoded <strong>21,000,000 QTP</strong> supply cap, and forkless democratic governance — with zero trusted setup and zero external dependencies.
+        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, 100% mandatory Goldilocks zk-STARK privacy, 2-phase ML-DSA-65 BFT finality, censorship-resistant cross-chain atomic swaps (<strong>ETH / LUSD / DAI / USDC / USDT / BTC</strong>), a hardcoded <strong>21,000,000 QTP</strong> cap, and forkless democratic governance — with zero trusted setup and zero external dependencies.
       </p>
       <div class="hero-cta">
         <a href="https://wallet.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Open Web Wallet ↗</a>
         <a href="/wallet-guide.html" class="btn btn-secondary">Wallet Setup Guide</a>
         <a href="https://explorer.quantapay.org" class="btn btn-secondary" target="_blank" rel="noopener">Live Explorer ↗</a>
-        <a href="/whitepaper.html" class="btn btn-secondary">Whitepaper</a>
+        <a href="/whitepaper.html" class="btn btn-secondary">Whitepaper v1.2</a>
       </div>
 
       <div class="telemetry" aria-label="Live testnet telemetry">
@@ -279,12 +293,12 @@
           <div class="tel-s" id="t-vault">Fee Smoothing Vault: —</div>
         </div>
         <div class="tel-cell">
-          <div class="tel-k">P2P Transport &amp; Mesh</div>
+          <div class="tel-k">Multi-Cloud BFT Mesh</div>
           <div class="tel-v" id="t-peers" style="color:var(--emerald);">—</div>
-          <div class="tel-s" id="t-tls">PQ TLS 1.3 · ML-DSA-87 Auth</div>
+          <div class="tel-s" id="t-tls">PQ TLS 1.3 · ML-DSA-65 2/3 QC</div>
         </div>
         <div class="tel-cell">
-          <div class="tel-k">Forkless Runtime</div>
+          <div class="tel-k">Runtime &amp; Atomic Swaps</div>
           <div class="tel-v" id="t-rt">—</div>
           <div class="tel-s" id="t-algos">FIPS 202 / 203 / 204 + STARK</div>
         </div>
@@ -295,9 +309,9 @@
   <section id="architecture">
     <div class="container">
       <div class="sec-eyebrow">Protocol Architecture</div>
-      <h2>Every layer engineered against quantum adversaries</h2>
+      <h2>Every layer engineered against quantum &amp; censorship adversaries</h2>
       <p class="sec-lead">
-        Classical elliptic-curve blockchains (ECDSA, Ed25519, Groth16 pairings) break under Shor's algorithm — exposing both spend keys and historical privacy ("harvest now, decrypt later"). QuantaPay replaces every vulnerable primitive from the transport socket up to zero-knowledge proofs.
+        Classical elliptic-curve blockchains (ECDSA, Ed25519, Groth16 pairings) break under Shor's algorithm — exposing both spend keys and historical privacy ("harvest now, decrypt later"). QuantaPay replaces every vulnerable primitive from the P2P transport socket up to zero-knowledge proofs and cross-chain bridges.
       </p>
 
       <div class="grid-3">
@@ -305,35 +319,35 @@
           <div class="card-icon ic-cyan">PQ</div>
           <h3>NIST FIPS 203 &amp; 204 Core</h3>
           <p>Lattice-based <strong>ML-DSA-87 / ML-DSA-65</strong> signatures, <strong>ML-KEM-1024</strong> stealth note encapsulation, <strong>SHA-3 / SHAKE</strong> (FIPS 202), and hybrid <strong>X25519MLKEM768</strong> TLS 1.3 peer channels with channel-bound ML-DSA-87 mutual authentication.</p>
-          <span class="spec-pill">Zero Elliptic-Curve Spend Trust</span>
+          <span class="spec-pill">Zero Elliptic-Curve Spend Trust · Reproducible Builds</span>
         </div>
 
         <div class="card">
           <div class="card-icon ic-emerald">ZK</div>
-          <h3>Transparent Goldilocks zk-STARKs</h3>
-          <p>Pure hash-based zero-knowledge proofs over the 64-bit Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with F<sub>p&sup2;</sub> 128-bit DEEP-ALI + FRI security and Poseidon commitments. Hides amounts, senders, and spent leaves on-chain.</p>
+          <h3>100% Mandatory Goldilocks zk-STARKs</h3>
+          <p>Pure hash-based zero-knowledge proofs over the 64-bit Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with F<sub>p&sup2;</sub> 128-bit DEEP-ALI + FRI security and Poseidon commitments. Every transaction is shielded by default — zero opt-out transparent leak.</p>
           <span class="spec-pill">~250ms Prove · ~11ms Verify · No Trusted Setup</span>
         </div>
 
         <div class="card">
-          <div class="card-icon ic-violet">D++</div>
-          <h3>Network &amp; Metadata Untraceability</h3>
-          <p><strong>Dandelion++</strong> stem/fluff transaction routing with stem-cycle protection resists IP-to-tx correlation, while 1-byte <strong>ViewTag</strong> fast-rejection accelerates ML-KEM-1024 wallet scanning by 256&times;.</p>
+          <div class="card-icon ic-violet">TOR</div>
+          <h3>Tor v3 <code>.onion</code> P2P &amp; Dandelion++</h3>
+          <p>Built-in pure-Go RFC 1928 <strong>Tor SOCKS5</strong> dialer (<code>--tor-proxy</code> / <code>--tor-all</code>) enables anonymous hidden-service peers alongside <strong>Dandelion++</strong> stem/fluff transaction routing and 1-byte <strong>ViewTag</strong> 256&times; fast wallet scanning.</p>
           <span class="spec-pill">qtpzk1... Shielded Stealth Addresses</span>
         </div>
 
         <div class="card">
-          <div class="card-icon ic-amber">21M</div>
-          <h3>Constitutional 21M Monetary Policy</h3>
-          <p>0% Genesis pre-mine, ~88-year 4-year halving emission, <strong>90% Validators / 10% Founder</strong> lifetime split (streamed via an 80/20 per-block split during Years 0–4 only, 0% forever from Year 4+), and a zero-inflation <strong>Fee Smoothing Vault</strong>.</p>
-          <span class="spec-pill">Immutable 21,000,000 QTP Ceiling</span>
+          <div class="card-icon ic-amber">BFT</div>
+          <h3>2-Phase ML-DSA-65 BFT &amp; Staking</h3>
+          <p>Rotating-leader Tendermint-style <strong>Prevote &rarr; 2/3 Polka &rarr; Commit QuorumCert</strong> BFT consensus with permissionless ML-DSA-65 proof-of-possession validator registration, epoch-boundary roster rotation, and automatic <strong>50% equivocation slashing</strong>.</p>
+          <span class="spec-pill">~15 MB RSS · 25/25 Failover Stress Verified</span>
         </div>
 
         <div class="card">
-          <div class="card-icon ic-cyan">VM</div>
-          <h3>Private Note-Predicate Contracts</h3>
-          <p>Gas-bounded (10,000 gas max), deterministic, non-Turing-complete spend predicates unlock <strong>Timelocks</strong>, <strong>M-of-N ML-DSA Multisig</strong>, <strong>HTLC Atomic Swaps</strong>, <strong>2-of-3 Escrow</strong>, and <strong>Covenants</strong> without sacrificing privacy.</p>
-          <span class="spec-pill">23,068 Parallel UTXO Verifies/sec</span>
+          <div class="card-icon ic-cyan">VLT</div>
+          <h3>Un-losable Shamir &amp; Social Vaults</h3>
+          <p>Information-theoretic <strong>GF(256) M-of-N Shamir</strong> seed splitting (immune even to infinite quantum power) paired with on-chain <strong>M-of-N Timelocked Social Recovery Vaults</strong> with owner veto and deterministic 10,000-gas Note-Predicate contracts.</p>
+          <span class="spec-pill">Zero-Custody WASM + 2 MB Air-Gapped HTML</span>
         </div>
 
         <div class="card">
@@ -341,6 +355,39 @@
           <h3>Bicameral ZK Democracy &amp; Forkless Upgrades</h3>
           <p>Private STARK quadratic voting (w&sup2; &le; v) prevents whale plutocracy and coercion, checked by a 1-person-1-vote ML-DSA-87 Citizen Veto Council. Approved upgrades hot-swap automatically after a mandatory timelock.</p>
           <span class="spec-pill">Crypto-Agility Registry · Zero Hard Forks</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="swaps">
+    <div class="container">
+      <div class="sec-eyebrow">Phase 6.5 · Unstoppable Liquidity</div>
+      <h2>Censorship-resistant cross-chain atomic swaps</h2>
+      <p class="sec-lead">
+        Privacy coins that depend on centralized exchanges risk delisting. QuantaPay stays <strong>100% mandatory shielded</strong> and connects directly to Ethereum, Base, Arbitrum, Polygon, and Bitcoin via trustless NIST <strong>SHA-256 HTLCs</strong> — no bridges, no custodians, no KYC, and no single contract address to blacklist.
+      </p>
+
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-icon ic-violet">C2</div>
+          <h3>Ephemeral Per-Swap CREATE2 Escrows</h3>
+          <p><code>QuantaPayEscrowFactory</code> deploys a brand-new 45-byte <strong>EIP-1167 Minimal Proxy</strong> escrow at a unique address for every single swap (~55k gas, &lt;$0.01 on L2) with zero owner/admin keys — defeating static contract blacklists and automated issuer freezes.</p>
+          <span class="spec-pill">contracts/evm/QuantaPayEphemeralEscrow.sol</span>
+        </div>
+
+        <div class="card">
+          <div class="card-icon ic-emerald">L1</div>
+          <h3>Unfreezable Assets First (ETH · LUSD · DAI · BTC)</h3>
+          <p>Native <strong>ETH / POL</strong> (<code>lockETH</code>), immutable zero-blacklist <strong>LUSD</strong>, <strong>DAI</strong>, and pure-Go <strong>Bitcoin BIP-199 P2WSH</strong> (<code>OP_SHA256</code> <code>bc1q...</code>) swaps run alongside USDT-void-return-safe <strong>USDC / USDT</strong> escrows using the exact same 32-byte SHA-256 HashLock.</p>
+          <span class="spec-pill">EVM sha256(0x02) &harr; QTP OpSHA256 &harr; BTC P2WSH</span>
+        </div>
+
+        <div class="card">
+          <div class="card-icon ic-cyan">UI</div>
+          <h3>Zero-Custody Browser &amp; CLI Swaps</h3>
+          <p>Lock, verify, claim, or refund cross-chain swaps directly in <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">wallet.quantapay.org</a> via zero-dependency <code>window.ethereum</code> (MetaMask) — or generate Bitcoin P2WSH scripts and sign swaps offline using <code>pqpay swap</code>.</p>
+          <span class="spec-pill">100% Atomic · Claim Secret or Auto-Refund</span>
         </div>
       </div>
     </div>
@@ -429,6 +476,7 @@
               <tr><td>Year 4+ (Epoch 1+ · Forever)</td><td class="mono ok">100% Validators / 0% Founder forever</td></tr>
               <tr><td>Halving Schedule</td><td class="mono">Every 4 years (~88-year curve, 500ms mainnet target)</td></tr>
               <tr><td>Fee Smoothing Vault</td><td class="mono">20% immediate proposer tip + 80% smoothed vault (0.05%/blk)</td></tr>
+              <tr><td>Post-Cap Security Budget</td><td class="mono ok">Lightweight PoS BFT (~15 MB RAM) + 50% Slashing (Zero Tail Inflation)</td></tr>
             </tbody>
           </table>
         </div>
@@ -474,33 +522,33 @@
   <section id="run-node">
     <div class="container">
       <div class="sec-eyebrow">Live Public Testnet</div>
-      <h2>Multi-cloud PQ TLS 1.3 seeds &amp; verified snapshot fast-sync</h2>
+      <h2>3-Validator Multi-Cloud BFT · PQ TLS 1.3 · Tor <code>.onion</code> Ready</h2>
       <p class="sec-lead">
-        New nodes join over hybrid post-quantum TLS 1.3 (<span class="mono">X25519MLKEM768</span>), verify the ML-DSA-65 signed tip block, deterministically rebuild and verify the full Poseidon Merkle root via state snapshot fast-sync, and stream live blocks in seconds.
+        New nodes join over hybrid post-quantum TLS 1.3 (<span class="mono">X25519MLKEM768</span>) or Tor v3 <span class="mono">.onion</span> hidden services (<span class="mono">--tor-proxy</span>), verify the 2/3 <span class="mono">ML-DSA-65</span> QuorumCert tip block, deterministically rebuild the full Poseidon Merkle root via snapshot fast-sync, and stream live blocks in seconds.
       </p>
 
       <div class="split">
         <div>
-          <h3 style="margin:0 0 12px;font-size:16px;">Active Multi-Cloud Seed Nodes (TCP 9000)</h3>
+          <h3 style="margin:0 0 12px;font-size:16px;">Active Multi-Cloud BFT Validators (TCP 9000)</h3>
           <div class="seed-list">
             <div class="seed-row">
               <div>
                 <div>seed1.quantapay.org:9000</div>
-                <div class="seed-meta">Oracle Cloud · US San Jose · Primary Validator &amp; Explorer</div>
+                <div class="seed-meta">Oracle Cloud · US San Jose · Rotating BFT Validator, Faucet &amp; Explorer</div>
               </div>
               <button class="copy-btn" onclick="copyText('seed1.quantapay.org:9000', this)">Copy</button>
             </div>
             <div class="seed-row">
               <div>
                 <div>seed2.quantapay.org:9000</div>
-                <div class="seed-meta">Oracle Cloud · US San Jose · Sync Relay</div>
+                <div class="seed-meta">Oracle Cloud · US San Jose · Rotating BFT Validator</div>
               </div>
               <button class="copy-btn" onclick="copyText('seed2.quantapay.org:9000', this)">Copy</button>
             </div>
             <div class="seed-row">
               <div>
                 <div>seed3.quantapay.org:9000</div>
-                <div class="seed-meta">Google Cloud · US Oregon · Cross-Cloud Sync Relay</div>
+                <div class="seed-meta">Google Cloud · US Oregon · Cross-Cloud Rotating BFT Validator</div>
               </div>
               <button class="copy-btn" onclick="copyText('seed3.quantapay.org:9000', this)">Copy</button>
             </div>
@@ -511,16 +559,16 @@
         </div>
 
         <div>
-          <h3 style="margin:0 0 12px;font-size:16px;">Run a Syncing Node (Go 1.27+ / Zero External Deps)</h3>
-<pre><code># 1. Clone &amp; build (Go 1.27+, zero external dependencies)
+          <h3 style="margin:0 0 12px;font-size:16px;">Run a Syncing Node (Reproducible Go 1.27+ · Zero External Deps)</h3>
+<pre><code># 1. Clone &amp; deterministic build (or download SHA-256 verified GitHub Release)
 git clone https://github.com/quantapay/quantapay.git &amp;&amp; cd quantapay
-go build -trimpath -ldflags="-s -w" -o pqpay  ./cmd/pqpay
-go build -trimpath -ldflags="-s -w" -o pqpayd ./cmd/pqpayd
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpay  ./cmd/pqpay
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpayd ./cmd/pqpayd
 
-# 2. Generate a Post-Quantum ML-DSA-87 + ML-KEM-1024 wallet
-./pqpay keygen
+# 2. Generate a Cold Post-Quantum Wallet + 2-of-3 Shamir Shares
+./pqpay wallet init --file=my-wallet.json
 
-# 3. Join the live multi-cloud PQ TLS 1.3 testnet
+# 3. Join the live 3-Validator Multi-Cloud BFT testnet (optional: --tor-proxy=127.0.0.1:9050)
 ./pqpayd \
   --data-dir=./pqpay-data \
   --p2p-listen=0.0.0.0:9000 \
@@ -541,7 +589,9 @@ go build -trimpath -ldflags="-s -w" -o pqpayd ./cmd/pqpayd
         <span>· quantapay.org</span>
       </div>
       <div style="display:flex;gap:18px;flex-wrap:wrap;">
-        <a href="/whitepaper.html">Technical Whitepaper v1.0</a>
+        <a href="/whitepaper.html">Technical Whitepaper v1.2</a>
+        <a href="/wallet-guide.html">Wallet &amp; Swap Guide</a>
+        <a href="https://github.com/quantapay/quantapay/releases" target="_blank" rel="noopener">Reproducible Releases</a>
         <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">GitHub (MIT)</a>
         <a href="https://explorer.quantapay.org" target="_blank" rel="noopener">Live Testnet Explorer</a>
         <a href="https://explorer.quantapay.org/api/status" target="_blank" rel="noopener">Status API</a>
@@ -571,18 +621,20 @@ async function loadTelemetry() {
     document.getElementById('t-root').textContent = 'Poseidon Root: ' + (st.state_root || '').slice(0, 18) + '...';
     document.getElementById('t-minted').textContent = st.total_minted_qtp || '—';
     document.getElementById('t-vault').textContent = 'Fee Vault: ' + (st.fee_vault_qtp || '0 QTP') + ' · Cap: 21M';
-    document.getElementById('t-peers').textContent = (st.peer_count + 1) + ' Nodes Live';
+    const vals = st.active_validators || (st.peer_count + 1);
+    document.getElementById('t-peers').textContent = vals + ' BFT Validators';
     document.getElementById('t-tls').textContent = 'PQ TLS 1.3 · ' + (st.pq_tls_curve || 'X25519MLKEM768');
-    document.getElementById('t-rt').textContent = 'v' + st.runtime_version + ' (Live)';
+    const swaps = typeof st.swap_count === 'number' ? ' · ' + st.swap_count + ' Swaps' : '';
+    document.getElementById('t-rt').textContent = 'v' + st.runtime_version + swaps;
     const algos = (st.active_pq_algorithms || []).map(a => a.name.split(' ')[0]).join(', ');
     if (algos) document.getElementById('t-algos').textContent = algos + ' + Goldilocks STARK';
     document.getElementById('live-banner').textContent =
-      'Testnet Live · Block #' + Number(st.height).toLocaleString() + ' · ' + (st.pq_tls_curve || 'X25519MLKEM768') + ' · OCI + GCP';
+      vals + '-Validator Multi-Cloud BFT Live · Block #' + Number(st.height).toLocaleString() + ' · ' + (st.pq_tls_curve || 'X25519MLKEM768');
   } catch (e) {
     document.getElementById('t-height').textContent = 'Live @ Explorer';
     document.getElementById('t-minted').textContent = '21,000,000 QTP Cap';
-    document.getElementById('t-peers').textContent = '3 Multi-Cloud Seeds';
-    document.getElementById('t-rt').textContent = 'v1.0 Testnet';
+    document.getElementById('t-peers').textContent = '3 BFT Validators';
+    document.getElementById('t-rt').textContent = 'v1.2 Testnet';
   }
 }
 loadTelemetry();

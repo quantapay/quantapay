@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QuantaPay (QTP) — Step-by-Step Wallet &amp; Quantum-Safe Recovery Guide</title>
-  <meta name="description" content="Complete step-by-step guide to creating, securing, backing up with 2-of-3 quantum-safe Shamir Secret Sharing, and recovering a non-custodial QuantaPay (QTP) post-quantum wallet." />
+  <title>QuantaPay (QTP) — Wallet, Shamir Recovery &amp; Cross-Chain Swap Guide</title>
+  <meta name="description" content="Complete step-by-step guide to creating a non-custodial QuantaPay (QTP) post-quantum wallet, claiming testnet QTP, setting up 2-of-3 Shamir & Social Vault recovery, and executing censorship-resistant ETH/LUSD/DAI/USDC/USDT/BTC atomic swaps." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -51,8 +51,8 @@
     }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--fg); }
     .brand:hover { text-decoration: none; }
-    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; flex-wrap: wrap; }
-    .nav-links a { color: var(--muted); }
+    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 13.5px; flex-wrap: nowrap; white-space: nowrap; }
+    .nav-links a { color: var(--muted); white-space: nowrap; flex-shrink: 0; }
     .nav-links a:hover { color: var(--fg); text-decoration: none; }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -162,12 +162,13 @@
 
   <main class="container">
     <header class="hero">
-      <span class="pill">Zero-Custody · Post-Quantum · Un-losable Shamir Recovery</span>
-      <h1>Step-by-Step QuantaPay Wallet Setup Guide</h1>
-      <p class="lead">Set up a non-custodial post-quantum <strong>QTP</strong> wallet in under 2 minutes—with in-browser Goldilocks zk-STARK proving and mathematically unbreakable <strong>2-of-3</strong> Shamir backup so losing a device never loses your coins.</p>
+      <span class="pill">Zero-Custody · Post-Quantum · Shamir Recovery · Cross-Chain Swaps</span>
+      <h1>Step-by-Step QuantaPay Wallet &amp; Swap Guide</h1>
+      <p class="lead">Set up a non-custodial post-quantum <strong>QTP</strong> wallet in under 2 minutes—with 1-click Testnet Faucet, in-browser Goldilocks zk-STARK proving, un-losable <strong>2-of-3</strong> Shamir + Social Vault recovery, and trustless <strong>ETH / LUSD / DAI / USDC / USDT / BTC</strong> atomic swaps.</p>
       <div class="cta-row">
         <a class="btn btn-emerald" href="https://wallet.quantapay.org" target="_blank" rel="noopener">Launch Web Wallet (wallet.quantapay.org) ↗</a>
-        <a class="btn btn-secondary" href="#cli-wallet">Use Cold Wallet CLI Instead</a>
+        <a class="btn btn-secondary" href="#atomic-swaps">Cross-Chain Swaps</a>
+        <a class="btn btn-secondary" href="#cli-wallet">Cold Wallet CLI</a>
       </div>
     </header>
 
@@ -267,8 +268,8 @@
       <div class="step-card">
         <div class="step-num">4</div>
         <div>
-          <h3>Receive Private QTP</h3>
-          <p class="muted">Go to <strong>Overview &amp; Receive</strong> and click <strong>Copy Address</strong> to share your <code>qtpzk1...</code> stealth receiving address. Every incoming payment uses a fresh one-time ML-KEM-1024 stealth commitment, so observers on the public Explorer cannot see your balance or link payments to you. Click <strong>↻ Sync Shielded Notes</strong> to decrypt incoming notes locally.</p>
+          <h3>Receive Private QTP (or Claim Free Testnet QTP)</h3>
+          <p class="muted">Go to <strong>Overview &amp; Receive</strong> and click <strong>Copy Address</strong> to share your <code>qtpzk1...</code> stealth receiving address. On testnet, click <strong>Claim Free Testnet QTP</strong> for an instant shielded faucet payout, then click <strong>↻ Sync Shielded Notes</strong> to decrypt incoming notes locally (automatic 500-note batched scanning supports wallets with thousands of shielded notes).</p>
         </div>
       </div>
 
@@ -281,11 +282,32 @@
         </div>
       </div>
 
-      <div class="step-card">
+      <div class="step-card" id="atomic-swaps">
         <div class="step-num">6</div>
         <div>
+          <h3>Execute Censorship-Resistant Cross-Chain Swaps (<code>Swap (ETH / USD)</code> Tab)</h3>
+          <p class="muted">Swap shielded <strong>QTP</strong> peer-to-peer with <strong>LUSD</strong>, <strong>DAI</strong>, native <strong>ETH / POL</strong>, <strong>USDC</strong>, <strong>USDT</strong>, or <strong>Bitcoin (BTC P2WSH)</strong> with zero centralized exchange or bridge custody:</p>
+          <ul class="muted" style="margin:6px 0 0; padding-left:20px;">
+            <li><strong>Ephemeral Per-Swap <code>CREATE2</code> Escrow (Recommended):</strong> Deploys a unique 45-byte EIP-1167 minimal proxy escrow for each individual swap via <code>QuantaPayEscrowFactory</code>—eliminating any single contract address that stablecoin issuers or filters could blacklist.</li>
+            <li><strong>Unfreezable Assets First:</strong> Prefer <strong>Native ETH</strong> (no ERC-20 approve step, zero freeze key), <strong>LUSD</strong> (immutable Liquity stablecoin, zero blacklist key), <strong>DAI</strong>, or <strong>BTC</strong> (BIP-199 P2WSH <code>bc1q...</code>).</li>
+            <li><strong>Atomic MetaMask Flow:</strong> Generate a 32-byte secret &amp; NIST <code>SHA-256</code> HashLock locally, lock QTP with an ML-DSA-87 HTLC predicate, connect MetaMask (<code>window.ethereum</code>) to deploy/fund or claim the counterparty escrow on Base / Arbitrum / Polygon / Ethereum, and automatically refund if the counterparty times out.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-num">7</div>
+        <div>
+          <h3>Optional: On-Chain <code>2-of-3</code> Timelocked Social Recovery Vault</h3>
+          <p class="muted" style="margin-bottom:0;">For long-term savings, open the <strong>Social Vault (2-of-3)</strong> tab to register trusted guardians (e.g., family, hardware backup, lawyer) with a block-height recovery delay. Even if 2 guardians initiate recovery, your primary owner key can <strong>veto</strong> any unauthorized attempt during the timelock window.</p>
+        </div>
+      </div>
+
+      <div class="step-card">
+        <div class="step-num">8</div>
+        <div>
           <h3>Recovering After Losing a Device</h3>
-          <p class="muted" style="margin-bottom:0;">Open <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">wallet.quantapay.org</a> on any new laptop or phone → click <strong>Recover from Shares</strong> → paste any <strong>2 of your 3</strong> <code>qtpshare1-...</code> strings → click <strong>Reconstruct Seed &amp; Open Wallet</strong>. Your exact <code>qtpzk1...</code> address and full shielded balance will appear immediately after clicking Sync.</p>
+          <p class="muted" style="margin-bottom:0;">Open <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">wallet.quantapay.org</a> (or your saved offline HTML bundle) on any new laptop or phone → click <strong>Recover from Shares</strong> → paste any <strong>2 of your 3</strong> <code>qtpshare1-...</code> strings → click <strong>Reconstruct Seed &amp; Open Wallet</strong>. Your exact <code>qtpzk1...</code> address and full shielded balance appear immediately after clicking Sync.</p>
         </div>
       </div>
     </section>
@@ -294,11 +316,11 @@
     <section id="cli-wallet">
       <h2>Option B — Standalone Cold Wallet CLI (macOS / Linux)</h2>
       <div class="card">
-        <p class="muted" style="margin-top:0;">Prefer a pure terminal cold wallet with zero browser involved? Build <code>pqpay</code> from open-source Go 1.27+ (zero external dependencies). Every 24-word phrase and Shamir share is 100% cross-compatible with <code>wallet.quantapay.org</code>.</p>
-        <pre><code># 1. Clone and build the zero-dependency QuantaPay CLI
+        <p class="muted" style="margin-top:0;">Prefer a pure terminal cold wallet with zero browser involved? Download a SHA-256 verified binary from <a href="https://github.com/quantapay/quantapay/releases" target="_blank" rel="noopener">GitHub Releases</a> or compile <code>pqpay</code> reproducibly from open-source Go 1.27+ (zero external dependencies). Every 24-word phrase and Shamir share is 100% cross-compatible with <code>wallet.quantapay.org</code>.</p>
+        <pre><code># 1. Clone and build deterministically (zero external dependencies)
 git clone https://github.com/quantapay/quantapay.git
 cd quantapay
-go build -trimpath -ldflags="-s -w" -o pqpay ./cmd/pqpay
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpay ./cmd/pqpay
 
 # 2. Generate a new post-quantum cold wallet (saved with mode 0600 + prints 24-word phrase)
 ./pqpay wallet init --file=my-wallet.json
@@ -306,7 +328,8 @@ go build -trimpath -ldflags="-s -w" -o pqpay ./cmd/pqpay
 # 3. Split your seed into 2-of-3 quantum-safe Shamir recovery shares
 ./pqpay wallet split --file=my-wallet.json --threshold=2 --shares=3
 
-# 4. Check your shielded balance (decrypts notes locally; ViewKey never leaves your machine)
+# 4. Claim free testnet QTP &amp; check shielded balance (ViewKey never leaves your machine)
+./pqpay faucet --file=my-wallet.json
 ./pqpay wallet balance --file=my-wallet.json
 
 # 5. Send private QTP (proves Goldilocks zk-STARK locally &amp; broadcasts via Dandelion++)
@@ -316,7 +339,11 @@ go build -trimpath -ldflags="-s -w" -o pqpay ./cmd/pqpay
   --amount=1.5 \
   --memo="private test payment"
 
-# 6. Recover your wallet on a brand-new machine from any 2 Shamir shares
+# 6. Cross-chain atomic swaps (Ephemeral CREATE2 EVM or pure-Go Bitcoin BIP-199 P2WSH)
+./pqpay swap create --file=my-wallet.json --amount=10 --asset=LUSD --chain=Base --mode=EPHEMERAL_CREATE2
+./pqpay swap btc-script --hashlock=&lt;64-hex&gt; --claim-pub=&lt;33B-hex&gt; --refund-pub=&lt;33B-hex&gt; --locktime=900000
+
+# 7. Recover your wallet on a brand-new machine from any 2 Shamir shares
 ./pqpay wallet recover --file=recovered.json \
   "qtpshare1-2of3-s1-..." \
   "qtpshare1-2of3-s3-..."</code></pre>
@@ -336,12 +363,16 @@ go build -trimpath -ldflags="-s -w" -o pqpay ./cmd/pqpay
           <p class="muted" style="margin-bottom:0;">Use the built-in <strong>Self-Test Recovery Math</strong> button (or test <code>pqpay wallet recover</code> into a temporary file) to be 100% sure your shares are copied accurately.</p>
         </div>
         <div class="card" style="margin-bottom:0;">
-          <h3>3. Verify the WASM SHA-256 fingerprint</h3>
-          <p class="muted" style="margin-bottom:0;">Check the loaded WASM digest under <em>Security &amp; Offline</em> against open-source releases, or build <code>./scripts/build-wallet-web.sh</code> yourself from GitHub.</p>
+          <h3>3. Verify Reproducible SHA-256 Checksums</h3>
+          <p class="muted" style="margin-bottom:0;">Check the loaded WASM digest under <em>Security &amp; Offline</em> against <code>SHA256SUMS.txt</code> on <a href="https://github.com/quantapay/quantapay/releases" target="_blank" rel="noopener">GitHub Releases</a>, or build <code>./scripts/build-wallet-web.sh</code> yourself from source.</p>
         </div>
         <div class="card" style="margin-bottom:0;">
           <h3>4. Beware malware on everyday devices</h3>
-          <p class="muted" style="margin-bottom:0;">No hot browser wallet can defeat active OS keyloggers. For long-term savings, generate &amp; split keys using the downloadable offline HTML bundle with Wi-Fi off.</p>
+          <p class="muted" style="margin-bottom:0;">No hot browser wallet can defeat active OS keyloggers. For long-term savings, generate &amp; split keys using the downloadable 2 MB offline HTML bundle with Wi-Fi off.</p>
+        </div>
+        <div class="card" style="margin-bottom:0; grid-column: 1 / -1;">
+          <h3>5. Prefer Ephemeral <code>CREATE2</code> &amp; Unfreezable Assets for Cross-Chain Swaps</h3>
+          <p class="muted" style="margin-bottom:0;">When swapping across chains, keep <strong>Ephemeral Per-Swap CREATE2 Factory</strong> enabled and prefer unfreezable assets (<strong>Native ETH</strong>, <strong>LUSD</strong>, <strong>DAI</strong>, <strong>BTC</strong>). Always verify the counterparty's exact 32-byte <code>SHA-256</code> HashLock and ensure your claim timelock expires safely <em>before</em> the counterparty's refund height.</p>
         </div>
       </div>
 

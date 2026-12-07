@@ -1,0 +1,17 @@
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+/whitepaper
+  Cache-Control: no-cache
+
+/whitepaper.html
+  Cache-Control: no-cache
+
+/wallet-guide
+  Cache-Control: no-cache
+
+/wallet-guide.html
+  Cache-Control: no-cache
