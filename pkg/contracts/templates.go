@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 
@@ -64,6 +65,43 @@ func (b *Builder) Program() *Program {
 // HashLock computes the canonical SHA3-256 lock digest for an HTLC preimage.
 func HashLock(preimage []byte) pqcrypto.Hash {
 	return pqcrypto.HashDomain("pqpay.htlc.sha3.v1", preimage)
+}
+
+// CrossChainHashLock computes the standard NIST SHA-256 digest of preimage,
+// byte-for-byte identical to Solidity sha256(abi.encodePacked(preimage)) on
+// Ethereum/Base/Arbitrum/Polygon, Bitcoin OP_SHA256, and Solana hash().
+func CrossChainHashLock(preimage []byte) pqcrypto.Hash {
+	return pqcrypto.Hash(sha256.Sum256(preimage))
+}
+
+// NewCrossChainHTLCPredicate constructs a trustless QTP <-> EVM (USDC/USDT) HTLC
+// verified by OpSHA256 + ML-DSA-87 so the exact same 32-byte preimage unlocks both
+// QuantaPay and QuantaPayHTLC.sol on Ethereum/Base/Arbitrum/Polygon:
+//   - Witness.StackItems[0] == [1] (Claim branch):
+//     Witness.StackItems[1] = 32-byte preimage with SHA-256(preimage) == hashLock,
+//     Witness.Signatures[0] = recipientPKHash ML-DSA-87 signature.
+//   - Witness.StackItems[0] == [0] (Refund branch):
+//     BlockHeight >= refundHeight AND Witness.Signatures[0] = refundPKHash ML-DSA-87 signature.
+func NewCrossChainHTLCPredicate(hashLock, recipientPKHash, refundPKHash pqcrypto.Hash, refundHeight uint64) *Program {
+	return NewBuilder().
+		PushWitness(0).
+		Op(OpIf).
+		PushWitness(1).
+		Op(OpSHA256).
+		PushHash(hashLock).
+		Op(OpEqualVerify).
+		PushU64(0).
+		PushHash(recipientPKHash).
+		Op(OpCheckSigMLDSA).
+		Op(OpElse).
+		PushU64(refundHeight).
+		Op(OpCheckHeightGTE).
+		Op(OpVerify).
+		PushU64(0).
+		PushHash(refundPKHash).
+		Op(OpCheckSigMLDSA).
+		Op(OpEndIf).
+		Program()
 }
 
 // NewTimelockPredicate locks a shielded note until BlockHeight >= unlockHeight,

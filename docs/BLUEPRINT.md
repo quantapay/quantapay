@@ -182,7 +182,7 @@ for HOST in "https://explorer.quantapay.org"; do
   echo "=== node1 ===" && curl -s "$HOST/api/status" | grep -oE '"(height|state_root|peer_count|pq_tls_curve)":[^,]+'
 done
 for IP in <NODE2_IP> <NODE3_IP>; do
-  echo "=== $IP ===" && ssh -i ~/.ssh/oci_quantapay -o IdentitiesOnly=yes ubuntu@$IP \
+  echo "=== $IP ===" && ssh -i ~/.ssh/<your_ssh_key> -o IdentitiesOnly=yes ubuntu@$IP \
     "curl -s http://127.0.0.1:8080/api/status | grep -oE '\"(height|state_root|peer_count|pq_tls_curve)\":[^,]+'"
 done
 ```

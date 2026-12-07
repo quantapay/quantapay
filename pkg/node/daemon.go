@@ -22,6 +22,7 @@ import (
 	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
 	"pqpay/pkg/storage"
+	"pqpay/pkg/swap"
 	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
 )
@@ -58,6 +59,7 @@ type Daemon struct {
 	gov        *governance.Engine
 	vaults     *vault.Registry
 	staking    *staking.Registry
+	swaps      *swap.Registry
 	faucet     *faucetLimiter
 	net        *p2p.Node
 	httpSrv    *http.Server
@@ -174,11 +176,14 @@ func Start(cfg Config) (*Daemon, error) {
 
 	var vaultSnap *vault.Snapshot
 	var stakeSnap *staking.Snapshot
+	var swapSnap *swap.Snapshot
 	if diskState != nil {
 		vaultSnap = diskState.Vaults
 		stakeSnap = diskState.Staking
+		swapSnap = diskState.Swaps
 	}
 	vaultReg := vault.Restore(vaultSnap)
+	swapReg := swap.Restore(swapSnap)
 	stakePol := cfg.StakingPolicy
 	if stakePol.MinStakeAtomic == 0 {
 		stakePol = staking.DefaultTestnetPolicy()
@@ -203,6 +208,7 @@ func Start(cfg Config) (*Daemon, error) {
 		gov:           gov,
 		vaults:        vaultReg,
 		staking:       stakeReg,
+		swaps:         swapReg,
 		faucet:        faucet,
 		bft:           bft,
 		mempool:       make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
@@ -348,6 +354,7 @@ func (d *Daemon) persistLocked() {
 		Runtime: d.host.ActiveRuntime(),
 		Vaults:  d.vaults.Snapshot(),
 		Staking: d.staking.Snapshot(),
+		Swaps:   d.swaps.Snapshot(),
 	}
 	if err := d.store.SaveState(st); err != nil {
 		log.Printf("[pqpayd] WARN: failed to save state to disk: %v", err)
