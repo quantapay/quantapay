@@ -528,10 +528,20 @@ func (w *ZKWallet) CreateZKPayment(
 	return tx, nil
 }
 
-// ZKVote is a validator's ML-DSA-65 finality vote for a candidate ZKBlock at (Height, Round).
+const (
+	// VotePhaseCommit (0) is a final BFT commit vote included in a block's QuorumCert.
+	// Keeping Commit=0 preserves full backwards compatibility with persisted QuorumCerts.
+	VotePhaseCommit uint8 = 0
+	// VotePhasePrevote (1) is a Phase-1 BFT prepare/prevote establishing a 2/3 Polka lock
+	// so two conflicting blocks can never both achieve a 2/3 Commit QuorumCert at the same height.
+	VotePhasePrevote uint8 = 1
+)
+
+// ZKVote is a validator's ML-DSA-65 BFT vote for a candidate ZKBlock at (Height, Round, Phase).
 type ZKVote struct {
 	Height      uint64                      `json:"height"`
 	Round       uint64                      `json:"round"`
+	Phase       uint8                       `json:"phase,omitempty"`
 	BlockDigest pqcrypto.Hash               `json:"block_digest"`
 	VoterID     pqcrypto.Hash               `json:"voter_id"`
 	Sig         *pqcrypto.SignatureEnvelope `json:"sig"`
@@ -542,11 +552,20 @@ func (v *ZKVote) VoteDigest() pqcrypto.Hash {
 	var buf [16]byte
 	binary.LittleEndian.PutUint64(buf[0:8], v.Height)
 	binary.LittleEndian.PutUint64(buf[8:16], v.Round)
-	return pqcrypto.HashDomain("pqpay.zkvote.v2", buf[:], v.BlockDigest[:], v.VoterID[:])
+	parts := [][]byte{buf[:], v.BlockDigest[:], v.VoterID[:]}
+	if v.Phase != VotePhaseCommit {
+		parts = append(parts, []byte{v.Phase})
+	}
+	return pqcrypto.HashDomain("pqpay.zkvote.v2", parts...)
 }
 
-// SignZKVote creates an ML-DSA-65 signed finality vote for a candidate ZKBlock.
+// SignZKVote creates an ML-DSA-65 signed finality Commit vote for a candidate ZKBlock.
 func SignZKVote(voter *pqcrypto.Identity, height, round uint64, blockDigest pqcrypto.Hash) (*ZKVote, error) {
+	return SignZKPhaseVote(voter, height, round, VotePhaseCommit, blockDigest)
+}
+
+// SignZKPhaseVote creates an ML-DSA-65 signed BFT vote for the specified phase (Prevote or Commit).
+func SignZKPhaseVote(voter *pqcrypto.Identity, height, round uint64, phase uint8, blockDigest pqcrypto.Hash) (*ZKVote, error) {
 	if voter == nil {
 		return nil, errors.New("voter identity required")
 	}
@@ -554,6 +573,7 @@ func SignZKVote(voter *pqcrypto.Identity, height, round uint64, blockDigest pqcr
 	v := &ZKVote{
 		Height:      height,
 		Round:       round,
+		Phase:       phase,
 		BlockDigest: blockDigest,
 		VoterID:     voterID,
 	}
@@ -660,6 +680,9 @@ func VerifyQuorumCert(b *ZKBlock, activeSet map[pqcrypto.Hash]struct{}, quorum i
 	for _, v := range b.QuorumCert {
 		if err := VerifyZKVote(v); err != nil {
 			return fmt.Errorf("invalid QC vote: %w", err)
+		}
+		if v.Phase != VotePhaseCommit {
+			return errors.New("QC contains non-commit prevote")
 		}
 		if v.Height != b.Height || v.Round != b.Round || v.BlockDigest != hd {
 			return errors.New("QC vote height/round/digest mismatch")

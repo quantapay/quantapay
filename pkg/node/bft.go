@@ -21,41 +21,55 @@ type heightRoundKey struct {
 	round  uint64
 }
 
-type voterRoundKey struct {
+type voterRoundPhaseKey struct {
 	height uint64
 	round  uint64
+	phase  uint8
 	voter  pqcrypto.Hash
 }
 
-// bftState tracks live multi-validator rotating-leader proposals, ML-DSA-65 finality votes,
-// view-change timers, and Byzantine equivocation evidence.
+// bftState implements provably-safe 2-Phase Rotating-Leader Post-Quantum BFT
+// (Prevote -> 2/3 Polka Lock -> Commit QuorumCert, Tendermint/HotStuff style).
+//
+// Safety invariant: every honest validator signs at most ONE Commit vote per Height
+// (tracked in committedHeight[h]). By quorum intersection (ceil(2N/3) + ceil(2N/3) > N),
+// two conflicting blocks can NEVER both collect a 2/3 Commit QuorumCert at the same
+// height unless >= 1/3 of validators equivocate (which triggers automatic 50% slashing).
 type bftState struct {
-	mu              sync.Mutex
-	roster          []pqcrypto.Hash            // canonically sorted active validator IDs
-	rosterSet       map[pqcrypto.Hash]struct{} // O(1) membership lookup
-	selfID          pqcrypto.Hash
-	selfInRoster    bool
-	quorum          int
-	heightEnteredAt time.Time
-	proposed        map[heightRoundKey]bool
-	votedBlock      map[heightRoundKey]pqcrypto.Hash
-	voterSightings  map[voterRoundKey]pqcrypto.Hash
-	candidates      map[pqcrypto.Hash]*zkpool.ZKBlock
-	votesByDigest   map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
-	equivocations   uint64
+	mu               sync.Mutex
+	roster           []pqcrypto.Hash            // canonically sorted active validator IDs
+	rosterSet        map[pqcrypto.Hash]struct{} // O(1) membership lookup
+	selfID           pqcrypto.Hash
+	selfInRoster     bool
+	quorum           int
+	heightEnteredAt  time.Time
+	proposed         map[heightRoundKey]bool
+	prevotedRound    map[heightRoundKey]pqcrypto.Hash
+	lockedDigest     map[uint64]pqcrypto.Hash
+	lockedBlock      map[uint64]*zkpool.ZKBlock
+	committedHeight  map[uint64]pqcrypto.Hash // Hard safety lock: max 1 Commit vote per height!
+	voterSightings   map[voterRoundPhaseKey]pqcrypto.Hash
+	candidates       map[pqcrypto.Hash]*zkpool.ZKBlock
+	prevotesByDigest map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
+	commitsByDigest  map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
+	equivocations    uint64
 }
 
 func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, error) {
 	selfID := consensus.ValidatorID(self)
 	bs := &bftState{
-		rosterSet:       make(map[pqcrypto.Hash]struct{}),
-		selfID:          selfID,
-		heightEnteredAt: time.Now(),
-		proposed:        make(map[heightRoundKey]bool),
-		votedBlock:      make(map[heightRoundKey]pqcrypto.Hash),
-		voterSightings:  make(map[voterRoundKey]pqcrypto.Hash),
-		candidates:      make(map[pqcrypto.Hash]*zkpool.ZKBlock),
-		votesByDigest:   make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
+		rosterSet:        make(map[pqcrypto.Hash]struct{}),
+		selfID:           selfID,
+		heightEnteredAt:  time.Now(),
+		proposed:         make(map[heightRoundKey]bool),
+		prevotedRound:    make(map[heightRoundKey]pqcrypto.Hash),
+		lockedDigest:     make(map[uint64]pqcrypto.Hash),
+		lockedBlock:      make(map[uint64]*zkpool.ZKBlock),
+		committedHeight:  make(map[uint64]pqcrypto.Hash),
+		voterSightings:   make(map[voterRoundPhaseKey]pqcrypto.Hash),
+		candidates:       make(map[pqcrypto.Hash]*zkpool.ZKBlock),
+		prevotesByDigest: make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
+		commitsByDigest:  make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
 	}
 	for _, s := range raw {
 		trimmed := strings.TrimSpace(strings.ToLower(s))
@@ -135,9 +149,20 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 			delete(b.proposed, k)
 		}
 	}
-	for k := range b.votedBlock {
+	for k := range b.prevotedRound {
 		if k.height <= committedHeight {
-			delete(b.votedBlock, k)
+			delete(b.prevotedRound, k)
+		}
+	}
+	for h := range b.lockedDigest {
+		if h <= committedHeight {
+			delete(b.lockedDigest, h)
+			delete(b.lockedBlock, h)
+		}
+	}
+	for h := range b.committedHeight {
+		if h <= committedHeight {
+			delete(b.committedHeight, h)
 		}
 	}
 	for k := range b.voterSightings {
@@ -148,13 +173,22 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 	for d, blk := range b.candidates {
 		if blk.Height <= committedHeight {
 			delete(b.candidates, d)
-			delete(b.votesByDigest, d)
+			delete(b.prevotesByDigest, d)
+			delete(b.commitsByDigest, d)
 		}
 	}
-	for d, vm := range b.votesByDigest {
+	for d, vm := range b.prevotesByDigest {
 		for _, v := range vm {
 			if v.Height <= committedHeight {
-				delete(b.votesByDigest, d)
+				delete(b.prevotesByDigest, d)
+			}
+			break
+		}
+	}
+	for d, vm := range b.commitsByDigest {
+		for _, v := range vm {
+			if v.Height <= committedHeight {
+				delete(b.commitsByDigest, d)
 			}
 			break
 		}
@@ -200,6 +234,32 @@ func (d *Daemon) bftTick() {
 	round := uint64(elapsed/d.cfg.BlockInterval) - 1
 	leader := d.bft.leaderFor(nextHeight, round)
 	key := heightRoundKey{height: nextHeight, round: round}
+
+	// If locked on a Polka block from an earlier round (e.g. previous leader crashed right after
+	// forming a Polka), re-gossip the locked block + Polka prevotes + our commit so peers converge.
+	if lockedBlk := d.bft.lockedBlock[nextHeight]; lockedBlk != nil && !d.bft.proposed[key] {
+		d.bft.proposed[key] = true
+		ld := lockedBlk.HeaderDigest()
+		polkaVotes := make([]*zkpool.ZKVote, 0, len(d.bft.prevotesByDigest[ld]))
+		for _, v := range d.bft.prevotesByDigest[ld] {
+			polkaVotes = append(polkaVotes, v)
+		}
+		commitVotes := make([]*zkpool.ZKVote, 0, len(d.bft.commitsByDigest[ld]))
+		for _, v := range d.bft.commitsByDigest[ld] {
+			commitVotes = append(commitVotes, v)
+		}
+		d.bft.mu.Unlock()
+
+		_ = d.net.BroadcastZKProposal(lockedBlk)
+		for _, v := range polkaVotes {
+			_ = d.net.BroadcastZKVote(v)
+		}
+		for _, v := range commitVotes {
+			_ = d.net.BroadcastZKVote(v)
+		}
+		return
+	}
+
 	if leader != d.bft.selfID || d.bft.proposed[key] {
 		d.bft.mu.Unlock()
 		return
@@ -220,25 +280,30 @@ func (d *Daemon) bftTick() {
 	log.Printf("[pqpayd] BFT proposing Block #%d (round=%d, leader=%s, txs=%d, root=%s)",
 		cand.Height, cand.Round, d.bft.selfID.Short(), len(cand.Txs), cand.NewRoot.Short())
 
-	vote, err := zkpool.SignZKVote(d.identity, cand.Height, cand.Round, hd)
+	prevote, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhasePrevote, hd)
 	if err != nil {
-		log.Printf("[pqpayd] BFT self-vote error: %v", err)
+		log.Printf("[pqpayd] BFT self-prevote error: %v", err)
 		return
 	}
 
+	var myCommit *zkpool.ZKVote
 	var finalized *zkpool.ZKBlock
 	d.bft.mu.Lock()
 	d.bft.candidates[hd] = cand
-	if _, alreadyVoted := d.bft.votedBlock[key]; !alreadyVoted {
-		d.bft.votedBlock[key] = hd
-		d.recordVoteLocked(vote)
-		finalized = d.checkQuorumLocked(hd)
+	if locked, hasLock := d.bft.lockedDigest[cand.Height]; !hasLock || locked == hd {
+		if _, already := d.bft.prevotedRound[key]; !already {
+			d.bft.prevotedRound[key] = hd
+			d.recordVoteLocked(prevote)
+		}
 	}
+	myCommit, finalized = d.advanceConsensusLocked(hd)
 	d.bft.mu.Unlock()
 
 	_ = d.net.BroadcastZKProposal(cand)
-	_ = d.net.BroadcastZKVote(vote)
-
+	_ = d.net.BroadcastZKVote(prevote)
+	if myCommit != nil {
+		_ = d.net.BroadcastZKVote(myCommit)
+	}
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
 	}
@@ -248,11 +313,12 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 	if b == nil || !d.bft.enabled() {
 		return
 	}
-	if b.Height <= d.pool.Height() {
+	cur := d.pool.Height()
+	if b.Height <= cur {
 		return
 	}
-	if b.Height > d.pool.Height()+1 {
-		go func(h uint64) { _ = d.net.RequestZKSync(h) }(d.pool.Height())
+	if b.Height > cur+1 {
+		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
 		return
 	}
 	d.bft.mu.Lock()
@@ -274,28 +340,32 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 
 	hd := b.HeaderDigest()
 	key := heightRoundKey{height: b.Height, round: b.Round}
-	var myVote *zkpool.ZKVote
+	var myPrevote *zkpool.ZKVote
+	var myCommit *zkpool.ZKVote
 	var finalized *zkpool.ZKBlock
 
 	d.bft.mu.Lock()
 	d.bft.candidates[hd] = b
 	if d.bft.selfInRoster {
-		if prev, ok := d.bft.votedBlock[key]; !ok {
-			if v, err := zkpool.SignZKVote(d.identity, b.Height, b.Round, hd); err == nil {
-				d.bft.votedBlock[key] = hd
-				d.recordVoteLocked(v)
-				myVote = v
+		locked, hasLock := d.bft.lockedDigest[b.Height]
+		if !hasLock || locked == hd {
+			if _, ok := d.bft.prevotedRound[key]; !ok {
+				if v, err := zkpool.SignZKPhaseVote(d.identity, b.Height, b.Round, zkpool.VotePhasePrevote, hd); err == nil {
+					d.bft.prevotedRound[key] = hd
+					d.recordVoteLocked(v)
+					myPrevote = v
+				}
 			}
-		} else if prev != hd {
-			log.Printf("[pqpayd] BFT safety lock: already voted for %s at (h=%d,r=%d), declining conflicting %s",
-				prev.Short(), b.Height, b.Round, hd.Short())
 		}
 	}
-	finalized = d.checkQuorumLocked(hd)
+	myCommit, finalized = d.advanceConsensusLocked(hd)
 	d.bft.mu.Unlock()
 
-	if myVote != nil {
-		_ = d.net.BroadcastZKVote(myVote)
+	if myPrevote != nil {
+		_ = d.net.BroadcastZKVote(myPrevote)
+	}
+	if myCommit != nil {
+		_ = d.net.BroadcastZKVote(myCommit)
 	}
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
@@ -318,23 +388,27 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 		return
 	}
 
+	var myCommit *zkpool.ZKVote
 	var finalized *zkpool.ZKBlock
 	d.bft.mu.Lock()
 	d.recordVoteLocked(v)
-	finalized = d.checkQuorumLocked(v.BlockDigest)
+	myCommit, finalized = d.advanceConsensusLocked(v.BlockDigest)
 	d.bft.mu.Unlock()
 
+	if myCommit != nil {
+		_ = d.net.BroadcastZKVote(myCommit)
+	}
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
 	}
 }
 
 func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
-	vk := voterRoundKey{height: v.Height, round: v.Round, voter: v.VoterID}
+	vk := voterRoundPhaseKey{height: v.Height, round: v.Round, phase: v.Phase, voter: v.VoterID}
 	if prev, seen := d.bft.voterSightings[vk]; seen && prev != v.BlockDigest {
 		d.bft.equivocations++
-		log.Printf("[pqpayd] BYZANTINE EQUIVOCATION DETECTED! Validator %s double-voted at (h=%d,r=%d): %s vs %s",
-			v.VoterID.Short(), v.Height, v.Round, prev.Short(), v.BlockDigest.Short())
+		log.Printf("[pqpayd] BYZANTINE EQUIVOCATION DETECTED! Validator %s double-voted (phase=%d h=%d r=%d): %s vs %s",
+			v.VoterID.Short(), v.Phase, v.Height, v.Round, prev.Short(), v.BlockDigest.Short())
 		if d.staking != nil {
 			if slashed, _, ok := d.staking.SlashEquivocation(v.VoterID, v.Height); ok {
 				log.Printf("[pqpayd] SLASHED 50%% stake (%s) from equivocating validator %s",
@@ -344,31 +418,61 @@ func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
 		return
 	}
 	d.bft.voterSightings[vk] = v.BlockDigest
-	if d.bft.votesByDigest[v.BlockDigest] == nil {
-		d.bft.votesByDigest[v.BlockDigest] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
+
+	if v.Phase == zkpool.VotePhasePrevote {
+		if d.bft.prevotesByDigest[v.BlockDigest] == nil {
+			d.bft.prevotesByDigest[v.BlockDigest] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
+		}
+		d.bft.prevotesByDigest[v.BlockDigest][v.VoterID] = v
+		return
 	}
-	d.bft.votesByDigest[v.BlockDigest][v.VoterID] = v
+	if d.bft.commitsByDigest[v.BlockDigest] == nil {
+		d.bft.commitsByDigest[v.BlockDigest] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
+	}
+	d.bft.commitsByDigest[v.BlockDigest][v.VoterID] = v
 }
 
-func (d *Daemon) checkQuorumLocked(digest pqcrypto.Hash) *zkpool.ZKBlock {
+// advanceConsensusLocked transitions (Prevote Polka -> Lock + Commit -> Finalize QC) atomically.
+func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (myCommit *zkpool.ZKVote, finalized *zkpool.ZKBlock) {
 	cand, ok := d.bft.candidates[digest]
 	if !ok || cand == nil {
-		return nil
+		return nil, nil
 	}
-	votesMap := d.bft.votesByDigest[digest]
-	if len(votesMap) < d.bft.quorum {
-		return nil
+
+	// Phase 1 -> Phase 2: 2/3 Prevote Polka locks this height and emits at most ONE Commit vote per height!
+	if len(d.bft.prevotesByDigest[digest]) >= d.bft.quorum {
+		if _, alreadyLocked := d.bft.lockedDigest[cand.Height]; !alreadyLocked {
+			d.bft.lockedDigest[cand.Height] = digest
+			d.bft.lockedBlock[cand.Height] = cand
+		}
+		if d.bft.selfInRoster {
+			if _, alreadyCommitted := d.bft.committedHeight[cand.Height]; !alreadyCommitted {
+				if d.bft.lockedDigest[cand.Height] == digest {
+					if cv, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil {
+						d.bft.committedHeight[cand.Height] = digest
+						d.recordVoteLocked(cv)
+						myCommit = cv
+					}
+				}
+			}
+		}
 	}
-	qc := make([]*zkpool.ZKVote, 0, len(votesMap))
-	for _, v := range votesMap {
-		qc = append(qc, v)
+
+	// Phase 2 -> Finalize: 2/3 Commit votes form an unforgeable ML-DSA-65 QuorumCert!
+	commits := d.bft.commitsByDigest[digest]
+	if len(commits) >= d.bft.quorum {
+		qc := make([]*zkpool.ZKVote, 0, len(commits))
+		for _, v := range commits {
+			qc = append(qc, v)
+		}
+		sort.Slice(qc, func(i, j int) bool {
+			return qc[i].VoterID.Hex() < qc[j].VoterID.Hex()
+		})
+		cp := *cand
+		cp.QuorumCert = qc
+		finalized = &cp
 	}
-	sort.Slice(qc, func(i, j int) bool {
-		return qc[i].VoterID.Hex() < qc[j].VoterID.Hex()
-	})
-	cp := *cand
-	cp.QuorumCert = qc
-	return &cp
+	return myCommit, finalized
 }
 
 func (d *Daemon) finalizeBFTBlock(blk *zkpool.ZKBlock) {
@@ -396,6 +500,6 @@ func (d *Daemon) finalizeBFTBlock(blk *zkpool.ZKBlock) {
 	_ = d.net.BroadcastZKBlock(blk)
 	log.Printf("[pqpayd] BFT FINALIZED Block #%d (round=%d, proposer=%s, QC=%d/%d ML-DSA-65, txs=%d, val=%s, root=%s)",
 		blk.Height, blk.Round, blk.ProposerPKHash.Short(),
-		len(blk.QuorumCert), len(d.bft.roster),
+		len(blk.QuorumCert), len(rosterSet),
 		len(blk.Txs), monetary.FormatQTP(blk.ValidatorPay), blk.NewRoot.Short())
 }
