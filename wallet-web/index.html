@@ -439,7 +439,7 @@
       <div class="tabs no-print">
         <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
         <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
-        <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (ETH / USD)</button>
+        <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (ETH / USD / XMR / ZEC)</button>
         <button class="tab-btn" data-tab="recovery" onclick="switchTab('recovery')">Shamir Backup</button>
         <button class="tab-btn" data-tab="vault" onclick="switchTab('vault')">Social Vault (2-of-3)</button>
         <button class="tab-btn" data-tab="security" onclick="switchTab('security')">Security &amp; Offline</button>
@@ -575,10 +575,10 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>Unstoppable Cross-Chain Atomic Swap (QTP ⇄ ETH / LUSD / DAI / USDC / USDT)</h2>
-              <div class="muted">Zero CEXs, zero bridges, zero custodians, zero KYC. Uses byte-identical <strong>NIST SHA-256</strong> (<span class="mono">OpSHA256</span> in QuantaPay VM, <span class="mono">sha256()</span> on EVM, and <span class="mono">OP_SHA256</span> on Bitcoin) with <strong>per-swap ephemeral CREATE2 escrows</strong> (no single blacklistable pool!).</div>
+              <h2>Unstoppable Cross-Chain Atomic Swap (QTP ⇄ ETH / LUSD / DAI / USDC / USDT / BTC / ZEC / XMR)</h2>
+              <div class="muted">Zero CEXs, zero bridges, zero custodians, zero KYC. Uses byte-identical <strong>NIST SHA-256</strong> (<span class="mono">OpSHA256</span> across EVM, Bitcoin, and Zcash P2SH <span class="mono">t3/t2</span>) with <strong>per-swap ephemeral CREATE2 escrows</strong> — plus native <strong>Monero (XMR) Ed25519 Split-Key Cancel/Punish</strong> (<span class="mono">OpEd25519PubCheck</span>)!</div>
             </div>
-            <span class="pill pill-emerald">OpSHA256 · Ephemeral CREATE2</span>
+            <span class="pill pill-emerald">OpSHA256 · CREATE2 · XMR · ZEC</span>
           </div>
 
           <div class="banner banner-info" style="font-size:13px;">
@@ -618,18 +618,22 @@
                 <option value="Arbitrum">Arbitrum One (Chain 42161)</option>
                 <option value="Polygon">Polygon PoS (Chain 137)</option>
                 <option value="Ethereum">Ethereum Mainnet (Chain 1)</option>
+                <option value="Monero">Monero (Double-Privacy Ed25519 Split-Key ★)</option>
+                <option value="Zcash">Zcash (OP_SHA256 P2SH t3/t2 + Shield ★)</option>
                 <option value="Bitcoin">Bitcoin (Native OP_SHA256 P2WSH)</option>
               </select>
             </div>
             <div class="form-row">
-              <label class="field-label">Asset (Unfreezable Assets First)</label>
+              <label class="field-label">Asset (Privacy &amp; Unfreezable First)</label>
               <select id="swap-evm-token" onchange="autoFillEvmTokenContract()">
                 <option value="LUSD">LUSD (Unfreezable USD · Zero Blacklist · 18 dec)</option>
                 <option value="DAI">DAI (Decentralized USD · Zero Blacklist · 18 dec)</option>
                 <option value="ETH">Native ETH (Uncensorable · No Approve · 18 dec)</option>
+                <option value="XMR">Monero XMR (Double-Privacy Split-Key Ed25519 ★)</option>
+                <option value="ZEC">Zcash ZEC (P2SH t3/t2 OP_SHA256 + Orchard Shield)</option>
+                <option value="BTC">Bitcoin BTC (Native BIP-199 P2WSH)</option>
                 <option value="USDC">USDC (6 dec)</option>
                 <option value="USDT">USDT (6 dec · SafeERC20)</option>
-                <option value="BTC">BTC (Native BIP-199 OP_SHA256 via CLI)</option>
               </select>
             </div>
             <div class="form-row">
@@ -640,19 +644,33 @@
 
           <div class="grid-3">
             <div class="form-row">
-              <label class="field-label">EVM Escrow Mode</label>
+              <label class="field-label">Settlement Mode</label>
               <select id="swap-evm-mode" onchange="updateEvmModeLabels()">
                 <option value="EPHEMERAL_CREATE2">Ephemeral Per-Swap CREATE2 Factory (Unblacklistable ★)</option>
                 <option value="STANDARD_HTLC">Standard Single-Contract HTLC (QuantaPayHTLC.sol)</option>
+                <option value="XMR_ED25519">Monero XMR Split-Key Ed25519 (Claim / Refund-Reveal / Punish)</option>
+                <option value="ZEC_P2SH">Zcash ZEC P2SH (t3/t2 OP_SHA256)</option>
+                <option value="BTC_HTLC">Bitcoin BTC P2WSH (bc1q OP_SHA256)</option>
               </select>
             </div>
             <div class="form-row">
-              <label class="field-label">SHA-256 HashLock (<span class="mono">0x...</span> 64 hex chars)</label>
-              <input id="swap-hashlock" type="text" class="mono" placeholder="Click Generate above or paste counterparty 0x... HashLock" />
+              <label class="field-label">SHA-256 HashLock (or XMR Claim Pub <span class="mono">P_A</span>)</label>
+              <input id="swap-hashlock" type="text" class="mono" placeholder="0x... 64-hex HashLock (or counterparty XMR PublicSpend P_A)" />
             </div>
             <div class="form-row">
               <label class="field-label">Counterparty QuantaPay Spend PK Hash (64 hex)</label>
               <input id="swap-rcpt-pk" type="text" class="mono" placeholder="Counterparty ML-DSA-87 Spend PK Hash" />
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-row">
+              <label class="field-label">XMR Initiator Refund Pub <span class="mono">P_B</span> (only for <span class="mono">XMR_ED25519</span>)</label>
+              <input id="swap-xmr-refund-pub" type="text" class="mono" placeholder="Optional — 64-hex your Ed25519 PublicSpend P_B (for Monero swaps)" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">XMR Punish Window Blocks (past RefundHeight; default = RefundBlocks)</label>
+              <input id="swap-punish-blocks" type="number" min="0" value="240" />
             </div>
           </div>
 
@@ -713,6 +731,35 @@
             <button class="btn btn-danger btn-sm" onclick="evmRefundHTLC()">Refund Expired EVM</button>
           </div>
           <div id="evm-status-banner" class="banner hidden" style="margin-bottom:0;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Step 2B — Privacy-Coin Tools: Monero (<span class="mono">XMR</span>) Split-Key &amp; Zcash (<span class="mono">ZEC</span>) P2SH</h3>
+              <div class="muted">100% pure-Go in-browser WASM — generate Ed25519 Monero swap shares, derive the 95-char <span class="mono">4...</span> shared deposit address, combine revealed shares for <strong>Cake Wallet / monero-wallet-cli</strong>, or build Zcash <span class="mono">t3...</span> P2SH scripts.</div>
+            </div>
+            <span class="pill pill-violet">Double-Sided Privacy</span>
+          </div>
+          <div class="inline-row" style="margin-bottom:10px;">
+            <button class="btn btn-primary btn-sm" onclick="doGenerateXMRShare()">🔑 Generate My Monero (XMR) Key Share</button>
+            <button class="btn btn-secondary btn-sm" onclick="doBuildSharedXMRAddr()">🧩 Build Shared XMR 4... Deposit Address</button>
+            <button class="btn btn-emerald btn-sm" onclick="doCombineXMRKeys()">💎 Combine Revealed Shares (Cake Wallet Key)</button>
+            <button class="btn btn-secondary btn-sm" onclick="doBuildZECHTLC()">🛡️ Generate Zcash t3.../t2... P2SH HTLC</button>
+          </div>
+          <div class="grid-2">
+            <div class="form-row">
+              <label class="field-label">Party A (XMR Seller) Public Spend <span class="mono">P_A</span> / Private View <span class="mono">v_A</span></label>
+              <input id="xmr-pub-a" type="text" class="mono" placeholder="P_A (64-hex public spend) — or paste s_A when combining" style="margin-bottom:6px;" />
+              <input id="xmr-view-a" type="text" class="mono" placeholder="v_A (64-hex private view share)" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Party B (QTP Maker) Public Spend <span class="mono">P_B</span> / Private View <span class="mono">v_B</span></label>
+              <input id="xmr-pub-b" type="text" class="mono" placeholder="P_B (64-hex public spend) — or paste s_B when combining" style="margin-bottom:6px;" />
+              <input id="xmr-view-b" type="text" class="mono" placeholder="v_B (64-hex private view share)" />
+            </div>
+          </div>
+          <div id="privacy-swap-output" class="code-box hidden" style="margin-top:8px; font-size:12px;"></div>
         </div>
 
         <div class="card">
@@ -1710,19 +1757,25 @@
         const qtpFloat = parseFloat(document.getElementById('swap-qtp-amt').value);
         if (!(qtpFloat > 0)) throw new Error('Enter a valid QTP amount > 0');
         const tok = document.getElementById('swap-evm-token').value;
+        let mode = document.getElementById('swap-evm-mode').value;
+        if (tok === 'BTC') mode = 'BTC_HTLC';
+        else if (tok === 'ZEC') mode = 'ZEC_P2SH';
+        else if (tok === 'XMR') mode = 'XMR_ED25519';
         const params = {
           direction: document.getElementById('swap-direction').value,
           recipient_pk_hash: document.getElementById('swap-rcpt-pk').value.trim(),
           qtp_amount_atomic: Math.round(qtpFloat * ATOMIC_PER_QTP),
           hash_lock_hex: document.getElementById('swap-hashlock').value.trim(),
+          xmr_refund_pub_hex: document.getElementById('swap-xmr-refund-pub').value.trim(),
           evm_chain: document.getElementById('swap-evm-chain').value,
           evm_token: tok,
           evm_amount: document.getElementById('swap-evm-amt').value.trim(),
           evm_token_contract: document.getElementById('swap-evm-token-addr').value.trim(),
           evm_htlc_contract: document.getElementById('swap-evm-htlc-addr').value.trim(),
-          evm_mode: tok === 'BTC' ? 'BTC_HTLC' : document.getElementById('swap-evm-mode').value,
+          evm_mode: mode,
           evm_swap_id: document.getElementById('evm-swap-id').value.trim(),
           refund_blocks: parseInt(document.getElementById('swap-refund-blocks').value, 10),
+          punish_blocks: parseInt(document.getElementById('swap-punish-blocks').value, 10) || 0,
           nonce: Math.floor(Date.now() / 1000),
         };
         const signed = wasmCall('signCreateSwap', state.wallet.seed_hex, JSON.stringify(params));
@@ -1764,13 +1817,20 @@
           const role = isInit ? '<span class="pill pill-cyan">You: Initiator</span>' : (isRcpt ? '<span class="pill pill-emerald">You: Recipient</span>' : '<span class="pill">Observer</span>');
           const stClass = s.status === 'CLAIMED' ? 'pill-emerald' : (s.status === 'REFUNDED' ? 'pill-rose' : 'pill-amber');
           const modePill = s.evm_mode ? `<span class="pill pill-violet">${escapeHtml(s.evm_mode)}</span>` : '';
+          const isXMR = (s.evm_mode || '') === 'XMR_ED25519';
           const canRefund = s.status === 'LOCKED' && isInit && curH >= s.refund_height;
+          const canPunish = isXMR && s.status === 'LOCKED' && isRcpt && s.punish_height > 0 && curH >= s.punish_height;
           const revHtml = s.revealed_preimage ? `
             <div class="banner banner-ok" style="margin-top:8px; margin-bottom:0; font-size:12px;">
-              <strong>Revealed Preimage (use on EVM / BTC claim):</strong>
+              <strong>${isXMR ? 'Revealed XMR Spend Share s_A (combine with s_B to sweep XMR):' : 'Revealed Preimage (use on EVM / BTC / ZEC claim):'}</strong>
               <span class="mono" style="word-break:break-all;">${escapeHtml(s.revealed_preimage)}</span>
-              <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="copyText('${escapeHtml(s.revealed_preimage)}', 'Revealed preimage copied!')">Copy</button>
-            </div>` : '';
+              <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="copyText('${escapeHtml(s.revealed_preimage)}', 'Revealed secret copied!')">Copy</button>
+            </div>` : (s.revealed_refund_secret ? `
+            <div class="banner banner-info" style="margin-top:8px; margin-bottom:0; font-size:12px;">
+              <strong>Revealed XMR Refund Share s_B (combine with s_A to recover XMR):</strong>
+              <span class="mono" style="word-break:break-all;">${escapeHtml(s.revealed_refund_secret)}</span>
+              <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="copyText('${escapeHtml(s.revealed_refund_secret)}', 'Revealed s_B copied!')">Copy</button>
+            </div>` : '');
           return `
             <div class="share-card">
               <div class="share-card-top">
@@ -1779,14 +1839,15 @@
                   ${role} ${modePill} <span class="pill ${stClass}">${escapeHtml(s.status)}</span>
                   <div class="muted mono" style="font-size:11.5px; margin-top:5px;">
                     QTP Swap ID: ${escapeHtml(s.id)}<br/>
-                    SHA-256 HashLock: 0x${escapeHtml(s.hash_lock)}<br/>
-                    Timelock Refund: #${s.refund_height} (Current: #${curH})${s.evm_htlc_contract ? ' · Contract: ' + escapeHtml(s.evm_htlc_contract) : ''}
+                    ${isXMR ? 'XMR Claim Pub P_A' : 'SHA-256 HashLock'}: 0x${escapeHtml(s.hash_lock)}<br/>
+                    Timelock Refund: #${s.refund_height}${isXMR && s.punish_height ? ' · Punish: #' + s.punish_height : ''} (Current: #${curH})${s.evm_htlc_contract ? ' · Addr: ' + escapeHtml(s.evm_htlc_contract) : ''}
                   </div>
                 </div>
                 <div class="inline-row">
-                  <button class="btn btn-secondary btn-sm" onclick="loadSwapIntoEvmPanel('${escapeHtml(s.id)}', '0x${escapeHtml(s.hash_lock)}', '${escapeHtml(s.evm_token || '')}', '${escapeHtml(s.evm_token_contract || '')}', '${escapeHtml(s.evm_htlc_contract || '')}', '${escapeHtml(s.evm_mode || 'EPHEMERAL_CREATE2')}', '${escapeHtml(s.evm_amount || '')}', '${escapeHtml(s.revealed_preimage || '')}')">Load into EVM Panel</button>
-                  ${s.status === 'LOCKED' && isRcpt ? `<button class="btn btn-emerald btn-sm" onclick="promptClaimQtpSwap('${escapeHtml(s.id)}')">Claim QTP (OpSHA256 VM)</button>` : ''}
-                  ${canRefund ? `<button class="btn btn-danger btn-sm" onclick="doRefundQtpSwap('${escapeHtml(s.id)}', ${s.refund_height})">Refund Expired QTP</button>` : ''}
+                  <button class="btn btn-secondary btn-sm" onclick="loadSwapIntoEvmPanel('${escapeHtml(s.id)}', '0x${escapeHtml(s.hash_lock)}', '${escapeHtml(s.evm_token || '')}', '${escapeHtml(s.evm_token_contract || '')}', '${escapeHtml(s.evm_htlc_contract || '')}', '${escapeHtml(s.evm_mode || 'EPHEMERAL_CREATE2')}', '${escapeHtml(s.evm_amount || '')}', '${escapeHtml(s.revealed_preimage || '')}')">Load Panel</button>
+                  ${s.status === 'LOCKED' && isRcpt ? `<button class="btn btn-emerald btn-sm" onclick="promptClaimQtpSwap('${escapeHtml(s.id)}')">Claim QTP</button>` : ''}
+                  ${canRefund ? `<button class="btn btn-danger btn-sm" onclick="doRefundQtpSwap('${escapeHtml(s.id)}', ${s.refund_height}, ${isXMR})">${isXMR ? 'Refund (Reveal s_B)' : 'Refund Expired QTP'}</button>` : ''}
+                  ${canPunish ? `<button class="btn btn-danger btn-sm" onclick="doPunishQtpSwap('${escapeHtml(s.id)}', ${s.punish_height})">Punish &amp; Seize QTP</button>` : ''}
                 </div>
               </div>
               ${revHtml}
@@ -1833,10 +1894,15 @@
       }
     }
 
-    async function doRefundQtpSwap(swapID, refundHeight) {
+    async function doRefundQtpSwap(swapID, refundHeight, isXMR) {
       const banner = document.getElementById('swap-action-banner');
       try {
-        const signed = wasmCall('signRefundSwap', state.wallet.seed_hex, swapID, refundHeight);
+        let sec = '';
+        if (isXMR) {
+          sec = prompt('Monero XMR Refund-Reveal: Enter your 32-byte Private Spend Share s_B (64 hex chars) so counterparty can recover XMR:') || '';
+          if (!sec.trim()) return;
+        }
+        const signed = wasmCall('signRefundSwap', state.wallet.seed_hex, swapID, refundHeight, sec.trim());
         const base = state.rpcUrl.replace(/\/+$/, '');
         const resp = await fetch(`${base}/api/swaps/refund`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
@@ -1844,7 +1910,7 @@
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
         banner.className = 'banner banner-ok';
-        banner.textContent = `Expired QTP HTLC refunded via OpCheckLockTime VM (gas=${data.vm_gas})!`;
+        banner.textContent = `Expired QTP swap refunded via VM (gas=${data.vm_gas})!` + (data.revealed_refund_secret ? ` Revealed s_B: ${data.revealed_refund_secret}` : '');
         banner.classList.remove('hidden');
         refreshCrossChainSwaps();
       } catch (e) {
@@ -1852,6 +1918,101 @@
         banner.textContent = e.message;
         banner.classList.remove('hidden');
       }
+    }
+
+    async function doPunishQtpSwap(swapID, punishHeight) {
+      const banner = document.getElementById('swap-action-banner');
+      try {
+        const signed = wasmCall('signPunishSwap', state.wallet.seed_hex, swapID, punishHeight);
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/swaps/punish`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        banner.className = 'banner banner-ok';
+        banner.textContent = `XMR Punish executed via VM (gas=${data.vm_gas}) — locked QTP seized!`;
+        banner.classList.remove('hidden');
+        refreshCrossChainSwaps();
+      } catch (e) {
+        banner.className = 'banner banner-err';
+        banner.textContent = e.message;
+        banner.classList.remove('hidden');
+      }
+    }
+
+    function doGenerateXMRShare() {
+      try {
+        const sh = wasmCall('generateXMRKeyShare');
+        const box = document.getElementById('privacy-swap-output');
+        box.innerHTML =
+          `<strong style="color:var(--amber);">KEEP SECRET — Private Spend Share (s):</strong> ${escapeHtml(sh.private_spend_hex)}<br/>` +
+          `<strong style="color:var(--emerald);">SHAREABLE — Public Spend Share (P):</strong> ${escapeHtml(sh.public_spend_hex)}<br/>` +
+          `<strong style="color:var(--cyan);">SHAREABLE — Private View Share (v):</strong> ${escapeHtml(sh.private_view_hex)}`;
+        box.classList.remove('hidden');
+        if (!document.getElementById('xmr-pub-b').value.trim()) {
+          document.getElementById('xmr-pub-b').value = sh.public_spend_hex;
+          document.getElementById('xmr-view-b').value = sh.private_view_hex;
+          document.getElementById('swap-xmr-refund-pub').value = '0x' + sh.public_spend_hex;
+        }
+        showToast('Generated pure-Go Ed25519 Monero key share!');
+      } catch (e) { showToast(e.message); }
+    }
+
+    function doBuildSharedXMRAddr() {
+      try {
+        const pA = document.getElementById('xmr-pub-a').value.trim();
+        const pB = document.getElementById('xmr-pub-b').value.trim();
+        const vA = document.getElementById('xmr-view-a').value.trim();
+        const vB = document.getElementById('xmr-view-b').value.trim();
+        const res = wasmCall('buildSharedXMRAddress', pA, pB, vA, vB);
+        const box = document.getElementById('privacy-swap-output');
+        box.innerHTML =
+          `<strong style="color:var(--emerald);">Shared Monero Mainnet Address (4...):</strong> ${escapeHtml(res.mainnet_xmr_address)}<br/>` +
+          `<strong style="color:var(--cyan);">Shared Monero Stagenet Address (5...):</strong> ${escapeHtml(res.stagenet_xmr_address)}<br/>` +
+          `<strong>Combined View Key (watch deposits in Cake Wallet):</strong> ${escapeHtml(res.combined_private_view_hex)}`;
+        box.classList.remove('hidden');
+        document.getElementById('swap-evm-htlc-addr').value = res.mainnet_xmr_address;
+        showToast('Built shared 95-char Monero deposit address!');
+      } catch (e) { showToast(e.message); }
+    }
+
+    function doCombineXMRKeys() {
+      try {
+        const sA = prompt('Enter Party A Private Spend Share s_A (64 hex chars):') || '';
+        const sB = prompt('Enter Party B Private Spend Share s_B (64 hex chars):') || '';
+        if (!sA.trim() || !sB.trim()) return;
+        const vA = document.getElementById('xmr-view-a').value.trim();
+        const vB = document.getElementById('xmr-view-b').value.trim();
+        const w = wasmCall('combineXMRSwapKeys', sA.trim(), sB.trim(), vA, vB);
+        const box = document.getElementById('privacy-swap-output');
+        box.innerHTML =
+          `<strong style="color:var(--emerald);">RECOVERED MONERO WALLET (Restore from Keys in Cake Wallet / monero-wallet-cli):</strong><br/>` +
+          `<strong>Mainnet Address:</strong> ${escapeHtml(w.mainnet_xmr_address)}<br/>` +
+          `<strong style="color:var(--amber);">Private Spend Key (S = s_A+s_B mod L):</strong> ${escapeHtml(w.combined_private_spend_hex)}<br/>` +
+          `<strong style="color:var(--cyan);">Private View Key (V = v_A+v_B mod L):</strong> ${escapeHtml(w.combined_private_view_hex)}`;
+        box.classList.remove('hidden');
+        showToast('Combined Monero spend keys — ready for Cake Wallet!');
+      } catch (e) { showToast(e.message); }
+    }
+
+    function doBuildZECHTLC() {
+      try {
+        const hl = document.getElementById('swap-hashlock').value.trim();
+        const rcpt = prompt('Zcash Recipient compressed secp256k1 pubkey (33 bytes / 66 hex starting 02 or 03):') || '';
+        const ref = prompt('Zcash Refund compressed secp256k1 pubkey (33 bytes / 66 hex starting 02 or 03):') || '';
+        const lt = parseInt(prompt('Zcash CLTV LockTime (block height or unix timestamp):', '2800000') || '0', 10);
+        if (!rcpt || !ref || !(lt > 0)) return;
+        const z = wasmCall('buildZECHTLCScript', hl, rcpt.trim(), ref.trim(), lt);
+        const box = document.getElementById('privacy-swap-output');
+        box.innerHTML =
+          `<strong style="color:var(--emerald);">Zcash Mainnet P2SH Address (t3...):</strong> ${escapeHtml(z.mainnet_p2sh_address)}<br/>` +
+          `<strong style="color:var(--cyan);">Zcash Testnet P2SH Address (t2...):</strong> ${escapeHtml(z.testnet_p2sh_address)}<br/>` +
+          `<strong>Redeem Script Hex (OP_SHA256 + CLTV):</strong> ${escapeHtml(z.redeem_script_hex)}`;
+        box.classList.remove('hidden');
+        document.getElementById('swap-evm-htlc-addr').value = z.mainnet_p2sh_address;
+        showToast('Generated Zcash t3.../t2... P2SH HTLC!');
+      } catch (e) { showToast(e.message); }
     }
 
     // ---------- Zero-Dependency MetaMask (window.ethereum) ABI Calls ----------

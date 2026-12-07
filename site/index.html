@@ -272,7 +272,7 @@
       </div>
       <h1><span class="grad-text">Post-Quantum, Zero-Knowledge</span><br/>Digital Cash Built for the Next Century</h1>
       <p class="hero-sub">
-        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, 100% mandatory Goldilocks zk-STARK privacy, 2-phase ML-DSA-65 BFT finality, censorship-resistant cross-chain atomic swaps (<strong>ETH / LUSD / DAI / USDC / USDT / BTC</strong>), a hardcoded <strong>21,000,000 QTP</strong> cap, and forkless democratic governance — with zero trusted setup and zero external dependencies.
+        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, 100% mandatory Goldilocks zk-STARK privacy, stake-weighted 2-phase ML-DSA-65 BFT finality, censorship-resistant cross-chain atomic swaps (<strong>XMR / ZEC / ETH / LUSD / DAI / USDC / USDT / BTC</strong>), a hardcoded <strong>21,000,000 QTP</strong> cap, and forkless democratic governance — with zero trusted setup and zero external dependencies.
       </p>
       <div class="hero-cta">
         <a href="https://wallet.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Open Web Wallet ↗</a>
@@ -338,9 +338,9 @@
 
         <div class="card">
           <div class="card-icon ic-amber">BFT</div>
-          <h3>2-Phase ML-DSA-65 BFT &amp; Staking</h3>
-          <p>Rotating-leader Tendermint-style <strong>Prevote &rarr; 2/3 Polka &rarr; Commit QuorumCert</strong> BFT consensus with permissionless ML-DSA-65 proof-of-possession validator registration, epoch-boundary roster rotation, and automatic <strong>50% equivocation slashing</strong>.</p>
-          <span class="spec-pill">~15 MB RSS · 25/25 Failover Stress Verified</span>
+          <h3>Stake-Weighted ML-DSA-65 BFT &amp; Sybil Defense</h3>
+          <p>Rotating-leader Tendermint-style <strong>Prevote &rarr; 2/3 Bonded-Stake Polka &rarr; Commit QuorumCert</strong> BFT with real on-chain zk-STARK bond locking, epoch churn limits, Top-64 stake auction, and automatic <strong>50% equivocation slashing</strong>.</p>
+          <span class="spec-pill">Sybil-Proof · ~15 MB RSS · 25/25 Failover Verified</span>
         </div>
 
         <div class="card">
@@ -378,9 +378,9 @@
 
         <div class="card">
           <div class="card-icon ic-emerald">L1</div>
-          <h3>Unfreezable Assets First (ETH · LUSD · DAI · BTC)</h3>
-          <p>Native <strong>ETH / POL</strong> (<code>lockETH</code>), immutable zero-blacklist <strong>LUSD</strong>, <strong>DAI</strong>, and pure-Go <strong>Bitcoin BIP-199 P2WSH</strong> (<code>OP_SHA256</code> <code>bc1q...</code>) swaps run alongside USDT-void-return-safe <strong>USDC / USDT</strong> escrows using the exact same 32-byte SHA-256 HashLock.</p>
-          <span class="spec-pill">EVM sha256(0x02) &harr; QTP OpSHA256 &harr; BTC P2WSH</span>
+          <h3>Privacy &amp; Unfreezable Assets (XMR · ZEC · ETH · LUSD · DAI · BTC)</h3>
+          <p>Double-sided private <strong>Monero (XMR)</strong> Ed25519 split-key Cancel/Punish swaps (<code>OpEd25519PubCheck</code>), <strong>Zcash (ZEC)</strong> P2SH <code>t3...</code> HTLCs, native <strong>ETH / POL</strong>, immutable <strong>LUSD</strong>, <strong>DAI</strong>, <strong>BTC</strong> P2WSH, and SafeERC20 <strong>USDC / USDT</strong>.</p>
+          <span class="spec-pill">XMR Ed25519 &harr; ZEC P2SH &harr; EVM sha256 &harr; BTC P2WSH</span>
         </div>
 
         <div class="card">

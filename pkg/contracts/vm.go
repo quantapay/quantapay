@@ -48,7 +48,8 @@ const (
 	OpSubU64            OpCode = 0x23 // a, b -> a-b (underflow-checked)
 	OpGTEU64            OpCode = 0x24 // a, b -> 1 if a >= b else 0
 	OpSHA3              OpCode = 0x30 // x -> SHA3-256(x) (domain-separated)
-	OpSHA256            OpCode = 0x31 // x -> standard NIST SHA-256(x) (EVM/Solidity sha256, Bitcoin & Solana HTLC compatible)
+	OpSHA256            OpCode = 0x31 // x -> standard NIST SHA-256(x) (EVM/Solidity sha256, Bitcoin & Zcash HTLC compatible)
+	OpEd25519PubCheck   OpCode = 0x32 // scalar32 -> canonical 32-byte Ed25519 point scalar32*B (Monero XMR split-key atomic swaps)
 	OpCheckHeightGTE    OpCode = 0x40 // minHeight -> 1 if ctx.BlockHeight >= minHeight else 0
 	OpCheckSigMLDSA     OpCode = 0x41 // sigIdx, pkHash -> 1 if Witness.Signatures[sigIdx] is valid ML-DSA-87 for pkHash over ctx.SigHash
 	OpCheckMultiSig     OpCode = 0x42 // pkHash_0..pkHash_{N-1}, N, M -> 1 if >= M distinct valid ML-DSA-87 witness sigs match the N pubkey hashes
@@ -476,6 +477,22 @@ func Execute(prog *Program, witness *Witness, ctx EvalContext) (ExecResult, erro
 			}
 			digest := sha256.Sum256(data)
 			if err := push(digest[:]); err != nil {
+				return ExecResult{GasUsed: gas}, err
+			}
+
+		case OpEd25519PubCheck:
+			if err := charge(400); err != nil {
+				return ExecResult{GasUsed: gas}, err
+			}
+			scalar, err := pop()
+			if err != nil {
+				return ExecResult{GasUsed: gas}, err
+			}
+			pub, err := pqcrypto.Ed25519ScalarBaseMult(scalar)
+			if err != nil {
+				return ExecResult{Passed: false, GasUsed: gas}, fmt.Errorf("OpEd25519PubCheck failed: %w", err)
+			}
+			if err := push(pub[:]); err != nil {
 				return ExecResult{GasUsed: gas}, err
 			}
 

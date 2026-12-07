@@ -427,6 +427,7 @@ func jsSignCreateSwap(_ js.Value, args []js.Value) any {
 		RecipientAddress string `json:"recipient_address"`
 		QTPAmountAtomic  uint64 `json:"qtp_amount_atomic"`
 		HashLockHex      string `json:"hash_lock_hex"`
+		XMRRefundPubHex  string `json:"xmr_refund_pub_hex"`
 		EVMChain         string `json:"evm_chain"`
 		EVMToken         string `json:"evm_token"`
 		EVMAmount        string `json:"evm_amount"`
@@ -435,6 +436,7 @@ func jsSignCreateSwap(_ js.Value, args []js.Value) any {
 		EVMMode          string `json:"evm_mode"`
 		EVMSwapID        string `json:"evm_swap_id"`
 		RefundBlocks     uint64 `json:"refund_blocks"`
+		PunishBlocks     uint64 `json:"punish_blocks"`
 		Nonce            uint64 `json:"nonce"`
 	}
 	if err := json.Unmarshal([]byte(args[1].String()), &params); err != nil {
@@ -448,12 +450,20 @@ func jsSignCreateSwap(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(fmt.Errorf("invalid hash_lock_hex: %w", err))
 	}
+	var xmrRefPub pqcrypto.Hash
+	if s := strings.TrimPrefix(strings.TrimSpace(params.XMRRefundPubHex), "0x"); s != "" {
+		xmrRefPub, err = pqcrypto.ParseHash(s)
+		if err != nil {
+			return jsonErr(fmt.Errorf("invalid xmr_refund_pub_hex: %w", err))
+		}
+	}
 	req, err := swap.SignCreateSwap(id, &swap.CreateSwapRequest{
 		Direction:        params.Direction,
 		RecipientPKHash:  rcptPK,
 		RecipientAddress: params.RecipientAddress,
 		QTPAmountAtomic:  params.QTPAmountAtomic,
 		HashLock:         hashLock,
+		XMRRefundPub:     xmrRefPub,
 		EVMChain:         params.EVMChain,
 		EVMToken:         params.EVMToken,
 		EVMAmount:        params.EVMAmount,
@@ -462,6 +472,7 @@ func jsSignCreateSwap(_ js.Value, args []js.Value) any {
 		EVMMode:          params.EVMMode,
 		EVMSwapID:        params.EVMSwapID,
 		RefundBlocks:     params.RefundBlocks,
+		PunishBlocks:     params.PunishBlocks,
 		Nonce:            params.Nonce,
 	})
 	if err != nil {
@@ -502,7 +513,7 @@ func jsSignClaimSwap(_ js.Value, args []js.Value) any {
 
 func jsSignRefundSwap(_ js.Value, args []js.Value) any {
 	if len(args) < 3 {
-		return jsonErr(errors.New("seedHex, swapIDHex, refundHeight required"))
+		return jsonErr(errors.New("seedHex, swapIDHex, refundHeight[, refundSecretHex] required"))
 	}
 	seed, err := parseSeedHex(args[0].String())
 	if err != nil {
@@ -516,7 +527,17 @@ func jsSignRefundSwap(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(fmt.Errorf("invalid swap_id: %w", err))
 	}
-	req, err := swap.SignRefundSwap(id, swapID, uint64(args[2].Int()))
+	var secBytes []byte
+	if len(args) >= 4 {
+		s := strings.TrimPrefix(strings.TrimSpace(strings.ToLower(args[3].String())), "0x")
+		if s != "" {
+			secBytes, err = hex.DecodeString(s)
+			if err != nil || len(secBytes) != 32 {
+				return jsonErr(errors.New("refundSecretHex must be 64 hex chars (32 bytes)"))
+			}
+		}
+	}
+	req, err := swap.SignRefundSwapWithSecret(id, swapID, uint64(args[2].Int()), secBytes)
 	if err != nil {
 		return jsonErr(err)
 	}
@@ -524,9 +545,85 @@ func jsSignRefundSwap(_ js.Value, args []js.Value) any {
 	return jsonOK(map[string]any{"request_json": string(b)})
 }
 
+func jsSignPunishSwap(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, swapIDHex, punishHeight required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	swapID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid swap_id: %w", err))
+	}
+	req, err := swap.SignPunishSwap(id, swapID, uint64(args[2].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsonOKStruct(v any) string {
+	b, _ := json.Marshal(v)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	return jsonOK(m)
+}
+
+func jsGenerateXMRKeyShare(_ js.Value, _ []js.Value) any {
+	share, err := swap.GenerateXMRKeyShare()
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOKStruct(share)
+}
+
+func jsBuildSharedXMRAddress(_ js.Value, args []js.Value) any {
+	if len(args) < 4 {
+		return jsonErr(errors.New("pubSpendA, pubSpendB, privViewA, privViewB required"))
+	}
+	addr, err := swap.BuildSharedXMRAddress(args[0].String(), args[1].String(), args[2].String(), args[3].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOKStruct(addr)
+}
+
+func jsCombineXMRSwapKeys(_ js.Value, args []js.Value) any {
+	if len(args) < 4 {
+		return jsonErr(errors.New("privSpendA, privSpendB, privViewA, privViewB required"))
+	}
+	w, err := swap.CombineXMRSwapKeys(args[0].String(), args[1].String(), args[2].String(), args[3].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOKStruct(w)
+}
+
+func jsBuildZECHTLCScript(_ js.Value, args []js.Value) any {
+	if len(args) < 4 {
+		return jsonErr(errors.New("hashLockHex, recipientPubHex, refundPubHex, locktime required"))
+	}
+	hl, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[0].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid hashLock: %w", err))
+	}
+	res, err := swap.BuildZECHTLCScript(hl, args[1].String(), args[2].String(), uint32(args[3].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOKStruct(res)
+}
+
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.6.1-pq-stark-htlc-create2")
+	api.Set("version", "0.7.0-pq-stark-stakebft-xmr-zec")
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))
@@ -544,6 +641,11 @@ func main() {
 	api.Set("signCreateSwap", js.FuncOf(jsSignCreateSwap))
 	api.Set("signClaimSwap", js.FuncOf(jsSignClaimSwap))
 	api.Set("signRefundSwap", js.FuncOf(jsSignRefundSwap))
+	api.Set("signPunishSwap", js.FuncOf(jsSignPunishSwap))
+	api.Set("generateXMRKeyShare", js.FuncOf(jsGenerateXMRKeyShare))
+	api.Set("buildSharedXMRAddress", js.FuncOf(jsBuildSharedXMRAddress))
+	api.Set("combineXMRSwapKeys", js.FuncOf(jsCombineXMRSwapKeys))
+	api.Set("buildZECHTLCScript", js.FuncOf(jsBuildZECHTLCScript))
 
 	js.Global().Set("QuantaPayWASM", api)
 

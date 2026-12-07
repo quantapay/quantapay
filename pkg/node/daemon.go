@@ -193,8 +193,8 @@ func Start(cfg Config) (*Daemon, error) {
 	}
 	stakeReg := staking.Restore(stakePol, bft.roster, stakeSnap)
 	if bft.enabled() {
-		if active := stakeReg.ActiveRoster(); len(active) > 0 {
-			bft.UpdateRoster(active)
+		if activeWeights := stakeReg.ActiveWeights(); len(activeWeights) > 0 {
+			bft.UpdateWeightedRoster(activeWeights)
 		}
 	}
 	faucet := newFaucetLimiter(cfg.FaucetAmountQTP, cfg.FaucetCooldown, cfg.FaucetMaxPerHour)
@@ -376,10 +376,10 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 			b.Height, act.Version, act.Name, act.MinTxFee)
 	}
 	if d.staking != nil {
-		if changed, active := d.staking.AdvanceEpoch(b.Height); changed && d.bft.enabled() {
-			d.bft.UpdateRoster(active)
-			log.Printf("[pqpayd] STAKING EPOCH BOUNDARY at height #%d -> dynamic BFT roster updated to %d active validators",
-				b.Height, len(active))
+		if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
+			d.bft.UpdateWeightedRoster(activeWeights)
+			log.Printf("[pqpayd] STAKING EPOCH BOUNDARY at height #%d -> stake-weighted BFT roster updated to %d active validators (totalStake=%s)",
+				b.Height, len(activeWeights), monetary.FormatQTP(d.staking.TotalActiveStake()))
 		}
 	}
 	_, _ = d.wallet.Scan(d.pool)
@@ -403,9 +403,9 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 		return
 	}
 	if d.bft.enabled() {
-		rosterSet, quorum := d.bft.snapshotRoster()
-		if err := zkpool.VerifyQuorumCert(b, rosterSet, quorum); err != nil {
-			log.Printf("[pqpayd] Rejected remote block #%d without valid ML-DSA-65 QuorumCert: %v", b.Height, err)
+		weights, _, _ := d.bft.snapshotWeights()
+		if err := zkpool.VerifyWeightedQuorumCert(b, weights); err != nil {
+			log.Printf("[pqpayd] Rejected remote block #%d without valid stake-weighted ML-DSA-65 QuorumCert: %v", b.Height, err)
 			return
 		}
 	}

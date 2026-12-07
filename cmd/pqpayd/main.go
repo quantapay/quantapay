@@ -14,6 +14,7 @@ import (
 
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/node"
+	"pqpay/pkg/staking"
 )
 
 func main() {
@@ -33,9 +34,20 @@ func main() {
 	faucetMaxPerHr := flag.Int("faucet-max-per-hour", 30, "global maximum testnet faucet claims per rolling hour")
 	torProxy := flag.String("tor-proxy", os.Getenv("PQPAY_TOR_PROXY"), "optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion P2P peering")
 	torAllRaw := flag.String("tor-all", os.Getenv("PQPAY_TOR_ALL"), "set true/1 to route ALL outbound P2P peers through --tor-proxy")
+	requireBondRaw := flag.String("require-bond", os.Getenv("PQPAY_REQUIRE_BOND"), "set true/1 to require verified on-chain zk-STARK staking BondTx for validator registration")
+	mainnetStakingRaw := flag.String("mainnet-staking", os.Getenv("PQPAY_MAINNET_STAKING"), "set true/1 to enforce hardened Mainnet staking policy (10k QTP bond, churn=1/epoch, 2000-blk bootstrap guard)")
 	flag.Parse()
 
 	torAll := strings.EqualFold(strings.TrimSpace(*torAllRaw), "true") || strings.TrimSpace(*torAllRaw) == "1"
+	requireBond := strings.EqualFold(strings.TrimSpace(*requireBondRaw), "true") || strings.TrimSpace(*requireBondRaw) == "1"
+	mainnetStaking := strings.EqualFold(strings.TrimSpace(*mainnetStakingRaw), "true") || strings.TrimSpace(*mainnetStakingRaw) == "1"
+	stakePol := staking.DefaultTestnetPolicy()
+	if mainnetStaking {
+		stakePol = staking.DefaultMainnetPolicy()
+	}
+	if requireBond {
+		stakePol.RequireOnChainBond = true
+	}
 
 	var faucetAmountQTP float64
 	if s := strings.TrimSpace(*faucetAmtRaw); s != "" {
@@ -79,6 +91,7 @@ func main() {
 		RewardAddr:    *rewardAddr,
 		APIToken:      *apiToken,
 		Policy:           monetary.DevnetFullEconomicsPolicy(),
+		StakingPolicy:    stakePol,
 		TimelockBlks:     *timelockBlks,
 		FaucetAmountQTP:  faucetAmountQTP,
 		FaucetCooldown:   faucetCooldown,

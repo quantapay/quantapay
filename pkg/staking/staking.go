@@ -24,30 +24,56 @@ const (
 	StatusUnbonding = "UNBONDING"
 	StatusSlashed   = "SLASHED"
 
-	DefaultMinStakeQTP   uint64 = 100 // 100 QTP minimum testnet validator bond
-	DefaultEpochBlocks   uint64 = 20  // Dynamic BFT roster updates every 20 blocks
-	DefaultUnbondBlocks  uint64 = 40  // 40-block unbonding cooldown
-	MaxValidators               = 64
-	MaxMonikerLen               = 48
-	MaxP2PAddrLen               = 128
+	DefaultMinStakeQTP        uint64 = 100    // 100 QTP minimum testnet validator bond
+	MainnetMinStakeQTP        uint64 = 10_000 // 10,000 QTP minimum mainnet validator bond
+	DefaultEpochBlocks        uint64 = 20     // Dynamic BFT roster updates every 20 blocks (testnet)
+	MainnetEpochBlocks        uint64 = 200    // Epoch boundary every 200 blocks (mainnet)
+	DefaultUnbondBlocks       uint64 = 40     // 40-block unbonding cooldown (testnet)
+	MainnetUnbondBlocks       uint64 = 1000   // 1000-block unbonding cooldown (mainnet)
+	DefaultMaxActivations     int    = 2      // Rate-limited validator entry per epoch (anti-flash-Sybil)
+	MainnetMaxActivations     int    = 1      // Mainnet churn cap: 1 new validator activation per epoch
+	MainnetBootstrapGuardBlks uint64 = 2000   // Day-1 mainnet guard before permissionless entrants activate
+	MaxValidators                    = 64
+	MaxMonikerLen                    = 48
+	MaxP2PAddrLen                    = 128
 
 	CtxStakeRegister = "pqpay.stake.register.v1"
 	CtxStakeUnbond   = "pqpay.stake.unbond.v1"
 )
 
-// Policy configures validator staking thresholds and epoch timings.
+// Policy configures validator staking thresholds, Sybil churn limits, and epoch timings.
 type Policy struct {
-	MinStakeAtomic    uint64 `json:"min_stake_atomic"`
-	EpochBlocks       uint64 `json:"epoch_blocks"`
-	UnbondDelayBlocks uint64 `json:"unbond_delay_blocks"`
+	MinStakeAtomic         uint64 `json:"min_stake_atomic"`
+	EpochBlocks            uint64 `json:"epoch_blocks"`
+	UnbondDelayBlocks      uint64 `json:"unbond_delay_blocks"`
+	MaxActivationsPerEpoch int    `json:"max_activations_per_epoch"`
+	BootstrapGuardBlocks   uint64 `json:"bootstrap_guard_blocks"`
+	RequireOnChainBond     bool   `json:"require_on_chain_bond"`
 }
 
-// DefaultTestnetPolicy returns testnet-friendly staking parameters.
+// DefaultTestnetPolicy returns testnet-friendly staking parameters with churn protection.
 func DefaultTestnetPolicy() Policy {
 	return Policy{
-		MinStakeAtomic:    DefaultMinStakeQTP * monetary.AtomicUnitsPerCoin,
-		EpochBlocks:       DefaultEpochBlocks,
-		UnbondDelayBlocks: DefaultUnbondBlocks,
+		MinStakeAtomic:         DefaultMinStakeQTP * monetary.AtomicUnitsPerCoin,
+		EpochBlocks:            DefaultEpochBlocks,
+		UnbondDelayBlocks:      DefaultUnbondBlocks,
+		MaxActivationsPerEpoch: DefaultMaxActivations,
+		BootstrapGuardBlocks:   0,
+		RequireOnChainBond:     false,
+	}
+}
+
+// DefaultMainnetPolicy returns Sybil-hardened mainnet staking parameters requiring
+// cryptographically verified on-chain Goldilocks zk-STARK bond locking, strict churn limits,
+// and Day-1 bootstrap protection.
+func DefaultMainnetPolicy() Policy {
+	return Policy{
+		MinStakeAtomic:         MainnetMinStakeQTP * monetary.AtomicUnitsPerCoin,
+		EpochBlocks:            MainnetEpochBlocks,
+		UnbondDelayBlocks:      MainnetUnbondBlocks,
+		MaxActivationsPerEpoch: MainnetMaxActivations,
+		BootstrapGuardBlocks:   MainnetBootstrapGuardBlks,
+		RequireOnChainBond:     true,
 	}
 }
 
@@ -59,6 +85,8 @@ type ValidatorRecord struct {
 	RewardAddress        string        `json:"reward_address,omitempty"`
 	StakeAtomic          uint64        `json:"stake_atomic"`
 	StakeQTP             string        `json:"stake_qtp"`
+	BondTxHash           pqcrypto.Hash `json:"bond_tx_hash,omitempty"`
+	BondVerified         bool          `json:"bond_verified"`
 	Status               string        `json:"status"`
 	Genesis              bool          `json:"genesis"`
 	RegisteredHeight     uint64        `json:"registered_height"`
@@ -68,13 +96,15 @@ type ValidatorRecord struct {
 }
 
 // RegisterRequest carries an ML-DSA-65 proof-of-possession signature proving control
-// of the validator's consensus signing key.
+// of the validator's consensus signing key, plus an optional (mandatory on mainnet)
+// Goldilocks zk-STARK BondTx locking real QTP into the protocol staking escrow.
 type RegisterRequest struct {
 	Moniker       string                      `json:"moniker"`
 	P2PAddr       string                      `json:"p2p_addr,omitempty"`
 	RewardAddress string                      `json:"reward_address,omitempty"`
 	StakeAtomic   uint64                      `json:"stake_atomic"`
 	ProofSig      *pqcrypto.SignatureEnvelope `json:"proof_sig"`
+	BondTx        *zkpool.ZKTransaction       `json:"bond_tx,omitempty"`
 }
 
 // UnbondRequest is signed by the validator's ML-DSA-65 consensus key to exit the active set.
@@ -88,13 +118,15 @@ type UnbondRequest struct {
 type Snapshot struct {
 	Policy     Policy             `json:"policy"`
 	Validators []*ValidatorRecord `json:"validators,omitempty"`
+	UsedBonds  []pqcrypto.Hash    `json:"used_bonds,omitempty"`
 }
 
-// Registry maintains the canonical validator staking set and computes active BFT rosters.
+// Registry maintains the canonical validator staking set and computes stake-weighted BFT rosters.
 type Registry struct {
 	mu         sync.RWMutex
 	policy     Policy
 	validators map[pqcrypto.Hash]*ValidatorRecord
+	usedBonds  map[pqcrypto.Hash]bool
 }
 
 // NewRegistry creates a staking registry pre-seeded with optional genesis BFT validator IDs.
@@ -108,9 +140,13 @@ func NewRegistry(pol Policy, genesisIDs []pqcrypto.Hash) *Registry {
 	if pol.UnbondDelayBlocks == 0 {
 		pol.UnbondDelayBlocks = DefaultUnbondBlocks
 	}
+	if pol.MaxActivationsPerEpoch <= 0 {
+		pol.MaxActivationsPerEpoch = DefaultMaxActivations
+	}
 	r := &Registry{
 		policy:     pol,
 		validators: make(map[pqcrypto.Hash]*ValidatorRecord, len(genesisIDs)),
+		usedBonds:  make(map[pqcrypto.Hash]bool),
 	}
 	r.SeedGenesis(genesisIDs)
 	return r
@@ -143,6 +179,9 @@ func (r *Registry) SeedGenesis(genesisIDs []pqcrypto.Hash) {
 // Restore rebuilds a Registry from a persisted Snapshot and ensures genesis validators exist.
 func Restore(pol Policy, genesisIDs []pqcrypto.Hash, snap *Snapshot) *Registry {
 	if snap != nil && snap.Policy.MinStakeAtomic > 0 {
+		if snap.Policy.MaxActivationsPerEpoch <= 0 {
+			snap.Policy.MaxActivationsPerEpoch = pol.MaxActivationsPerEpoch
+		}
 		pol = snap.Policy
 	}
 	r := NewRegistry(pol, nil)
@@ -152,6 +191,11 @@ func Restore(pol Policy, genesisIDs []pqcrypto.Hash, snap *Snapshot) *Registry {
 				cp := *rec
 				cp.StakeQTP = monetary.FormatQTP(cp.StakeAtomic)
 				r.validators[cp.ValidatorID] = &cp
+			}
+		}
+		for _, h := range snap.UsedBonds {
+			if !h.IsZero() {
+				r.usedBonds[h] = true
 			}
 		}
 	}
@@ -171,9 +215,17 @@ func (r *Registry) Snapshot() *Snapshot {
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].ValidatorID.Hex() < list[j].ValidatorID.Hex()
 	})
+	used := make([]pqcrypto.Hash, 0, len(r.usedBonds))
+	for h := range r.usedBonds {
+		used = append(used, h)
+	}
+	sort.Slice(used, func(i, j int) bool {
+		return used[i].Hex() < used[j].Hex()
+	})
 	return &Snapshot{
 		Policy:     r.policy,
 		Validators: list,
+		UsedBonds:  used,
 	}
 }
 
@@ -213,6 +265,36 @@ func (r *Registry) List() []*ValidatorRecord {
 		return out[i].ValidatorID.Hex() < out[j].ValidatorID.Hex()
 	})
 	return out
+}
+
+// ActiveWeights returns a map of ACTIVE validator IDs to their bonded QTP stake (atomic units).
+func (r *Registry) ActiveWeights() map[pqcrypto.Hash]uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.activeWeightsLocked()
+}
+
+func (r *Registry) activeWeightsLocked() map[pqcrypto.Hash]uint64 {
+	weights := make(map[pqcrypto.Hash]uint64, len(r.validators))
+	for _, v := range r.validators {
+		if v.Status == StatusActive && v.StakeAtomic > 0 {
+			weights[v.ValidatorID] = v.StakeAtomic
+		}
+	}
+	return weights
+}
+
+// TotalActiveStake returns the sum of bonded QTP (atomic units) across all ACTIVE validators.
+func (r *Registry) TotalActiveStake() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var total uint64
+	for _, v := range r.validators {
+		if v.Status == StatusActive {
+			total += v.StakeAtomic
+		}
+	}
+	return total
 }
 
 // ActiveRoster returns the canonically sorted slice of currently ACTIVE ML-DSA-65 ValidatorIDs.
@@ -300,8 +382,15 @@ func SignUnbond(id *pqcrypto.Identity, height uint64) (*UnbondRequest, error) {
 }
 
 // Register verifies the ML-DSA-65 proof-of-possession signature and schedules the validator
-// for activation at the next staking epoch boundary.
+// for activation at the next staking epoch boundary (using nil pool — fails if RequireOnChainBond).
 func (r *Registry) Register(req *RegisterRequest, currentHeight uint64) (*ValidatorRecord, error) {
+	return r.RegisterWithPool(req, currentHeight, nil)
+}
+
+// RegisterWithPool verifies the ML-DSA-65 proof-of-possession signature, enforces real on-chain
+// Goldilocks zk-STARK bond locking when Policy.RequireOnChainBond is true (or whenever BondTx is
+// provided), prevents bond replay, and schedules activation under epoch churn limits.
+func (r *Registry) RegisterWithPool(req *RegisterRequest, currentHeight uint64, pool *zkpool.ZKPool) (*ValidatorRecord, error) {
 	if req == nil || req.ProofSig == nil || req.ProofSig.Alg != pqcrypto.SigAlgMLDSA65 {
 		return nil, errors.New("valid ML-DSA-65 proof_sig required")
 	}
@@ -329,17 +418,48 @@ func (r *Registry) Register(req *RegisterRequest, currentHeight uint64) (*Valida
 	}
 	valID := pqcrypto.PubKeyHash(req.ProofSig)
 
+	r.mu.RLock()
+	requireBond := r.policy.RequireOnChainBond
+	minStake := r.policy.MinStakeAtomic
+	r.mu.RUnlock()
+
+	effectiveStake := req.StakeAtomic
+	var bondHash pqcrypto.Hash
+	bondVerified := false
+
+	if requireBond || req.BondTx != nil {
+		if req.BondTx == nil {
+			return nil, errors.New("on-chain zk-STARK bond_tx locking real QTP into protocol staking escrow is required by active staking policy")
+		}
+		if pool == nil {
+			return nil, errors.New("ZKPool required to verify on-chain staking bond_tx")
+		}
+		bonded, bh, err := zkpool.VerifyStakingBondTx(pool, req.BondTx, valID, minStake)
+		if err != nil {
+			return nil, fmt.Errorf("on-chain staking bond verification failed: %w", err)
+		}
+		if req.StakeAtomic > 0 && bonded < req.StakeAtomic {
+			return nil, fmt.Errorf("bond_tx locked %s, less than declared stake %s",
+				monetary.FormatQTP(bonded), monetary.FormatQTP(req.StakeAtomic))
+		}
+		effectiveStake = bonded
+		bondHash = bh
+		bondVerified = true
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if req.StakeAtomic < r.policy.MinStakeAtomic {
+	if bondVerified && r.usedBonds[bondHash] {
+		return nil, errors.New("bond_tx has already been consumed by a prior validator registration")
+	}
+	if effectiveStake < r.policy.MinStakeAtomic {
 		return nil, fmt.Errorf("stake %s below minimum required %s",
-			monetary.FormatQTP(req.StakeAtomic), monetary.FormatQTP(r.policy.MinStakeAtomic))
+			monetary.FormatQTP(effectiveStake), monetary.FormatQTP(r.policy.MinStakeAtomic))
 	}
 	if existing, ok := r.validators[valID]; ok {
 		if existing.Status == StatusSlashed {
 			return nil, errors.New("slashed validator ID is jailed and cannot re-register")
 		}
-		// Allow topping up stake / updating moniker & P2P endpoint for an existing active/pending validator.
 		existing.Moniker = moniker
 		if p2pAddr != "" {
 			existing.P2PAddr = p2pAddr
@@ -347,25 +467,36 @@ func (r *Registry) Register(req *RegisterRequest, currentHeight uint64) (*Valida
 		if rewardAddr != "" {
 			existing.RewardAddress = rewardAddr
 		}
-		if req.StakeAtomic > existing.StakeAtomic {
-			existing.StakeAtomic = req.StakeAtomic
+		if bondVerified {
+			r.usedBonds[bondHash] = true
+			existing.StakeAtomic += effectiveStake
+			existing.StakeQTP = monetary.FormatQTP(existing.StakeAtomic)
+			existing.BondTxHash = bondHash
+			existing.BondVerified = true
+		} else if !r.policy.RequireOnChainBond && effectiveStake > existing.StakeAtomic {
+			existing.StakeAtomic = effectiveStake
 			existing.StakeQTP = monetary.FormatQTP(existing.StakeAtomic)
 		}
 		cp := *existing
 		return &cp, nil
 	}
-	if len(r.validators) >= MaxValidators {
-		return nil, fmt.Errorf("maximum validator set size (%d) reached", MaxValidators)
-	}
 
+	if bondVerified {
+		r.usedBonds[bondHash] = true
+	}
 	actHeight := ((currentHeight / r.policy.EpochBlocks) + 1) * r.policy.EpochBlocks
+	if r.policy.BootstrapGuardBlocks > 0 && actHeight < r.policy.BootstrapGuardBlocks {
+		actHeight = r.policy.BootstrapGuardBlocks
+	}
 	rec := &ValidatorRecord{
 		ValidatorID:      valID,
 		Moniker:          moniker,
 		P2PAddr:          p2pAddr,
 		RewardAddress:    rewardAddr,
-		StakeAtomic:      req.StakeAtomic,
-		StakeQTP:         monetary.FormatQTP(req.StakeAtomic),
+		StakeAtomic:      effectiveStake,
+		StakeQTP:         monetary.FormatQTP(effectiveStake),
+		BondTxHash:       bondHash,
+		BondVerified:     bondVerified,
 		Status:           StatusPending,
 		RegisteredHeight: currentHeight,
 		ActivationHeight: actHeight,
@@ -423,17 +554,92 @@ func (r *Registry) SlashEquivocation(validatorID pqcrypto.Hash, currentHeight ui
 	return penalty, &cp, true
 }
 
-// AdvanceEpoch checks whether any pending validators activate at currentHeight and returns
-// (changed, sortedActiveRoster).
+// AdvanceEpoch activates eligible pending validators under strict Sybil protections:
+//   - Day-1 BootstrapGuardBlocks window
+//   - Highest-stake-first priority queue
+//   - MaxActivationsPerEpoch churn limit (defeats flash-ambush validator floods)
+//   - Top-MaxValidators (64) stake auction
+//
+// Returns (changed, sortedActiveRoster).
 func (r *Registry) AdvanceEpoch(currentHeight uint64) (bool, []pqcrypto.Hash) {
+	changed, _ := r.AdvanceEpochWeights(currentHeight)
+	return changed, r.ActiveRoster()
+}
+
+// AdvanceEpochWeights runs epoch-boundary validator activation with churn limits & Top-K stake
+// auction and returns (changed, activeWeightsMap).
+func (r *Registry) AdvanceEpochWeights(currentHeight uint64) (bool, map[pqcrypto.Hash]uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	changed := false
+
+	if r.policy.BootstrapGuardBlocks > 0 && currentHeight < r.policy.BootstrapGuardBlocks {
+		return false, r.activeWeightsLocked()
+	}
+
+	var pending []*ValidatorRecord
+	var active []*ValidatorRecord
 	for _, v := range r.validators {
-		if v.Status == StatusPending && currentHeight >= v.ActivationHeight {
-			v.Status = StatusActive
+		switch v.Status {
+		case StatusPending:
+			if currentHeight >= v.ActivationHeight {
+				pending = append(pending, v)
+			}
+		case StatusActive:
+			active = append(active, v)
+		}
+	}
+	if len(pending) == 0 {
+		return false, r.activeWeightsLocked()
+	}
+
+	// Highest bonded stake activates first (deterministic tie-break by height, then ID).
+	sort.Slice(pending, func(i, j int) bool {
+		if pending[i].StakeAtomic != pending[j].StakeAtomic {
+			return pending[i].StakeAtomic > pending[j].StakeAtomic
+		}
+		if pending[i].RegisteredHeight != pending[j].RegisteredHeight {
+			return pending[i].RegisteredHeight < pending[j].RegisteredHeight
+		}
+		return pending[i].ValidatorID.Hex() < pending[j].ValidatorID.Hex()
+	})
+
+	churnLimit := r.policy.MaxActivationsPerEpoch
+	if churnLimit <= 0 {
+		churnLimit = DefaultMaxActivations
+	}
+
+	activated := 0
+	changed := false
+	for _, cand := range pending {
+		if activated >= churnLimit {
+			// Defer remaining pending validators cleanly to the next epoch boundary.
+			cand.ActivationHeight = ((currentHeight / r.policy.EpochBlocks) + 1) * r.policy.EpochBlocks
+			continue
+		}
+		if len(active) < MaxValidators {
+			cand.Status = StatusActive
+			active = append(active, cand)
+			activated++
+			changed = true
+			continue
+		}
+		// Active set full (64): Top-K stake auction — displace lowest active validator only if strictly higher stake.
+		sort.Slice(active, func(i, j int) bool {
+			if active[i].StakeAtomic != active[j].StakeAtomic {
+				return active[i].StakeAtomic < active[j].StakeAtomic
+			}
+			return active[i].ValidatorID.Hex() > active[j].ValidatorID.Hex()
+		})
+		lowest := active[0]
+		if cand.StakeAtomic > lowest.StakeAtomic {
+			lowest.Status = StatusUnbonding
+			lowest.UnbondCompleteHeight = currentHeight + r.policy.UnbondDelayBlocks
+			cand.Status = StatusActive
+			active[0] = cand
+			activated++
 			changed = true
 		}
 	}
-	return changed, r.activeRosterLocked()
+
+	return changed, r.activeWeightsLocked()
 }

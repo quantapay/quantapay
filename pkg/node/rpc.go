@@ -57,6 +57,7 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/swaps/create", withPublicCORS(d.handleCreateSwap))
 	mux.HandleFunc("/api/swaps/claim", withPublicCORS(d.handleClaimSwap))
 	mux.HandleFunc("/api/swaps/refund", withPublicCORS(d.handleRefundSwap))
+	mux.HandleFunc("/api/swaps/punish", withPublicCORS(d.handlePunishSwap))
 
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
@@ -226,9 +227,12 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"faucet_cooldown_sec":  int(d.faucet.cooldown.Seconds()),
 		"vault_count":          len(d.vaults.List()),
 		"swap_count":           len(d.swaps.List()),
-		"active_validators":    len(d.staking.ActiveRoster()),
-		"staking_epoch_blocks": d.staking.Policy().EpochBlocks,
-		"next_staking_epoch":   d.staking.NextEpochBoundary(d.pool.Height()),
+		"active_validators":      len(d.staking.ActiveRoster()),
+		"total_active_stake_qtp": monetary.FormatQTP(d.staking.TotalActiveStake()),
+		"quorum_stake_qtp":       monetary.FormatQTP(zkpool.WeightedQuorumThreshold(d.staking.TotalActiveStake())),
+		"require_on_chain_bond":  d.staking.Policy().RequireOnChainBond,
+		"staking_epoch_blocks":   d.staking.Policy().EpochBlocks,
+		"next_staking_epoch":     d.staking.NextEpochBoundary(d.pool.Height()),
 	})
 }
 
