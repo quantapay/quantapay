@@ -126,6 +126,28 @@
       </div>
     </div>
   </div>
+
+  <div class="grid" style="margin-top:16px">
+    <div class="card">
+      <h2>Permissionless Validator Staking Set <span class="badge" id="val-epoch-badge" style="float:right">Epoch —</span></h2>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Moniker</th><th>Validator ID (ML-DSA-65)</th><th>Bonded Stake</th><th>Status</th><th>Slashes</th></tr></thead>
+          <tbody id="val-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Post-Quantum Timelocked Social Recovery Vaults <span class="badge" id="vault-count-badge" style="float:right">0 vaults</span></h2>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Label</th><th>Vault ID</th><th>Policy</th><th>Status</th></tr></thead>
+          <tbody id="vault-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -144,16 +166,18 @@ function showOut(id, txt, isErr) {
 
 async function refresh() {
   try {
-    const [st, blks, props, walResp] = await Promise.all([
+    const [st, blks, props, walResp, vals, vts] = await Promise.all([
       fetch('/api/status').then(r => r.json()),
       fetch('/api/blocks').then(r => r.json()),
       fetch('/api/proposals').then(r => r.json()),
       fetch('/api/wallet', {headers: authHeaders()}),
+      fetch('/api/validators').then(r => r.json()),
+      fetch('/api/vaults').then(r => r.json()),
     ]);
     document.getElementById('st-height').textContent = '#' + st.height;
     document.getElementById('st-root').textContent = 'Poseidon Root: ' + st.state_root.slice(0, 16) + '...';
     document.getElementById('st-minted').textContent = st.total_minted_qtp;
-    document.getElementById('st-founder').textContent = 'Founder Stream (Ep0 20%): ' + st.founder_minted_qtp;
+    document.getElementById('st-founder').textContent = 'Founder Stream (Ep0 20%' + (st.founder_enforced ? ' · Enforced' : '') + '): ' + st.founder_minted_qtp;
     document.getElementById('st-vault').textContent = 'Fee Smoothing Vault: ' + st.fee_vault_qtp;
     document.getElementById('st-runtime').textContent = 'v' + st.runtime_version + ' (' + st.min_tx_fee + ' fee)';
     document.getElementById('st-algos').textContent = st.active_pq_algorithms.map(a => a.name.split(' ')[0]).join(', ');
@@ -203,6 +227,18 @@ async function refresh() {
         </div>
       </div>`;
     }).join('');
+
+    document.getElementById('val-epoch-badge').textContent = `Next Epoch #${vals.next_epoch_height || '-'} (Min ${vals.min_stake_qtp || '100 QTP'})`;
+    document.getElementById('val-body').innerHTML = (vals.validators || []).map(v => {
+      const col = v.status === 'ACTIVE' ? 'var(--green)' : (v.status === 'SLASHED' ? 'var(--red)' : 'var(--amber)');
+      return `<tr><td>${v.moniker || '-'}${v.genesis ? ' <span style="color:var(--muted)">(gen)</span>' : ''}</td><td>${(v.validator_id || '').slice(0, 14)}...</td><td>${v.stake_qtp}</td><td style="color:${col}">${v.status}</td><td>${v.slashed_count || 0}</td></tr>`;
+    }).join('') || '<tr><td colspan="5" style="color:var(--muted)">No bonded validators registered</td></tr>';
+
+    document.getElementById('vault-count-badge').textContent = `${vts.count || 0} vaults`;
+    document.getElementById('vault-body').innerHTML = (vts.vaults || []).slice(0, 8).map(v => {
+      const col = v.status === 'ACTIVE' ? 'var(--green)' : 'var(--amber)';
+      return `<tr><td>${v.label || '-'}</td><td>${(v.id || '').slice(0, 14)}...</td><td>${v.guardian_threshold}-of-${(v.guardians || []).length} · ${v.delay_blocks} blk</td><td style="color:${col}">${v.status}</td></tr>`;
+    }).join('') || '<tr><td colspan="4" style="color:var(--muted)">No timelocked vaults created yet — create one at wallet.quantapay.org</td></tr>';
   } catch (e) {}
 }
 

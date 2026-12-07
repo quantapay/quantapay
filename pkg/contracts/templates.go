@@ -174,3 +174,32 @@ func NewCovenantVaultPredicate(hotPKHash, coldPKHash, recoveryTag, assetID pqcry
 		Op(OpEndIf).
 		Program()
 }
+
+// NewSocialRecoveryPredicate creates a Post-Quantum Timelocked Social Recovery Vault contract:
+//   - Witness.StackItems[0] == [1] (Normal owner branch): ownerPKHash can spend/cancel immediately.
+//   - Witness.StackItems[0] == [0] (Timelocked guardian recovery branch): BlockHeight >= unlockHeight
+//     AND at least guardianThreshold distinct ML-DSA-87 guardian signatures from guardianPKHashes.
+func NewSocialRecoveryPredicate(ownerPKHash pqcrypto.Hash, guardianThreshold uint64, guardianPKHashes []pqcrypto.Hash, unlockHeight uint64) (*Program, error) {
+	n := uint64(len(guardianPKHashes))
+	if guardianThreshold < 2 || n < guardianThreshold || n > 16 {
+		return nil, errors.New("invalid social recovery guardian threshold (require 2 <= M <= N <= 16)")
+	}
+	b := NewBuilder().
+		PushWitness(0).
+		Op(OpIf).
+		PushU64(0).
+		PushHash(ownerPKHash).
+		Op(OpCheckSigMLDSA).
+		Op(OpElse).
+		PushU64(unlockHeight).
+		Op(OpCheckHeightGTE).
+		Op(OpVerify)
+	for _, h := range guardianPKHashes {
+		b.PushHash(h)
+	}
+	b.PushU64(n).
+		PushU64(guardianThreshold).
+		Op(OpCheckMultiSig).
+		Op(OpEndIf)
+	return b.Program(), nil
+}

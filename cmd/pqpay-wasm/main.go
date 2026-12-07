@@ -19,7 +19,9 @@ import (
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/recovery"
+	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
+	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
 )
 
@@ -288,9 +290,115 @@ func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
 	})
 }
 
+func jsSignCreateVault(_ js.Value, args []js.Value) any {
+	if len(args) < 6 {
+		return jsonErr(errors.New("seedHex, label, guardiansJSON, threshold, delayBlocks, nonce required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	var guardHex []string
+	if err := json.Unmarshal([]byte(args[2].String()), &guardHex); err != nil {
+		return jsonErr(fmt.Errorf("parse guardians JSON: %w", err))
+	}
+	guardians := make([]pqcrypto.Hash, 0, len(guardHex))
+	for _, gh := range guardHex {
+		h, err := pqcrypto.ParseHash(strings.TrimSpace(gh))
+		if err != nil {
+			return jsonErr(fmt.Errorf("invalid guardian Spend PK hash %q: %w", gh, err))
+		}
+		guardians = append(guardians, h)
+	}
+	ownerAddr := zkpool.NewZKWallet(id).Address().Encode()
+	req, err := vault.SignCreateVault(id, args[1].String(), ownerAddr, guardians, args[3].Int(), uint64(args[4].Int()), uint64(args[5].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignApproveVaultRecovery(_ js.Value, args []js.Value) any {
+	if len(args) < 4 {
+		return jsonErr(errors.New("seedHex, vaultIDHex, newOwnerPKHashHex, newOwnerAddr required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	vaultID, err := pqcrypto.ParseHash(strings.TrimSpace(args[1].String()))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid vault_id: %w", err))
+	}
+	newOwnerPK, err := pqcrypto.ParseHash(strings.TrimSpace(args[2].String()))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid new_owner_pk_hash: %w", err))
+	}
+	req, err := vault.SignApproveRecovery(id, vaultID, newOwnerPK, args[3].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignCancelVaultRecovery(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, vaultIDHex, initiatedHeight required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	vaultID, err := pqcrypto.ParseHash(strings.TrimSpace(args[1].String()))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid vault_id: %w", err))
+	}
+	req, err := vault.SignCancelRecovery(id, vaultID, uint64(args[2].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignRegisterValidator(_ js.Value, args []js.Value) any {
+	if len(args) < 5 {
+		return jsonErr(errors.New("seedHex, moniker, p2pAddr, rewardAddr, stakeAtomic required"))
+	}
+	seed, err := parseSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return jsonErr(err)
+	}
+	stakeAtomic := uint64(args[4].Float())
+	req, err := staking.SignRegister(id, args[1].String(), args[2].String(), args[3].String(), stakeAtomic)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.4.5-pq-stark")
+	api.Set("version", "0.5.0-pq-stark")
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))
@@ -300,6 +408,10 @@ func main() {
 	api.Set("validateAddress", js.FuncOf(jsValidateAddress))
 	api.Set("scanOutputs", js.FuncOf(jsScanOutputs))
 	api.Set("buildAndProvePayment", js.FuncOf(jsBuildAndProvePayment))
+	api.Set("signCreateVault", js.FuncOf(jsSignCreateVault))
+	api.Set("signApproveVaultRecovery", js.FuncOf(jsSignApproveVaultRecovery))
+	api.Set("signCancelVaultRecovery", js.FuncOf(jsSignCancelVaultRecovery))
+	api.Set("signRegisterValidator", js.FuncOf(jsSignRegisterValidator))
 
 	js.Global().Set("QuantaPayWASM", api)
 

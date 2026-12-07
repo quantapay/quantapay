@@ -20,8 +20,8 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineere
   - ~88-year smooth 4-year halving emission schedule.
   - **Zcash-Style Streaming Founders' Reward (90% / 10% Lifetime Split)**: Across all `21,000,000 QTP`, **90% (`18.9M QTP`)** goes to validators and **10% (`2.1M QTP`)** funds protocol development. Because Epoch 0 (Years 0–4) mints the first 50% of total supply, each Epoch-0 block splits **80% validators / 20% founder** (`20% × 50% = 10%` of total supply), then locks permanently to **100% validators / 0% founder** from Epoch 1 (Year 4) onward.
   - **Zero-Inflation Fee Smoothing Vault**: Transaction fees split **20%** immediate proposer tip + **80%** smoothed vault releasing `0.05%/block` (mainnet) to sustain predictable validator yield after subsidies fade.
-- **Multi-Validator ML-DSA-65 BFT & Multi-Cloud Fast-Sync**: Rotating-leader BFT with `ceil(2N/3)` ML-DSA-65 Quorum Certificates, automatic round view-change failover, Byzantine equivocation detection, Avalanche **Snowman** metastable PoS, paginated 50-block catch-up sync, and **Verified State Snapshot Fast-Sync** (verifying ML-DSA-65 signed tip headers and deterministically rebuilding the Poseidon Merkle root).
-- **Zero-Custody WASM Web Wallet & Un-losable Quantum-Safe Recovery**: 100% client-side Go-WebAssembly wallet ([wallet.quantapay.org](https://wallet.quantapay.org)) + single-file air-gapped offline HTML + standalone Cold Wallet CLI (`pqpay wallet`). Features AES-256-GCM local vault encryption (310k PBKDF2), deterministic 24-word recovery phrases, and **information-theoretically quantum-safe `M-of-N` GF(256) Shamir Secret Sharing** (lose any device/backup and recover 100%; stealing `< M` shares reveals mathematically 0 bits even to an infinite-power quantum computer).
+- **Multi-Validator ML-DSA-65 BFT, Permissionless Staking & Fast-Sync**: Rotating-leader BFT with `ceil(2N/3)` ML-DSA-65 Quorum Certificates, automatic round view-change failover, permissionless `ML-DSA-65` proof-of-possession validator registration (`pkg/staking`) with epoch-boundary dynamic roster activation, unbonding cooldowns, automatic **50% Byzantine equivocation slashing**, consensus-enforced canonical Epoch-0 Founder Address (`pkg/zkpool/founder.go`), and **Verified State Snapshot Fast-Sync**.
+- **Zero-Custody WASM Web Wallet, Timelocked Social Recovery Vaults & Testnet Faucet**: 100% client-side Go-WebAssembly wallet ([wallet.quantapay.org](https://wallet.quantapay.org)) + single-file air-gapped offline HTML + standalone CLI (`pqpay wallet|faucet|vault|validator`). Features AES-256-GCM local vault encryption (310k PBKDF2), deterministic 24-word phrases, **information-theoretically quantum-safe `M-of-N` GF(256) Shamir Secret Sharing**, **Post-Quantum Timelocked Social Recovery Vaults (`pkg/vault` + `pkg/contracts` VM)** with owner cancel veto, and an opt-in rate-limited **Testnet Faucet** (`POST /api/faucet`).
 - **Private Note-Predicate Smart Contracts**: Gas-bounded (`MaxGas = 10,000`) deterministic VM supporting Timelocks, M-of-N ML-DSA Multisig, SHA-3 HTLC Atomic Swaps, 2-of-3 Mediated Escrow, Covenant Vaults, and hard-capped confidential tokens.
 - **Bicameral ZK Democracy & Forkless Upgrades**: Chamber 1 private STARK quadratic voting ($w^2 \le v$ against historical snapshot Merkle roots) + Chamber 2 1-person-1-vote ML-DSA-87 Citizen Veto Council, timelocked hot-swappable runtimes, a versioned Crypto-Agility Registry, and hardcoded Constitutional invariants that reject supply-cap violations.
 
@@ -92,7 +92,7 @@ Open `http://127.0.0.1:8080` locally to inspect your synced node, or view the li
 ## Running Tests & Demos
 
 ```bash
-# Full race-checked unit, adversarial, and multi-node integration suite (16 packages)
+# Full race-checked unit, adversarial, and multi-node integration suite (18 packages)
 go test -race -count=1 ./...
 
 # Interactive protocol demos & benchmarks
@@ -112,6 +112,8 @@ go run ./cmd/pqpay bench --batch=200                # Parallel PQ UTXO verificat
 | :--- | :--- |
 | `pkg/pqcrypto` | NIST ML-DSA-87/65, ML-KEM-1024 + AES-256-GCM stealth notes, ViewTag fast-reject, SHA3-256 |
 | `pkg/recovery` | Deterministic 24-word recovery mnemonic (2048 unique-prefix wordlist) + constant-time GF(256) Shamir Secret Sharing |
+| `pkg/vault` | Post-quantum `M-of-N` ML-DSA-87 Timelocked Social Recovery Vaults with owner veto & `pkg/contracts` VM execution |
+| `pkg/staking` | Permissionless `ML-DSA-65` proof-of-possession validator staking, epoch-boundary BFT activation, 50% slashing |
 | `pkg/stark` | Pure-Go Goldilocks $\mathbb{F}_p$/$\mathbb{F}_{p^2}$ DEEP-ALI + FRI zk-STARK engine, Poseidon-Goldilocks, Shielded Tx AIR, Block Aggregator, Quadratic Vote AIR, binary codec |
 | `pkg/zkpool` | Full zero-knowledge shielded pool, replicable `ZKBlock`s, historical Merkle snapshots, verified snapshot fast-sync |
 | `pkg/merkle` | Depth-32 SHA3-256 commitment tree with stateless inclusion proofs |
