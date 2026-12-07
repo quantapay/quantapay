@@ -292,10 +292,16 @@ func syncColdWalletFromRPC(rpcBase string, zw *zkpool.ZKWallet) (*zkpool.ZKPool,
 		}
 	}
 
-	// Query spent status only for our own decrypted note nullifiers.
+	// Query spent status only for our own decrypted note nullifiers (chunked by 500 for large wallets).
 	spentNFs := make([]stark.Digest, 0)
-	if len(candidateNFs) > 0 {
-		reqBody, _ := json.Marshal(map[string]any{"nullifiers": candidateNFs})
+	const nfChunk = 500
+	for start := 0; start < len(candidateNFs); start += nfChunk {
+		end := start + nfChunk
+		if end > len(candidateNFs) {
+			end = len(candidateNFs)
+		}
+		batch := candidateNFs[start:end]
+		reqBody, _ := json.Marshal(map[string]any{"nullifiers": batch})
 		resp, err := client.Post(base+"/api/nullifiers/check", "application/json", bytes.NewReader(reqBody))
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("check nullifiers: %w", err)
@@ -313,7 +319,7 @@ func syncColdWalletFromRPC(rpcBase string, zw *zkpool.ZKWallet) (*zkpool.ZKPool,
 			return nil, 0, 0, err
 		}
 		_ = resp.Body.Close()
-		for _, nf := range candidateNFs {
+		for _, nf := range batch {
 			if checkResp.Spent[nf.Hex()] {
 				spentNFs = append(spentNFs, nf)
 			}
