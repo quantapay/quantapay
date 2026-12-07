@@ -42,14 +42,14 @@ type bftState struct {
 	selfID           pqcrypto.Hash
 	selfInRoster     bool
 	quorum           int
+	trackedHeight    uint64
 	heightEnteredAt  time.Time
 	proposed         map[heightRoundKey]bool
 	prevotedRound    map[heightRoundKey]pqcrypto.Hash
-	maxPrevotedRound map[uint64]uint64 // Highest round prevoted at height h (prevents stale-round commits)
 	lockedDigest     map[uint64]pqcrypto.Hash
 	lockedRound      map[uint64]uint64
 	lockedBlock      map[uint64]*zkpool.ZKBlock
-	committedRound   map[heightRoundKey]pqcrypto.Hash
+	committedHeight  map[uint64]pqcrypto.Hash // Hard safety invariant: at most ONE Commit vote per Height!
 	voterSightings   map[voterRoundPhaseKey]pqcrypto.Hash
 	candidates       map[pqcrypto.Hash]*zkpool.ZKBlock
 	prevotesByDigest map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
@@ -65,11 +65,10 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 		heightEnteredAt:  time.Now(),
 		proposed:         make(map[heightRoundKey]bool),
 		prevotedRound:    make(map[heightRoundKey]pqcrypto.Hash),
-		maxPrevotedRound: make(map[uint64]uint64),
 		lockedDigest:     make(map[uint64]pqcrypto.Hash),
 		lockedRound:      make(map[uint64]uint64),
 		lockedBlock:      make(map[uint64]*zkpool.ZKBlock),
-		committedRound:   make(map[heightRoundKey]pqcrypto.Hash),
+		committedHeight:  make(map[uint64]pqcrypto.Hash),
 		voterSightings:   make(map[voterRoundPhaseKey]pqcrypto.Hash),
 		candidates:       make(map[pqcrypto.Hash]*zkpool.ZKBlock),
 		prevotesByDigest: make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
@@ -147,6 +146,7 @@ func (b *bftState) leaderFor(height, round uint64) pqcrypto.Hash {
 }
 
 func (b *bftState) resetForHeightLocked(committedHeight uint64) {
+	b.trackedHeight = committedHeight
 	b.heightEnteredAt = time.Now()
 	for k := range b.proposed {
 		if k.height <= committedHeight {
@@ -158,11 +158,6 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 			delete(b.prevotedRound, k)
 		}
 	}
-	for h := range b.maxPrevotedRound {
-		if h <= committedHeight {
-			delete(b.maxPrevotedRound, h)
-		}
-	}
 	for h := range b.lockedDigest {
 		if h <= committedHeight {
 			delete(b.lockedDigest, h)
@@ -170,9 +165,9 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 			delete(b.lockedBlock, h)
 		}
 	}
-	for k := range b.committedRound {
-		if k.height <= committedHeight {
-			delete(b.committedRound, k)
+	for h := range b.committedHeight {
+		if h <= committedHeight {
+			delete(b.committedHeight, h)
 		}
 	}
 	for k := range b.voterSightings {
@@ -233,6 +228,12 @@ func (d *Daemon) bftTick() {
 
 	d.bft.mu.Lock()
 	if len(d.bft.roster) == 0 || !d.bft.selfInRoster {
+		d.bft.mu.Unlock()
+		return
+	}
+	// Never compute round timeout against a stale height's timestamp while another goroutine is committing.
+	if curHeight > d.bft.trackedHeight {
+		d.bft.resetForHeightLocked(curHeight)
 		d.bft.mu.Unlock()
 		return
 	}
@@ -303,9 +304,6 @@ func (d *Daemon) bftTick() {
 	if locked, hasLock := d.bft.lockedDigest[cand.Height]; !hasLock || locked == hd {
 		if _, already := d.bft.prevotedRound[key]; !already {
 			d.bft.prevotedRound[key] = hd
-			if cand.Round > d.bft.maxPrevotedRound[cand.Height] {
-				d.bft.maxPrevotedRound[cand.Height] = cand.Round
-			}
 			d.recordVoteLocked(prevote)
 		}
 	}
@@ -365,9 +363,6 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 			if _, ok := d.bft.prevotedRound[key]; !ok {
 				if v, err := zkpool.SignZKPhaseVote(d.identity, b.Height, b.Round, zkpool.VotePhasePrevote, hd); err == nil {
 					d.bft.prevotedRound[key] = hd
-					if b.Round > d.bft.maxPrevotedRound[b.Height] {
-						d.bft.maxPrevotedRound[b.Height] = b.Round
-					}
 					d.recordVoteLocked(v)
 					myPrevote = v
 				}
@@ -455,27 +450,22 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (myCommit *zkpool.
 		return nil, nil
 	}
 
-	// Phase 1 -> Phase 2 (Tendermint Polka Lock + Higher-Round Unlock + No Stale Commit):
-	// A validator only commits a round r >= maxPrevotedRound[h]. If >= 2/3 commit in round r,
-	// none of them prevoted in r' > r and all remain locked on digest, so no conflicting block
-	// can ever form a higher-round Polka. Conversely, if a validator already entered r' > r
-	// without committing r, a valid higher-round Polka unlocks it cleanly (zero deadlocks!).
+	// Phase 1 -> Phase 2 (2/3 Prevote Polka Lock + Strict 1-Commit-Per-Height Safety):
+	// Every honest validator signs at most ONE Commit vote per Height (committedHeight[h]).
+	// By quorum intersection (ceil(2N/3) + ceil(2N/3) > N), two conflicting blocks can NEVER
+	// both collect a 2/3 Commit QuorumCert at the same height unless >= 1/3 equivocate.
+	// Any uncommitted validator receiving a valid 2/3 Polka immediately locks and commits it,
+	// eliminating deadlocks when a prior leader crashes right after forming a Polka.
 	if len(d.bft.prevotesByDigest[digest]) >= d.bft.quorum {
-		_, hasLock := d.bft.lockedDigest[cand.Height]
-		if !hasLock || cand.Round > d.bft.lockedRound[cand.Height] {
+		if _, committed := d.bft.committedHeight[cand.Height]; !committed {
 			d.bft.lockedDigest[cand.Height] = digest
 			d.bft.lockedRound[cand.Height] = cand.Round
 			d.bft.lockedBlock[cand.Height] = cand
-		}
-		if d.bft.selfInRoster && cand.Round >= d.bft.maxPrevotedRound[cand.Height] {
-			ck := heightRoundKey{height: cand.Height, round: cand.Round}
-			if _, alreadyCommitted := d.bft.committedRound[ck]; !alreadyCommitted {
-				if d.bft.lockedDigest[cand.Height] == digest {
-					if cv, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil {
-						d.bft.committedRound[ck] = digest
-						d.recordVoteLocked(cv)
-						myCommit = cv
-					}
+			if d.bft.selfInRoster {
+				if cv, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil {
+					d.bft.committedHeight[cand.Height] = digest
+					d.recordVoteLocked(cv)
+					myCommit = cv
 				}
 			}
 		}
@@ -514,10 +504,12 @@ func (d *Daemon) finalizeBFTBlock(blk *zkpool.ZKBlock) {
 		d.syncMu.Unlock()
 		return
 	}
-	d.onBlockCommitted(blk)
+	// Reset BFT height clock IMMEDIATELY before onBlockCommitted's disk fsync so bftTick
+	// never computes a phantom round>=1 timeout for the next height using the old timestamp!
 	d.bft.mu.Lock()
 	d.bft.resetForHeightLocked(blk.Height)
 	d.bft.mu.Unlock()
+	d.onBlockCommitted(blk)
 	d.syncMu.Unlock()
 
 	_ = d.net.BroadcastZKBlock(blk)

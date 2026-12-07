@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// @title QuantaPayHTLC — Trustless Cross-Chain ERC-20 (USDC / USDT) Atomic Swap Escrow
+/// @title QuantaPayHTLC — Trustless Cross-Chain Native ETH & ERC-20 (LUSD / DAI / USDC / USDT) Atomic Swap Escrow
 /// @notice Enables non-custodial, zero-bridge, zero-KYC atomic swaps between QuantaPay (QTP)
-///         and any EVM ERC-20 stablecoin (USDC, USDT, DAI, etc.) across Base, Arbitrum,
-///         Polygon, Optimism, and Ethereum.
+///         and either unfreezable assets (native ETH, LUSD, DAI) or major stablecoins (USDC, USDT)
+///         across Base, Arbitrum, Polygon, Optimism, and Ethereum.
 ///
 ///         Cryptographic interoperability:
 ///         - Uses NIST SHA-256 (`sha256(abi.encodePacked(preimage))`, EVM precompile 0x02),
 ///           which is byte-for-byte identical to QuantaPay `contracts.OpSHA256 (0x31)` and
 ///           Bitcoin `OP_SHA256`, with 128-bit post-quantum (Grover) preimage security.
-///         - SafeERC20 low-level calls support BOTH standard ERC-20 tokens (USDC) and
+///         - Native ETH / POL supported via `lockETH(...)` (`token == address(0)`) with ZERO
+///           ERC-20 blacklist risk.
+///         - SafeERC20 low-level calls support standard ERC-20s (LUSD, DAI, USDC) AND
 ///           non-standard void-returning tokens such as Ethereum Mainnet USDT
 ///           (`0xdAC17F958D2ee523a2206206994597C13D831ec7`).
 ///         - 100% immutable: zero owner/admin keys, zero upgradability, zero protocol fees.
-///
-///         Asymmetric timelock rule (mandatory for atomic safety):
-///         - Maker (who generates `preimage`) locks QTP on QuantaPay with T_QTP (e.g. 2 hours).
-///         - Taker verifies the QTP HTLC on-chain, then locks USDC/USDT here with T_EVM < T_QTP
-///           (e.g. 1 hour), giving Maker ample buffer to claim USDC/USDT first and giving Taker
-///           ample buffer (T_QTP - T_EVM) to read the revealed `preimage` and claim QTP.
+///         - For maximum censorship resistance (zero single shared contract address), see
+///           `QuantaPayEphemeralEscrow.sol` (per-swap EIP-1167 CREATE2 minimal proxy clones).
 contract QuantaPayHTLC {
     enum State {
         Empty,
@@ -31,7 +29,7 @@ contract QuantaPayHTLC {
     struct Swap {
         address sender;
         address recipient;
-        address token;
+        address token; // address(0) => Native ETH / POL; otherwise ERC-20 token contract
         uint256 amount;
         bytes32 hashLock;
         uint256 refundTime;
@@ -77,6 +75,10 @@ contract QuantaPayHTLC {
         _reentrancyLock = 1;
     }
 
+    receive() external payable {
+        revert("USE_LOCK_ETH");
+    }
+
     /// @notice Deterministically computes the unique EVM swap ID from its immutable parameters.
     function computeSwapId(
         address sender,
@@ -92,7 +94,38 @@ contract QuantaPayHTLC {
         );
     }
 
-    /// @notice Locks `amount` of ERC-20 `token` (e.g., USDC or USDT) under `hashLock`.
+    /// @notice Locks native ETH / POL (zero issuer blacklist risk) under `hashLock`.
+    function lockETH(
+        address recipient,
+        bytes32 hashLock,
+        uint256 refundTime,
+        bytes32 qtpSwapId
+    ) external payable nonReentrant returns (bytes32 swapId) {
+        require(recipient != address(0), "ZERO_RECIPIENT");
+        require(msg.value > 0, "ZERO_AMOUNT");
+        require(hashLock != bytes32(0), "ZERO_HASHLOCK");
+        require(refundTime > block.timestamp + 60, "REFUND_TOO_SOON");
+
+        swapId = computeSwapId(msg.sender, recipient, address(0), msg.value, hashLock, refundTime, qtpSwapId);
+        require(swaps[swapId].state == State.Empty, "SWAP_EXISTS");
+
+        swaps[swapId] = Swap({
+            sender: msg.sender,
+            recipient: recipient,
+            token: address(0),
+            amount: msg.value,
+            hashLock: hashLock,
+            refundTime: refundTime,
+            qtpSwapId: qtpSwapId,
+            preimage: bytes32(0),
+            state: State.Open
+        });
+        swapByHashLock[hashLock] = swapId;
+
+        emit SwapLocked(swapId, hashLock, qtpSwapId, msg.sender, recipient, address(0), msg.value, refundTime);
+    }
+
+    /// @notice Locks `amount` of ERC-20 `token` (e.g., LUSD, DAI, USDC, or USDT) under `hashLock`.
     ///         Caller must have called `token.approve(address(this), amount)` beforehand.
     function lock(
         address recipient,
@@ -133,9 +166,8 @@ contract QuantaPayHTLC {
         emit SwapLocked(swapId, hashLock, qtpSwapId, msg.sender, recipient, token, amount, refundTime);
     }
 
-    /// @notice Claims locked USDC/USDT by revealing the 32-byte `preimage` whose NIST SHA-256
-    ///         digest equals `hashLock`. Anyone may relay the transaction; funds ALWAYS go to
-    ///         `s.recipient`. Revealing `preimage` atomically unlocks the counterparty QTP HTLC.
+    /// @notice Claims locked ETH or ERC-20 by revealing the 32-byte `preimage` whose NIST SHA-256
+    ///         digest equals `hashLock`. Anyone may relay; funds ALWAYS go to `s.recipient`.
     function claim(bytes32 swapId, bytes32 preimage) external nonReentrant {
         Swap storage s = swaps[swapId];
         require(s.state == State.Open, "NOT_OPEN");
@@ -145,12 +177,12 @@ contract QuantaPayHTLC {
         s.state = State.Claimed;
         s.preimage = preimage;
 
-        _safeTransfer(s.token, s.recipient, s.amount);
+        _payout(s.token, s.recipient, s.amount);
 
         emit SwapClaimed(swapId, s.hashLock, s.recipient, preimage);
     }
 
-    /// @notice Refunds locked USDC/USDT back to `s.sender` once `block.timestamp >= s.refundTime`.
+    /// @notice Refunds locked ETH or ERC-20 back to `s.sender` once `block.timestamp >= s.refundTime`.
     function refund(bytes32 swapId) external nonReentrant {
         Swap storage s = swaps[swapId];
         require(s.state == State.Open, "NOT_OPEN");
@@ -158,7 +190,7 @@ contract QuantaPayHTLC {
 
         s.state = State.Refunded;
 
-        _safeTransfer(s.token, s.sender, s.amount);
+        _payout(s.token, s.sender, s.amount);
 
         emit SwapRefunded(swapId, s.hashLock, s.sender);
     }
@@ -168,7 +200,16 @@ contract QuantaPayHTLC {
         return sha256(abi.encodePacked(preimage)) == hashLock;
     }
 
-    // --- Minimal USDT-safe ERC-20 helpers (supports void return values) ---
+    // --- Minimal ETH + USDT-safe ERC-20 payout helpers ---
+
+    function _payout(address token, address to, uint256 amount) private {
+        if (token == address(0)) {
+            (bool ok, ) = to.call{value: amount}("");
+            require(ok, "ETH_TRANSFER_FAILED");
+        } else {
+            _safeTransfer(token, to, amount);
+        }
+    }
 
     function _balanceOf(address token, address account) private view returns (uint256) {
         (bool ok, bytes memory ret) = token.staticcall(

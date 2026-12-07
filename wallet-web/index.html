@@ -439,7 +439,7 @@
       <div class="tabs no-print">
         <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
         <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
-        <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (USDC/USDT)</button>
+        <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (ETH / USD)</button>
         <button class="tab-btn" data-tab="recovery" onclick="switchTab('recovery')">Shamir Backup</button>
         <button class="tab-btn" data-tab="vault" onclick="switchTab('vault')">Social Vault (2-of-3)</button>
         <button class="tab-btn" data-tab="security" onclick="switchTab('security')">Security &amp; Offline</button>
@@ -570,19 +570,19 @@
         </div>
       </section>
 
-      <!-- TAB 2.5: TRUSTLESS CROSS-CHAIN HTLC ATOMIC SWAP (QTP <-> USDC/USDT) -->
+      <!-- TAB 2.5: UNSTOPPABLE CROSS-CHAIN HTLC ATOMIC SWAP (QTP <-> ETH/LUSD/DAI/USDC/USDT/BTC) -->
       <section id="tab-swap" class="hidden no-print">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>Trustless Cross-Chain Atomic Swap (QTP ⇄ USDC / USDT)</h2>
-              <div class="muted">Zero bridges, zero custodians, zero KYC. Uses byte-identical <strong>NIST SHA-256</strong> (<span class="mono">OpSHA256</span> in QuantaPay VM &amp; <span class="mono">sha256()</span> in <span class="mono">QuantaPayHTLC.sol</span>) with ML-DSA-87 authorization.</div>
+              <h2>Unstoppable Cross-Chain Atomic Swap (QTP ⇄ ETH / LUSD / DAI / USDC / USDT)</h2>
+              <div class="muted">Zero CEXs, zero bridges, zero custodians, zero KYC. Uses byte-identical <strong>NIST SHA-256</strong> (<span class="mono">OpSHA256</span> in QuantaPay VM, <span class="mono">sha256()</span> on EVM, and <span class="mono">OP_SHA256</span> on Bitcoin) with <strong>per-swap ephemeral CREATE2 escrows</strong> (no single blacklistable pool!).</div>
             </div>
-            <span class="pill pill-emerald">OpSHA256 · Zero-Bridge HTLC</span>
+            <span class="pill pill-emerald">OpSHA256 · Ephemeral CREATE2</span>
           </div>
 
           <div class="banner banner-info" style="font-size:13px;">
-            <strong>Step 1 — Atomic Secret &amp; HashLock:</strong> The swap maker generates a secret 32-byte <span class="mono">Preimage</span> locally in WASM and shares only its <span class="mono">SHA-256 HashLock</span>. Keep the Preimage secret until you verify the counterparty's EVM USDC/USDT lock!
+            <strong>Step 1 — Atomic Secret &amp; HashLock:</strong> The swap maker generates a secret 32-byte <span class="mono">Preimage</span> locally in WASM and shares only its <span class="mono">SHA-256 HashLock</span>. Keep the Preimage secret until you verify the counterparty's EVM/BTC lock!
             <div class="inline-row" style="margin-top:10px;">
               <button class="btn btn-primary btn-sm" onclick="doGenerateSwapSecret()">🎲 Generate Secret &amp; SHA-256 HashLock</button>
               <button id="btn-copy-preimage" class="btn btn-secondary btn-sm hidden" onclick="copyText(state.swapSecret.preimage_hex, 'Secret Preimage copied — keep private!')">Copy Secret Preimage</button>
@@ -595,8 +595,8 @@
             <div class="form-row">
               <label class="field-label">Direction</label>
               <select id="swap-direction">
-                <option value="QTP_TO_EVM">Sell QTP → Receive USDC/USDT</option>
-                <option value="EVM_TO_QTP">Buy QTP ← Pay USDC/USDT</option>
+                <option value="QTP_TO_EVM">Sell QTP → Receive ETH / USD</option>
+                <option value="EVM_TO_QTP">Buy QTP ← Pay ETH / USD</option>
               </select>
             </div>
             <div class="form-row">
@@ -611,47 +611,59 @@
 
           <div class="grid-3">
             <div class="form-row">
-              <label class="field-label">EVM Network</label>
+              <label class="field-label">Target Network</label>
               <select id="swap-evm-chain" onchange="autoFillEvmTokenContract()">
                 <option value="Base">Base (Lowest Fees · Chain 8453)</option>
                 <option value="Base Sepolia">Base Sepolia (Testnet · 84532)</option>
                 <option value="Arbitrum">Arbitrum One (Chain 42161)</option>
                 <option value="Polygon">Polygon PoS (Chain 137)</option>
                 <option value="Ethereum">Ethereum Mainnet (Chain 1)</option>
+                <option value="Bitcoin">Bitcoin (Native OP_SHA256 P2WSH)</option>
               </select>
             </div>
             <div class="form-row">
-              <label class="field-label">Stablecoin Asset</label>
+              <label class="field-label">Asset (Unfreezable Assets First)</label>
               <select id="swap-evm-token" onchange="autoFillEvmTokenContract()">
-                <option value="USDC">USDC (6 decimals)</option>
-                <option value="USDT">USDT (6 decimals · SafeERC20)</option>
+                <option value="LUSD">LUSD (Unfreezable USD · Zero Blacklist · 18 dec)</option>
+                <option value="DAI">DAI (Decentralized USD · Zero Blacklist · 18 dec)</option>
+                <option value="ETH">Native ETH (Uncensorable · No Approve · 18 dec)</option>
+                <option value="USDC">USDC (6 dec)</option>
+                <option value="USDT">USDT (6 dec · SafeERC20)</option>
+                <option value="BTC">BTC (Native BIP-199 OP_SHA256 via CLI)</option>
               </select>
             </div>
             <div class="form-row">
-              <label class="field-label">EVM Stablecoin Amount</label>
-              <input id="swap-evm-amt" type="text" value="10.00" placeholder="e.g. 50.00" />
+              <label class="field-label">Target Asset Amount</label>
+              <input id="swap-evm-amt" type="text" value="10.00" placeholder="e.g. 50.00 or 0.05" />
             </div>
           </div>
 
-          <div class="grid-2">
+          <div class="grid-3">
+            <div class="form-row">
+              <label class="field-label">EVM Escrow Mode</label>
+              <select id="swap-evm-mode" onchange="updateEvmModeLabels()">
+                <option value="EPHEMERAL_CREATE2">Ephemeral Per-Swap CREATE2 Factory (Unblacklistable ★)</option>
+                <option value="STANDARD_HTLC">Standard Single-Contract HTLC (QuantaPayHTLC.sol)</option>
+              </select>
+            </div>
             <div class="form-row">
               <label class="field-label">SHA-256 HashLock (<span class="mono">0x...</span> 64 hex chars)</label>
               <input id="swap-hashlock" type="text" class="mono" placeholder="Click Generate above or paste counterparty 0x... HashLock" />
             </div>
             <div class="form-row">
-              <label class="field-label">Counterparty QuantaPay Spend PK Hash (64 hex chars)</label>
-              <input id="swap-rcpt-pk" type="text" class="mono" placeholder="Counterparty ML-DSA-87 Spend PK Hash (from Overview tab)" />
+              <label class="field-label">Counterparty QuantaPay Spend PK Hash (64 hex)</label>
+              <input id="swap-rcpt-pk" type="text" class="mono" placeholder="Counterparty ML-DSA-87 Spend PK Hash" />
             </div>
           </div>
 
           <div class="grid-2">
             <div class="form-row">
-              <label class="field-label">Official ERC-20 Token Contract (auto-filled)</label>
-              <input id="swap-evm-token-addr" type="text" class="mono" value="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" />
+              <label class="field-label">Official Token Contract (auto-filled; blank for Native ETH/BTC)</label>
+              <input id="swap-evm-token-addr" type="text" class="mono" value="0x3685e100f7f3e8f819077227e85c2b2914786b8c" />
             </div>
             <div class="form-row">
-              <label class="field-label">Deployed <span class="mono">QuantaPayHTLC.sol</span> Address (optional)</label>
-              <input id="swap-evm-htlc-addr" type="text" class="mono" placeholder="0x... deployed QuantaPayHTLC contract address" />
+              <label class="field-label" id="swap-contract-label">Deployed <span class="mono">QuantaPayEscrowFactory</span> Address</label>
+              <input id="swap-evm-htlc-addr" type="text" class="mono" placeholder="0x... deployed QuantaPayEscrowFactory (or QuantaPayHTLC) address" />
             </div>
           </div>
 
@@ -663,28 +675,28 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h3>Step 2 — EVM USDC / USDT Settlement (MetaMask · <span class="mono">QuantaPayHTLC.sol</span>)</h3>
-              <div class="muted">Zero third-party JS dependencies. Connects directly to MetaMask / Rabby (<span class="mono">window.ethereum</span>) using native ABI encoding.</div>
+              <h3>Step 2 — EVM Settlement (MetaMask · Native ETH, LUSD/DAI, USDC/USDT &amp; Ephemeral CREATE2)</h3>
+              <div class="muted">Zero external JS libraries. Connects directly to MetaMask / Rabby (<span class="mono">window.ethereum</span>) using native ABI encoding. In <strong>Ephemeral CREATE2</strong> mode, every swap gets its own one-time contract address.</div>
             </div>
             <div class="inline-row">
               <span id="evm-wallet-pill" class="pill">MetaMask Not Connected</span>
               <button class="btn btn-secondary btn-sm" onclick="connectMetaMask()">🦊 Connect MetaMask</button>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/quantapay/quantapay/tree/main/contracts/evm" target="_blank" rel="noopener">View Solidity Contract</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/quantapay/quantapay/tree/main/contracts/evm" target="_blank" rel="noopener">View Solidity Contracts</a>
             </div>
           </div>
 
           <div class="grid-3">
             <div class="form-row">
               <label class="field-label">EVM Recipient (<span class="mono">0x...</span>)</label>
-              <input id="evm-recipient" type="text" class="mono" placeholder="0x... address receiving USDC/USDT" />
+              <input id="evm-recipient" type="text" class="mono" placeholder="0x... address receiving ETH / LUSD / DAI / USDC" />
             </div>
             <div class="form-row">
               <label class="field-label">EVM Timelock (Minutes · keep &lt; QTP timelock)</label>
               <input id="evm-refund-mins" type="number" min="5" value="60" />
             </div>
             <div class="form-row">
-              <label class="field-label">EVM Swap ID (<span class="mono">bytes32</span> for Claim / Refund)</label>
-              <input id="evm-swap-id" type="text" class="mono" placeholder="0x... (or click Lookup by HashLock)" />
+              <label class="field-label" id="evm-target-id-label">Ephemeral Escrow Address (<span class="mono">0x...</span>) or Swap ID</label>
+              <input id="evm-swap-id" type="text" class="mono" placeholder="Auto-filled by Lookup by HashLock" />
             </div>
           </div>
 
@@ -694,10 +706,10 @@
           </div>
 
           <div class="inline-row" style="margin-bottom:12px;">
-            <button class="btn btn-secondary btn-sm" onclick="evmApproveToken()">1. Approve USDC/USDT</button>
-            <button class="btn btn-primary btn-sm" onclick="evmLockHTLC()">2. Lock USDC/USDT on EVM</button>
-            <button class="btn btn-secondary btn-sm" onclick="evmLookupByHashLock()">🔍 Lookup EVM Swap by HashLock</button>
-            <button class="btn btn-emerald btn-sm" onclick="evmClaimHTLC()">3. Claim USDC/USDT (Reveals Preimage)</button>
+            <button id="btn-evm-approve" class="btn btn-secondary btn-sm" onclick="evmApproveToken()">1. Approve ERC-20</button>
+            <button id="btn-evm-lock" class="btn btn-primary btn-sm" onclick="evmLockHTLC()">2. Deploy Ephemeral Escrow &amp; Lock</button>
+            <button class="btn btn-secondary btn-sm" onclick="evmLookupByHashLock()">🔍 Lookup Escrow / Swap by HashLock</button>
+            <button class="btn btn-emerald btn-sm" onclick="evmClaimHTLC()">3. Claim Funds (Reveals Preimage)</button>
             <button class="btn btn-danger btn-sm" onclick="evmRefundHTLC()">Refund Expired EVM</button>
           </div>
           <div id="evm-status-banner" class="banner hidden" style="margin-bottom:0;"></div>
@@ -707,7 +719,7 @@
           <div class="card-header">
             <div>
               <h3>Live QuantaPay Cross-Chain HTLC Swaps</h3>
-              <div class="muted">When a recipient claims QTP with the secret Preimage, the <span class="mono">0x...</span> Preimage is verified by <span class="mono">OpSHA256</span> VM and published here automatically for EVM settlement.</div>
+              <div class="muted">When a recipient claims QTP with the secret Preimage, the <span class="mono">0x...</span> Preimage is verified by <span class="mono">OpSHA256</span> VM and published here automatically for EVM/BTC settlement.</div>
             </div>
             <button class="btn btn-secondary btn-sm" onclick="refreshCrossChainSwaps()">↻ Refresh Swaps</button>
           </div>
@@ -1590,34 +1602,84 @@
       }
     }
 
-    // ---------- Phase 6: Trustless Cross-Chain HTLC Atomic Swaps (QTP <-> USDC/USDT) ----------
+    // ---------- Phase 6 / 6.5: Unstoppable Cross-Chain HTLC Atomic Swaps (ETH / LUSD / DAI / USDC / USDT / BTC) ----------
     const OFFICIAL_EVM_TOKENS = {
+      'Base:LUSD': '0x3685e100f7f3e8f819077227e85c2b2914786b8c',
+      'Base:DAI': '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb',
+      'Base:ETH': '',
       'Base:USDC': '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
       'Base:USDT': '0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2',
+      'Base Sepolia:ETH': '',
       'Base Sepolia:USDC': '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
-      'Base Sepolia:USDT': '',
+      'Arbitrum:LUSD': '0x93b346b6BC2548dA6A1E7d98E9a421B42541425b',
+      'Arbitrum:DAI': '0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1',
+      'Arbitrum:ETH': '',
       'Arbitrum:USDC': '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
       'Arbitrum:USDT': '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9',
+      'Polygon:LUSD': '0x230efC8f9B16C824b23C13715dfFdcF87034B36A',
+      'Polygon:DAI': '0x8f3Cf7ad23Cd3CaDbD9735AFf958023239c6A063',
+      'Polygon:ETH': '',
       'Polygon:USDC': '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
       'Polygon:USDT': '0xc2132D05D31c914a87C6611C10748AEb04B58e8F',
+      'Ethereum:LUSD': '0x5f98805a4e8be255a32880fdec7f6728c6568ba0',
+      'Ethereum:DAI': '0x6B175474E89094C44Da98b954EedeAC495271d0F',
+      'Ethereum:ETH': '',
       'Ethereum:USDC': '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
       'Ethereum:USDT': '0xdAC17F958D2ee523a2206206994597C13D831ec7',
     };
 
+    const TOKEN_DECIMALS = { LUSD: 18, DAI: 18, ETH: 18, POL: 18, USDC: 6, USDT: 6, BTC: 8 };
+
     const EVM_SEL = {
       approve: '0x095ea7b3',
       lock: '0x56764e14',
+      lockETH: '0x8548afb8',
       claim: '0x84cc9dfb',
       refund: '0x7249fbb6',
       swapByHashLock: '0x3f570ca1',
       swaps: '0xeb84e7f2',
+      deployETHEscrow: '0x680d0f96',
+      deployERC20Escrow: '0xa1e8c20b',
+      escrowByHashLock: '0x9c38e14f',
+      escrowClaim: '0xbd66528a',
+      escrowRefund: '0x590e1ae3',
+      escrowDetails: '0xfbbf93a0',
     };
+
+    function currentTokenDecimals() {
+      const tok = document.getElementById('swap-evm-token').value;
+      return TOKEN_DECIMALS[tok] || 18;
+    }
+
+    function isNativeAsset() {
+      const tok = document.getElementById('swap-evm-token').value;
+      return tok === 'ETH' || tok === 'POL';
+    }
+
+    function updateEvmModeLabels() {
+      const mode = document.getElementById('swap-evm-mode').value;
+      const native = isNativeAsset();
+      const approveBtn = document.getElementById('btn-evm-approve');
+      const lockBtn = document.getElementById('btn-evm-lock');
+      const tok = document.getElementById('swap-evm-token').value;
+      approveBtn.classList.toggle('hidden', native || tok === 'BTC');
+      if (mode === 'EPHEMERAL_CREATE2') {
+        document.getElementById('swap-contract-label').innerHTML = 'Deployed <span class="mono">QuantaPayEscrowFactory</span> Address';
+        document.getElementById('evm-target-id-label').innerHTML = 'One-Time Ephemeral Escrow Address (<span class="mono">0x...</span>)';
+        lockBtn.textContent = native ? `2. Deploy Ephemeral ${tok} Escrow (No Approve!)` : `2. Deploy Ephemeral ${tok} Escrow (CREATE2)`;
+      } else {
+        document.getElementById('swap-contract-label').innerHTML = 'Deployed <span class="mono">QuantaPayHTLC.sol</span> Address';
+        document.getElementById('evm-target-id-label').innerHTML = 'EVM Swap ID (<span class="mono">bytes32</span>)';
+        lockBtn.textContent = native ? `2. Lock Native ${tok} (lockETH)` : `2. Lock ${tok} on QuantaPayHTLC`;
+      }
+    }
 
     function autoFillEvmTokenContract() {
       const chain = document.getElementById('swap-evm-chain').value;
       const token = document.getElementById('swap-evm-token').value;
       const addr = OFFICIAL_EVM_TOKENS[`${chain}:${token}`] || '';
       document.getElementById('swap-evm-token-addr').value = addr;
+      updateEvmModeLabels();
     }
 
     function doGenerateSwapSecret() {
@@ -1647,16 +1709,18 @@
       try {
         const qtpFloat = parseFloat(document.getElementById('swap-qtp-amt').value);
         if (!(qtpFloat > 0)) throw new Error('Enter a valid QTP amount > 0');
+        const tok = document.getElementById('swap-evm-token').value;
         const params = {
           direction: document.getElementById('swap-direction').value,
           recipient_pk_hash: document.getElementById('swap-rcpt-pk').value.trim(),
           qtp_amount_atomic: Math.round(qtpFloat * ATOMIC_PER_QTP),
           hash_lock_hex: document.getElementById('swap-hashlock').value.trim(),
           evm_chain: document.getElementById('swap-evm-chain').value,
-          evm_token: document.getElementById('swap-evm-token').value,
+          evm_token: tok,
           evm_amount: document.getElementById('swap-evm-amt').value.trim(),
           evm_token_contract: document.getElementById('swap-evm-token-addr').value.trim(),
           evm_htlc_contract: document.getElementById('swap-evm-htlc-addr').value.trim(),
+          evm_mode: tok === 'BTC' ? 'BTC_HTLC' : document.getElementById('swap-evm-mode').value,
           evm_swap_id: document.getElementById('evm-swap-id').value.trim(),
           refund_blocks: parseInt(document.getElementById('swap-refund-blocks').value, 10),
           nonce: Math.floor(Date.now() / 1000),
@@ -1670,7 +1734,7 @@
         });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-        okEl.innerHTML = `<strong>QuantaPay HTLC Locked!</strong> <span class="mono" style="font-size:12px;">Swap ID: ${escapeHtml(data.swap.id)} · Refund at #${data.swap.refund_height} · OpSHA256 Predicate: ${escapeHtml((data.swap.predicate_hash || '').slice(0, 16))}…</span>`;
+        okEl.innerHTML = `<strong>QuantaPay HTLC Locked!</strong> <span class="mono" style="font-size:12px;">Swap ID: ${escapeHtml(data.swap.id)} · Mode: ${escapeHtml(data.swap.evm_mode || 'EPHEMERAL_CREATE2')} · Refund at #${data.swap.refund_height}</span>`;
         okEl.classList.remove('hidden');
         state.lastQtpSwapId = data.swap.id;
         showToast('Cross-chain QTP HTLC locked!');
@@ -1682,6 +1746,7 @@
     }
 
     async function refreshCrossChainSwaps() {
+      updateEvmModeLabels();
       const box = document.getElementById('swaps-list-container');
       try {
         const base = state.rpcUrl.replace(/\/+$/, '');
@@ -1698,10 +1763,11 @@
           const isRcpt = s.recipient_pk_hash === myPK;
           const role = isInit ? '<span class="pill pill-cyan">You: Initiator</span>' : (isRcpt ? '<span class="pill pill-emerald">You: Recipient</span>' : '<span class="pill">Observer</span>');
           const stClass = s.status === 'CLAIMED' ? 'pill-emerald' : (s.status === 'REFUNDED' ? 'pill-rose' : 'pill-amber');
+          const modePill = s.evm_mode ? `<span class="pill pill-violet">${escapeHtml(s.evm_mode)}</span>` : '';
           const canRefund = s.status === 'LOCKED' && isInit && curH >= s.refund_height;
           const revHtml = s.revealed_preimage ? `
             <div class="banner banner-ok" style="margin-top:8px; margin-bottom:0; font-size:12px;">
-              <strong>Revealed Preimage (use on QuantaPayHTLC.sol claim):</strong>
+              <strong>Revealed Preimage (use on EVM / BTC claim):</strong>
               <span class="mono" style="word-break:break-all;">${escapeHtml(s.revealed_preimage)}</span>
               <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="copyText('${escapeHtml(s.revealed_preimage)}', 'Revealed preimage copied!')">Copy</button>
             </div>` : '';
@@ -1710,15 +1776,15 @@
               <div class="share-card-top">
                 <div>
                   <strong>${escapeHtml(s.qtp_amount)} ⇄ ${escapeHtml(s.evm_amount || '?')} ${escapeHtml(s.evm_token)} (${escapeHtml(s.evm_chain)})</strong>
-                  ${role} <span class="pill ${stClass}">${escapeHtml(s.status)}</span>
+                  ${role} ${modePill} <span class="pill ${stClass}">${escapeHtml(s.status)}</span>
                   <div class="muted mono" style="font-size:11.5px; margin-top:5px;">
                     QTP Swap ID: ${escapeHtml(s.id)}<br/>
                     SHA-256 HashLock: 0x${escapeHtml(s.hash_lock)}<br/>
-                    Timelock Refund: #${s.refund_height} (Current: #${curH})${s.evm_htlc_contract ? ' · EVM HTLC: ' + escapeHtml(s.evm_htlc_contract) : ''}
+                    Timelock Refund: #${s.refund_height} (Current: #${curH})${s.evm_htlc_contract ? ' · Contract: ' + escapeHtml(s.evm_htlc_contract) : ''}
                   </div>
                 </div>
                 <div class="inline-row">
-                  <button class="btn btn-secondary btn-sm" onclick="loadSwapIntoEvmPanel('${escapeHtml(s.id)}', '0x${escapeHtml(s.hash_lock)}', '${escapeHtml(s.evm_token_contract || '')}', '${escapeHtml(s.evm_htlc_contract || '')}', '${escapeHtml(s.evm_amount || '')}', '${escapeHtml(s.revealed_preimage || '')}')">Load into EVM Panel</button>
+                  <button class="btn btn-secondary btn-sm" onclick="loadSwapIntoEvmPanel('${escapeHtml(s.id)}', '0x${escapeHtml(s.hash_lock)}', '${escapeHtml(s.evm_token || '')}', '${escapeHtml(s.evm_token_contract || '')}', '${escapeHtml(s.evm_htlc_contract || '')}', '${escapeHtml(s.evm_mode || 'EPHEMERAL_CREATE2')}', '${escapeHtml(s.evm_amount || '')}', '${escapeHtml(s.revealed_preimage || '')}')">Load into EVM Panel</button>
                   ${s.status === 'LOCKED' && isRcpt ? `<button class="btn btn-emerald btn-sm" onclick="promptClaimQtpSwap('${escapeHtml(s.id)}')">Claim QTP (OpSHA256 VM)</button>` : ''}
                   ${canRefund ? `<button class="btn btn-danger btn-sm" onclick="doRefundQtpSwap('${escapeHtml(s.id)}', ${s.refund_height})">Refund Expired QTP</button>` : ''}
                 </div>
@@ -1731,13 +1797,16 @@
       }
     }
 
-    function loadSwapIntoEvmPanel(qtpSwapId, hashLockHex, tokenAddr, htlcAddr, evmAmt, revealedPre) {
+    function loadSwapIntoEvmPanel(qtpSwapId, hashLockHex, tokenSym, tokenAddr, htlcAddr, mode, evmAmt, revealedPre) {
       state.lastQtpSwapId = qtpSwapId;
       document.getElementById('swap-hashlock').value = hashLockHex;
-      if (tokenAddr) document.getElementById('swap-evm-token-addr').value = tokenAddr;
+      if (tokenSym) document.getElementById('swap-evm-token').value = tokenSym;
+      if (mode === 'EPHEMERAL_CREATE2' || mode === 'STANDARD_HTLC') document.getElementById('swap-evm-mode').value = mode;
+      document.getElementById('swap-evm-token-addr').value = tokenAddr || '';
       if (htlcAddr) document.getElementById('swap-evm-htlc-addr').value = htlcAddr;
       if (evmAmt) document.getElementById('swap-evm-amt').value = evmAmt;
       if (revealedPre) document.getElementById('evm-preimage').value = revealedPre;
+      updateEvmModeLabels();
       showToast('Loaded swap parameters into EVM MetaMask panel!');
     }
 
@@ -1811,11 +1880,20 @@
       return v.toString(16).padStart(64, '0');
     }
 
-    function parseTokenUnits6(decStr) {
+    function parseTokenUnits(decStr, decimals) {
       const s = String(decStr || '').trim();
-      if (!/^\d+(\.\d{1,6})?$/.test(s)) throw new Error('Enter valid USDC/USDT amount (up to 6 decimals)');
+      const re = new RegExp(`^\\d+(\\.\\d{1,${decimals}})?$`);
+      if (!re.test(s)) throw new Error(`Enter valid amount (up to ${decimals} decimals)`);
       const [whole, frac = ''] = s.split('.');
-      return BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, '0'));
+      const scale = 10n ** BigInt(decimals);
+      return BigInt(whole) * scale + BigInt(frac.padEnd(decimals, '0'));
+    }
+
+    function formatTokenUnits(bigIntVal, decimals) {
+      const scale = 10n ** BigInt(decimals);
+      const whole = bigIntVal / scale;
+      const frac = (bigIntVal % scale).toString().padStart(decimals, '0').replace(/0+$/, '') || '0';
+      return `${whole}.${frac.slice(0, 6)}`;
     }
 
     async function connectMetaMask() {
@@ -1844,16 +1922,17 @@
 
     async function evmApproveToken() {
       try {
+        if (isNativeAsset()) throw new Error('Native ETH needs no ERC-20 approve — click Step 2 directly!');
         const from = await requireEvmWallet();
         const tokenAddr = document.getElementById('swap-evm-token-addr').value.trim();
-        const htlcAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
-        const units = parseTokenUnits6(document.getElementById('swap-evm-amt').value);
-        const data = EVM_SEL.approve + abiAddr(htlcAddr) + abiUint(units);
+        const targetContract = document.getElementById('swap-evm-htlc-addr').value.trim();
+        const units = parseTokenUnits(document.getElementById('swap-evm-amt').value, currentTokenDecimals());
+        const data = EVM_SEL.approve + abiAddr(targetContract) + abiUint(units);
         const txHash = await window.ethereum.request({
           method: 'eth_sendTransaction',
           params: [{ from, to: tokenAddr, data }],
         });
-        evmShowStatus(`ERC-20 approve() broadcast! TxHash: ${txHash} — once confirmed, click "2. Lock USDC/USDT on EVM".`, false);
+        evmShowStatus(`ERC-20 approve() broadcast! TxHash: ${txHash} — once confirmed, click Step 2 to lock.`, false);
       } catch (e) {
         evmShowStatus(e.message, true);
       }
@@ -1862,20 +1941,40 @@
     async function evmLockHTLC() {
       try {
         const from = await requireEvmWallet();
+        const mode = document.getElementById('swap-evm-mode').value;
+        const native = isNativeAsset();
         const tokenAddr = document.getElementById('swap-evm-token-addr').value.trim();
-        const htlcAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
+        const contractAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
         const rcpt = document.getElementById('evm-recipient').value.trim();
         const hashLock = document.getElementById('swap-hashlock').value.trim();
-        const units = parseTokenUnits6(document.getElementById('swap-evm-amt').value);
+        const units = parseTokenUnits(document.getElementById('swap-evm-amt').value, currentTokenDecimals());
         const mins = Math.max(5, parseInt(document.getElementById('evm-refund-mins').value, 10) || 60);
         const refundTime = BigInt(Math.floor(Date.now() / 1000) + mins * 60);
         const qtpId = state.lastQtpSwapId || '0'.repeat(64);
-        const data = EVM_SEL.lock + abiAddr(rcpt) + abiAddr(tokenAddr) + abiUint(units) + abiBytes32(hashLock) + abiUint(refundTime) + abiBytes32(qtpId);
-        const txHash = await window.ethereum.request({
-          method: 'eth_sendTransaction',
-          params: [{ from, to: htlcAddr, data }],
-        });
-        evmShowStatus(`QuantaPayHTLC.lock() broadcast! TxHash: ${txHash} — click "Lookup EVM Swap by HashLock" after confirmation.`, false);
+
+        let data, txParams;
+        if (mode === 'EPHEMERAL_CREATE2') {
+          if (native) {
+            data = EVM_SEL.deployETHEscrow + abiAddr(rcpt) + abiBytes32(hashLock) + abiUint(refundTime) + abiBytes32(qtpId);
+            txParams = { from, to: contractAddr, value: '0x' + units.toString(16), data };
+          } else {
+            data = EVM_SEL.deployERC20Escrow + abiAddr(rcpt) + abiAddr(tokenAddr) + abiUint(units) + abiBytes32(hashLock) + abiUint(refundTime) + abiBytes32(qtpId);
+            txParams = { from, to: contractAddr, data };
+          }
+        } else {
+          if (native) {
+            data = EVM_SEL.lockETH + abiAddr(rcpt) + abiBytes32(hashLock) + abiUint(refundTime) + abiBytes32(qtpId);
+            txParams = { from, to: contractAddr, value: '0x' + units.toString(16), data };
+          } else {
+            data = EVM_SEL.lock + abiAddr(rcpt) + abiAddr(tokenAddr) + abiUint(units) + abiBytes32(hashLock) + abiUint(refundTime) + abiBytes32(qtpId);
+            txParams = { from, to: contractAddr, data };
+          }
+        }
+        const txHash = await window.ethereum.request({ method: 'eth_sendTransaction', params: [txParams] });
+        evmShowStatus(
+          `${mode === 'EPHEMERAL_CREATE2' ? 'Unique CREATE2 Ephemeral Escrow deployed & funded!' : 'QuantaPayHTLC locked!'} TxHash: ${txHash} — click "Lookup Escrow / Swap by HashLock" after confirmation.`,
+          false
+        );
       } catch (e) {
         evmShowStatus(e.message, true);
       }
@@ -1884,11 +1983,44 @@
     async function evmLookupByHashLock() {
       try {
         await requireEvmWallet();
-        const htlcAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
+        const mode = document.getElementById('swap-evm-mode').value;
+        const contractAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
         const hashLock = document.getElementById('swap-hashlock').value.trim();
+        const dec = currentTokenDecimals();
+
+        if (mode === 'EPHEMERAL_CREATE2') {
+          const rawEsc = await window.ethereum.request({
+            method: 'eth_call',
+            params: [{ to: contractAddr, data: EVM_SEL.escrowByHashLock + abiBytes32(hashLock) }, 'latest'],
+          });
+          if (!rawEsc || /^0x0+$/.test(rawEsc)) {
+            throw new Error('No Ephemeral CREATE2 escrow found yet for this HashLock on the active MetaMask network');
+          }
+          const escrowAddr = '0x' + rawEsc.replace(/^0x/, '').slice(24, 64);
+          document.getElementById('evm-swap-id').value = escrowAddr;
+          const raw = await window.ethereum.request({
+            method: 'eth_call',
+            params: [{ to: escrowAddr, data: EVM_SEL.escrowDetails }, 'latest'],
+          });
+          const hex = raw.replace(/^0x/, '');
+          const word = i => hex.slice(i * 64, (i + 1) * 64);
+          const amount = BigInt('0x' + word(3));
+          const refundUnix = Number(BigInt('0x' + word(5)));
+          const preimage = '0x' + word(7);
+          const stCode = Number(BigInt('0x' + word(8)));
+          const stName = ['Empty', 'Open', 'Claimed', 'Refunded'][stCode] || String(stCode);
+          if (stCode === 2 && !/^0x0+$/.test(preimage)) document.getElementById('evm-preimage').value = preimage;
+          evmShowStatus(
+            `One-Time CREATE2 Escrow Found! Addr=${escrowAddr} | Status=${stName} | Locked=${formatTokenUnits(amount, dec)} | Refund=${new Date(refundUnix*1000).toISOString()}` +
+            (stCode === 2 ? ` | Revealed Preimage=${preimage}` : ''),
+            false
+          );
+          return;
+        }
+
         const swapIdHex = await window.ethereum.request({
           method: 'eth_call',
-          params: [{ to: htlcAddr, data: EVM_SEL.swapByHashLock + abiBytes32(hashLock) }, 'latest'],
+          params: [{ to: contractAddr, data: EVM_SEL.swapByHashLock + abiBytes32(hashLock) }, 'latest'],
         });
         if (!swapIdHex || /^0x0+$/.test(swapIdHex)) {
           throw new Error('No EVM HTLC found yet for this HashLock on the active MetaMask network');
@@ -1896,7 +2028,7 @@
         document.getElementById('evm-swap-id').value = swapIdHex;
         const raw = await window.ethereum.request({
           method: 'eth_call',
-          params: [{ to: htlcAddr, data: EVM_SEL.swaps + abiBytes32(swapIdHex) }, 'latest'],
+          params: [{ to: contractAddr, data: EVM_SEL.swaps + abiBytes32(swapIdHex) }, 'latest'],
         });
         const hex = raw.replace(/^0x/, '');
         const word = i => hex.slice(i * 64, (i + 1) * 64);
@@ -1909,7 +2041,7 @@
           document.getElementById('evm-preimage').value = preimage;
         }
         evmShowStatus(
-          `EVM Swap Found! ID=${swapIdHex.slice(0, 18)}… | Status=${stName} | Locked=${(Number(amount)/1e6).toFixed(6)} | Refund=${new Date(refundUnix*1000).toISOString()}` +
+          `EVM Swap Found! ID=${swapIdHex.slice(0, 18)}… | Status=${stName} | Locked=${formatTokenUnits(amount, dec)} | Refund=${new Date(refundUnix*1000).toISOString()}` +
           (stCode === 2 ? ` | Revealed Preimage=${preimage}` : ''),
           false
         );
@@ -1921,15 +2053,25 @@
     async function evmClaimHTLC() {
       try {
         const from = await requireEvmWallet();
-        const htlcAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
-        const swapId = document.getElementById('evm-swap-id').value.trim();
+        const mode = document.getElementById('swap-evm-mode').value;
+        const contractAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
+        const targetIdOrEscrow = document.getElementById('evm-swap-id').value.trim();
         const preimage = document.getElementById('evm-preimage').value.trim();
-        const data = EVM_SEL.claim + abiBytes32(swapId) + abiBytes32(preimage);
+
+        let to, data;
+        if (mode === 'EPHEMERAL_CREATE2') {
+          abiAddr(targetIdOrEscrow); // validates 20-byte ephemeral escrow address
+          to = targetIdOrEscrow;
+          data = EVM_SEL.escrowClaim + abiBytes32(preimage);
+        } else {
+          to = contractAddr;
+          data = EVM_SEL.claim + abiBytes32(targetIdOrEscrow) + abiBytes32(preimage);
+        }
         const txHash = await window.ethereum.request({
           method: 'eth_sendTransaction',
-          params: [{ from, to: htlcAddr, data }],
+          params: [{ from, to, data }],
         });
-        evmShowStatus(`QuantaPayHTLC.claim() broadcast! USDC/USDT sent to recipient & Preimage revealed on-chain. TxHash: ${txHash}`, false);
+        evmShowStatus(`claim() broadcast directly to ${to}! Funds released & Preimage revealed on-chain. TxHash: ${txHash}`, false);
       } catch (e) {
         evmShowStatus(e.message, true);
       }
@@ -1938,14 +2080,24 @@
     async function evmRefundHTLC() {
       try {
         const from = await requireEvmWallet();
-        const htlcAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
-        const swapId = document.getElementById('evm-swap-id').value.trim();
-        const data = EVM_SEL.refund + abiBytes32(swapId);
+        const mode = document.getElementById('swap-evm-mode').value;
+        const contractAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
+        const targetIdOrEscrow = document.getElementById('evm-swap-id').value.trim();
+
+        let to, data;
+        if (mode === 'EPHEMERAL_CREATE2') {
+          abiAddr(targetIdOrEscrow);
+          to = targetIdOrEscrow;
+          data = EVM_SEL.escrowRefund;
+        } else {
+          to = contractAddr;
+          data = EVM_SEL.refund + abiBytes32(targetIdOrEscrow);
+        }
         const txHash = await window.ethereum.request({
           method: 'eth_sendTransaction',
-          params: [{ from, to: htlcAddr, data }],
+          params: [{ from, to, data }],
         });
-        evmShowStatus(`QuantaPayHTLC.refund() broadcast! Expired USDC/USDT returned to sender. TxHash: ${txHash}`, false);
+        evmShowStatus(`refund() broadcast to ${to}! Expired funds returned to sender. TxHash: ${txHash}`, false);
       } catch (e) {
         evmShowStatus(e.message, true);
       }

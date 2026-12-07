@@ -45,6 +45,7 @@ type Swap struct {
 	EVMAmount        string        `json:"evm_amount"`
 	EVMTokenContract string        `json:"evm_token_contract,omitempty"`
 	EVMHTLCContract  string        `json:"evm_htlc_contract,omitempty"`
+	EVMMode          string        `json:"evm_mode,omitempty"` // "EPHEMERAL_CREATE2", "STANDARD_HTLC", or "BTC_HTLC"
 	EVMSwapID        string        `json:"evm_swap_id,omitempty"`
 	CreatedHeight    uint64        `json:"created_height"`
 	RefundHeight     uint64        `json:"refund_height"`
@@ -68,6 +69,7 @@ type CreateSwapRequest struct {
 	EVMAmount        string                      `json:"evm_amount"`
 	EVMTokenContract string                      `json:"evm_token_contract,omitempty"`
 	EVMHTLCContract  string                      `json:"evm_htlc_contract,omitempty"`
+	EVMMode          string                      `json:"evm_mode,omitempty"`
 	EVMSwapID        string                      `json:"evm_swap_id,omitempty"`
 	RefundBlocks     uint64                      `json:"refund_blocks"`
 	Nonce            uint64                      `json:"nonce"`
@@ -190,6 +192,7 @@ func CreateDigest(req *CreateSwapRequest) pqcrypto.Hash {
 		[]byte(strings.TrimSpace(req.EVMAmount)),
 		[]byte(strings.TrimSpace(req.EVMTokenContract)),
 		[]byte(strings.TrimSpace(req.EVMHTLCContract)),
+		[]byte(strings.TrimSpace(req.EVMMode)),
 		[]byte(strings.TrimSpace(req.EVMSwapID)),
 		nums[:],
 	)
@@ -285,10 +288,20 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 	}
 	token := strings.ToUpper(strings.TrimSpace(req.EVMToken))
 	if token == "" {
-		token = "USDC"
+		token = "LUSD"
 	}
-	if token != "USDC" && token != "USDT" && token != "ETH" {
-		return nil, fmt.Errorf("unsupported evm_token %q (use USDC, USDT, or ETH)", token)
+	switch token {
+	case "USDC", "USDT", "LUSD", "DAI", "ETH", "POL", "BTC":
+	default:
+		return nil, fmt.Errorf("unsupported asset %q (use LUSD, DAI, ETH, POL, USDC, USDT, or BTC)", token)
+	}
+	mode := strings.ToUpper(strings.TrimSpace(req.EVMMode))
+	if mode == "" {
+		if token == "BTC" {
+			mode = "BTC_HTLC"
+		} else {
+			mode = "EPHEMERAL_CREATE2"
+		}
 	}
 	chain := strings.TrimSpace(req.EVMChain)
 	if chain == "" {
@@ -333,6 +346,7 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		EVMAmount:        strings.TrimSpace(req.EVMAmount),
 		EVMTokenContract: strings.TrimSpace(req.EVMTokenContract),
 		EVMHTLCContract:  strings.TrimSpace(req.EVMHTLCContract),
+		EVMMode:          mode,
 		EVMSwapID:        strings.TrimSpace(req.EVMSwapID),
 		CreatedHeight:    currentHeight,
 		RefundHeight:     refundHeight,
