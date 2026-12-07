@@ -32,10 +32,11 @@ type voterRoundPhaseKey struct {
 // bftState implements provably-safe 2-Phase Rotating-Leader Post-Quantum BFT
 // (Prevote -> 2/3 Polka Lock -> Commit QuorumCert, Tendermint/HotStuff style).
 //
-// Safety invariant: every honest validator signs at most ONE Commit vote per Height
-// (tracked in committedHeight[h]). By quorum intersection (ceil(2N/3) + ceil(2N/3) > N),
-// two conflicting blocks can NEVER both collect a 2/3 Commit QuorumCert at the same
-// height unless >= 1/3 of validators equivocate (which triggers automatic 50% slashing).
+// Safety & Liveness invariant (Tendermint Polka-Unlock Theorem):
+// Every honest validator signs at most ONE Commit vote per (Height, Round), and only
+// advances its commit to a strictly higher round (cand.Round > committedRound[h]) upon
+// observing a valid >=2/3 stake-weighted Prevote Polka at that higher round (which proves
+// no >=2/3 Commit QC formed at the lower round unless >=1/3 stake equivocated and was slashed).
 type bftState struct {
 	mu               sync.Mutex
 	roster           []pqcrypto.Hash            // canonically sorted active validator IDs
@@ -54,7 +55,7 @@ type bftState struct {
 	lockedDigest     map[uint64]pqcrypto.Hash
 	lockedRound      map[uint64]uint64
 	lockedBlock      map[uint64]*zkpool.ZKBlock
-	committedHeight  map[uint64]pqcrypto.Hash // Hard safety invariant: at most ONE Commit vote per Height!
+	committedRound   map[uint64]uint64 // Highest round committed at height h (monotonically increasing on higher-round Polka)
 	voterSightings   map[voterRoundPhaseKey]pqcrypto.Hash
 	candidates       map[pqcrypto.Hash]*zkpool.ZKBlock
 	prevotesByDigest map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
@@ -74,7 +75,7 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 		lockedDigest:     make(map[uint64]pqcrypto.Hash),
 		lockedRound:      make(map[uint64]uint64),
 		lockedBlock:      make(map[uint64]*zkpool.ZKBlock),
-		committedHeight:  make(map[uint64]pqcrypto.Hash),
+		committedRound:   make(map[uint64]uint64),
 		voterSightings:   make(map[voterRoundPhaseKey]pqcrypto.Hash),
 		candidates:       make(map[pqcrypto.Hash]*zkpool.ZKBlock),
 		prevotesByDigest: make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
@@ -252,9 +253,9 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 			delete(b.lockedBlock, h)
 		}
 	}
-	for h := range b.committedHeight {
+	for h := range b.committedRound {
 		if h <= committedHeight {
-			delete(b.committedHeight, h)
+			delete(b.committedRound, h)
 		}
 	}
 	for k := range b.voterSightings {
@@ -538,19 +539,20 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (myCommit *zkpool.
 		return nil, nil
 	}
 
-	// Phase 1 -> Phase 2 (Stake-Weighted 2/3 Prevote Polka Lock + Strict 1-Commit-Per-Height Safety):
-	// Every honest validator signs at most ONE Commit vote per Height (committedHeight[h]).
-	// Requiring ceil(2/3) of total bonded QTP stake guarantees that splitting stake across
-	// dozens of Sybil validators yields ZERO extra voting power, while quorum intersection
-	// prevents conflicting commits unless >= 1/3 of total bonded stake equivocates (50% slash).
+	// Phase 1 -> Phase 2 (Tendermint Stake-Weighted 2/3 Prevote Polka Lock + Higher-Round Unlock):
+	// Requiring >= ceil(2/3) of total bonded QTP stake guarantees Sybil resistance.
+	// Unlocking from prevRound to a STRICTLY HIGHER round (cand.Round > prevRound) upon seeing
+	// a >=2/3 Prevote Polka is mathematically fork-safe (proves no >=2/3 Commit QC formed at
+	// prevRound without >=1/3 equivocation) and prevents dual-Polka deadlocks under node crashes.
 	if d.bft.quorumStake > 0 && d.bft.stakeOfVotesLocked(d.bft.prevotesByDigest[digest]) >= d.bft.quorumStake {
-		if _, committed := d.bft.committedHeight[cand.Height]; !committed {
+		prevRound, committed := d.bft.committedRound[cand.Height]
+		if !committed || cand.Round > prevRound {
 			d.bft.lockedDigest[cand.Height] = digest
 			d.bft.lockedRound[cand.Height] = cand.Round
 			d.bft.lockedBlock[cand.Height] = cand
 			if d.bft.selfInRoster {
 				if cv, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil {
-					d.bft.committedHeight[cand.Height] = digest
+					d.bft.committedRound[cand.Height] = cand.Round
 					d.recordVoteLocked(cv)
 					myCommit = cv
 				}
