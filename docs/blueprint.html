@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QuantaPay (QTP) — System &amp; Multi-Cloud Blueprint v1.0</title>
+  <title>QuantaPay (QTP) — System &amp; Multi-Cloud Blueprint v1.2</title>
   <style>
     :root {
       --bg: #070b14; --card: #0f172a; --card2: #111c33; --border: #1f304d;
@@ -90,9 +90,9 @@
 <div class="wrap">
   <header>
     <div>
-      <div class="eyebrow">QuantaPay (QTP) · Architecture &amp; Deployment Blueprint v1.0</div>
+      <div class="eyebrow">QuantaPay (QTP) · Architecture &amp; Deployment Blueprint v1.2</div>
       <h1>System Architecture, Cryptography &amp; Multi-Cloud Runbook</h1>
-      <p class="sub">Complete technical blueprint for the zero-dependency Go 1.27 post-quantum, zero-knowledge cryptocurrency live across Oracle Cloud, Google Cloud, Cloudflare, and GitHub.</p>
+      <p class="sub">Complete technical blueprint for the zero-dependency Go 1.27 post-quantum, zero-knowledge cryptocurrency with 3-Validator Multi-Cloud BFT, Ephemeral CREATE2 Atomic Swaps, and Tor v3 .onion P2P.</p>
     </div>
     <div style="display:flex;flex-direction:column;align-items:flex-end;gap:10px;">
       <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
@@ -120,7 +120,7 @@
       <rect x="20" y="18" width="1000" height="86" rx="12" fill="#101b30" stroke="#38bdf8" stroke-width="1.5"/>
       <text x="40" y="42" fill="#38bdf8" font-size="13" font-weight="700" font-family="sans-serif">CLOUDFLARE GLOBAL EDGE ($0/mo)</text>
       <rect x="40" y="54" width="295" height="36" rx="7" fill="#070b14" stroke="#1f304d"/>
-      <text x="54" y="76" fill="#ecf2fa" font-size="12" font-family="monospace">https://quantapay.org (Workers Static)</text>
+      <text x="54" y="76" fill="#ecf2fa" font-size="11.5" font-family="monospace">quantapay.org + wallet.quantapay.org</text>
       <rect x="355" y="54" width="320" height="36" rx="7" fill="#070b14" stroke="#1f304d"/>
       <text x="369" y="76" fill="#34d399" font-size="12" font-family="monospace">https://explorer.quantapay.org (Tunnel)</text>
       <rect x="695" y="54" width="305" height="36" rx="7" fill="#070b14" stroke="#fbbf24" stroke-dasharray="4 3"/>
@@ -133,19 +133,19 @@
 
       <!-- Node 1 -->
       <rect x="40" y="208" width="258" height="122" rx="9" fill="#070b14" stroke="#34d399" stroke-width="1.5"/>
-      <text x="54" y="230" fill="#34d399" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node1 (Validator)</text>
+      <text x="54" y="230" fill="#34d399" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node1 (BFT Validator)</text>
       <text x="54" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed1.quantapay.org:9000</text>
       <text x="54" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">E5.Flex · 1 OCPU · 8 GB · Ubuntu</text>
-      <text x="54" y="285" fill="#38bdf8" font-size="11" font-family="monospace">RPC: 127.0.0.1:8080 (loopback)</text>
+      <text x="54" y="285" fill="#38bdf8" font-size="11" font-family="monospace">RPC: 127.0.0.1:8080 + Faucet</text>
       <text x="54" y="303" fill="#fbbf24" font-size="11" font-family="monospace">cloudflared → HTTPS Explorer</text>
       <text x="54" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">/var/lib/pqpay/{node.key,state.json}</text>
 
       <!-- Node 2 -->
       <rect x="330" y="208" width="255" height="122" rx="9" fill="#070b14" stroke="#38bdf8" stroke-width="1.5"/>
-      <text x="344" y="230" fill="#38bdf8" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node2 (Relay)</text>
+      <text x="344" y="230" fill="#38bdf8" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node2 (BFT Validator)</text>
       <text x="344" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed2.quantapay.org:9000</text>
       <text x="344" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">E5.Flex · 1 OCPU · 8 GB · Ubuntu</text>
-      <text x="344" y="285" fill="#34d399" font-size="11" font-family="monospace">Peers: seed1.quantapay.org:9000</text>
+      <text x="344" y="285" fill="#34d399" font-size="11" font-family="monospace">2-Phase ML-DSA-65 QuorumCert</text>
       <text x="344" y="303" fill="#8ea1be" font-size="11" font-family="monospace">Snapshot Fast-Sync + Live Gossip</text>
       <text x="344" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">RPC: 127.0.0.1:8080 (loopback)</text>
 
@@ -156,7 +156,7 @@
 
       <!-- Node 3 -->
       <rect x="665" y="208" width="335" height="122" rx="9" fill="#070b14" stroke="#a78bfa" stroke-width="1.5"/>
-      <text x="679" y="230" fill="#a78bfa" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node3 (Cross-Cloud Relay)</text>
+      <text x="679" y="230" fill="#a78bfa" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node3 (Cross-Cloud Validator)</text>
       <text x="679" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed3.quantapay.org:9000 · us-west1-b</text>
       <text x="679" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">e2-micro · 1 GB RAM + 2 GB Swap · 30 GB HDD</text>
       <text x="679" y="285" fill="#34d399" font-size="11" font-family="monospace">Peers: seed1 + seed2 (Full Triangle Mesh)</text>
@@ -178,32 +178,32 @@
     </svg>
   </div>
 
-  <h2><span class="num">02</span> Six-Layer Protocol Stack (15 Pure-Go Packages)</h2>
+  <h2><span class="num">02</span> Six-Layer Protocol Stack (19 Pure-Go Packages)</h2>
   <div class="grid-3">
     <div class="card">
-      <h3>1. Post-Quantum Core</h3>
-      <p><span class="mono">pkg/pqcrypto</span> · <span class="mono">pkg/merkle</span></p>
+      <h3>1. Post-Quantum Core &amp; Shamir</h3>
+      <p><span class="mono">pkg/pqcrypto</span> · <span class="mono">pkg/recovery</span> · <span class="mono">pkg/merkle</span></p>
       <ul>
         <li>FIPS 204 <strong>ML-DSA-87 / ML-DSA-65</strong></li>
         <li>FIPS 203 <strong>ML-KEM-1024</strong> + AES-256-GCM</li>
-        <li>FIPS 202 SHA3-256 &amp; 1-byte ViewTag</li>
+        <li>GF(256) M-of-N Shamir + 1-byte ViewTag</li>
       </ul>
     </div>
     <div class="card">
       <h3>2. Goldilocks zk-STARKs</h3>
       <p><span class="mono">pkg/stark</span> · <span class="mono">pkg/zkpool</span></p>
       <ul>
-        <li>p = 2<sup>64</sup>&minus;2<sup>32</sup>+1, F<sub>p&sup2;</sub> 128-bit FRI</li>
+        <li>100% mandatory shielded (p = 2<sup>64</sup>&minus;2<sup>32</sup>+1)</li>
         <li>35-constraint ShieldedAIR + 30r Poseidon</li>
         <li>~250ms prove · ~11ms verify · 28.5 KB/tx</li>
       </ul>
     </div>
     <div class="card">
-      <h3>3. Consensus &amp; P2P Mesh</h3>
-      <p><span class="mono">pkg/consensus</span> · <span class="mono">pkg/p2p</span></p>
+      <h3>3. 2-Phase BFT, Staking &amp; Tor P2P</h3>
+      <p><span class="mono">pkg/node</span> · <span class="mono">pkg/staking</span> · <span class="mono">pkg/p2p</span></p>
       <ul>
-        <li>Snowman PoS + 50% equivocation slash</li>
-        <li>Dandelion++ stem/fluff cycle-safe gossip</li>
+        <li>Rotating ML-DSA-65 BFT + 50% slashing</li>
+        <li>Pure-Go Tor v3 .onion SOCKS5 + Dandelion++</li>
         <li>50-blk paginated + verified snapshot sync</li>
       </ul>
     </div>
@@ -217,21 +217,21 @@
       </ul>
     </div>
     <div class="card">
-      <h3>5. Note-Predicate Contracts</h3>
-      <p><span class="mono">pkg/contracts</span> · <span class="mono">pkg/ledger</span></p>
+      <h3>5. Vaults &amp; Ephemeral Atomic Swaps</h3>
+      <p><span class="mono">pkg/contracts</span> · <span class="mono">pkg/vault</span> · <span class="mono">pkg/swap</span></p>
       <ul>
-        <li>Gas-bounded (10k) non-Turing VM</li>
-        <li>Timelock, M-of-N Multisig, HTLC, Escrow</li>
-        <li>23,068 parallel UTXO verifies/sec</li>
+        <li>M-of-N Timelocked Social Vaults + Owner Veto</li>
+        <li>ETH / LUSD / DAI / USDC / USDT / BTC HTLCs</li>
+        <li>EIP-1167 CREATE2 Per-Swap Escrows</li>
       </ul>
     </div>
     <div class="card">
-      <h3>6. ZK Democracy &amp; Daemon</h3>
-      <p><span class="mono">pkg/governance</span> · <span class="mono">pkg/runtime</span> · <span class="mono">pkg/node</span></p>
+      <h3>6. ZK Democracy &amp; Reproducible Releases</h3>
+      <p><span class="mono">pkg/governance</span> · <span class="mono">pkg/runtime</span> · <span class="mono">wallet-web</span></p>
       <ul>
         <li>Private STARK quadratic votes (w&sup2; &le; v)</li>
         <li>ML-DSA-87 Citizen Veto + forkless swap</li>
-        <li>Atomic fsync store + Bearer-locked RPC</li>
+        <li>Bit-for-bit reproducible binaries + 2 MB HTML</li>
       </ul>
     </div>
   </div>
@@ -288,7 +288,7 @@ sudo tar -czf pqpay-backup.tar.gz /var/lib/pqpay/node.key /var/lib/pqpay/state.j
   </div>
 
   <footer>
-    <span>QuantaPay (QTP) Blueprint v1.0 · https://quantapay.org · https://github.com/quantapay/quantapay</span>
+    <span>QuantaPay (QTP) Blueprint v1.2 · https://quantapay.org · https://github.com/quantapay/quantapay</span>
     <span>MIT License · Open Research Testnet (Audit required before mainnet)</span>
   </footer>
 </div>

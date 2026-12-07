@@ -1,7 +1,7 @@
 # QuantaPay (QTP) — Complete System, Cryptography & Multi-Cloud Operations Blueprint
 
-> **Version:** 1.0 (Live Multi-Cloud Research Testnet)  
-> **Domain:** https://quantapay.org · **Explorer:** https://explorer.quantapay.org · **Repository:** https://github.com/quantapay/quantapay  
+> **Version:** 1.2 (Live 3-Validator Multi-Cloud BFT Research Testnet — Phases 1–6.5)  
+> **Domain:** https://quantapay.org · **Web Wallet:** https://wallet.quantapay.org · **Explorer:** https://explorer.quantapay.org · **Repository:** https://github.com/quantapay/quantapay  
 > **Ticker:** `QTP` (`1 QTP = 10^8 atomic units`) · **Hard Cap:** `21,000,000 QTP` (Immutable)
 
 ---
@@ -75,14 +75,11 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 post-quantum, zero-knowledge cryp
 - **Paginated Catch-Up Sync:** `MsgZKSyncReq` / `MsgZKSyncResp` streams up to **50 blocks** (or 4 MiB) per frame with `has_more` pipelining and batch persistence (1 disk `fsync` per batch).
 - **Verified State Snapshot Fast-Sync:** When a new node joins behind a pruned peer's retained 64-block window, the peer transmits its `PoolSnapshot`. The joining node verifies the tip block's `ML-DSA-65` signature and deterministically rebuilds the entire Poseidon Merkle tree from all outputs to prove `rebuiltRoot == tip.NewRoot` before streaming live blocks.
 
-### 2.4 Note-Predicate Smart Contracts (`pkg/contracts`, `pkg/ledger`)
+### 2.4 Note-Predicate Smart Contracts, Social Vaults & Cross-Chain Swaps (`pkg/contracts`, `pkg/vault`, `pkg/swap`)
 Deterministic, non-Turing-complete stack VM bounded strictly to `MaxGas = 10,000`:
-- **Timelock** (block-height vesting)
-- **M-of-N ML-DSA Multisig** (treasury custody)
-- **SHA-3 HTLC** (trustless atomic swaps)
-- **2-of-3 Mediated Escrow** (private commerce)
-- **Covenant Vaults** (spending-destination rules)
-- **Confidential Custom Tokens** (per-asset conservation & immutable token caps)
+- **Timelocked Social Recovery Vaults (`pkg/vault`)**: `M-of-N` `ML-DSA-87` guardian recovery with owner veto + GF(256) Shamir seed splitting (`pkg/recovery`).
+- **Censorship-Resistant Cross-Chain Atomic Swaps (`pkg/swap`, `contracts/evm/`)**: NIST `SHA-256` (`OpSHA256 = 0x31`) HTLCs supporting native `ETH`/`POL`, immutable zero-blacklist `LUSD`, `DAI`, pure-Go Bitcoin BIP-199 P2WSH (`OP_SHA256` `bc1q...`), and USDT-void-return-safe `USDC`/`USDT`, backed by zero-admin EIP-1167 Minimal Proxy **`CREATE2` Per-Swap Escrows** (`QuantaPayEphemeralEscrow.sol`).
+- **Timelock, M-of-N ML-DSA Multisig, 2-of-3 Mediated Escrow, Covenants & Confidential Custom Tokens**.
 
 ---
 
@@ -143,21 +140,22 @@ Deterministic, non-Turing-complete stack VM bounded strictly to `MaxGas = 10,000
          └───────────────────────────────────┘
 ```
 
-### 4.2 Cloud Resource Inventory
+### 4.2 Cloud Resource Inventory (Testnet)
 | Component | Provider / Region | Spec | Exposed Ports | Role |
 | :--- | :--- | :--- | :--- | :--- |
-| `quantapay-node1` | OCI `us-sanjose-1` (`AD-1`) | `VM.Standard.E5.Flex` (1 OCPU, 8 GB, Ubuntu 24.04) | TCP `22`, `9000` only | Primary Validator + `cloudflared` Explorer origin |
-| `quantapay-node2` | OCI `us-sanjose-1` (`AD-1`) | `VM.Standard.E5.Flex` (1 OCPU, 4–8 GB, Ubuntu 24.04) | TCP `22`, `9000` only | Sync Relay (`seed2.quantapay.org`) |
-| `quantapay-node3` | GCP `us-west1-b` (Oregon) | Always Free `e2-micro` + 30 GB `pd-standard` + 2 GB swap | TCP `22`, `9000` only | Cross-Cloud Sync Relay (`seed3.quantapay.org`) |
-| `quantapay-site` | Cloudflare Workers Static Assets | Unlimited free static requests (`$0/mo`) | HTTPS `443` | `quantapay.org` & `/whitepaper.html` |
+| `quantapay-node1` | OCI `us-sanjose-1` (`AD-1`) | `VM.Standard.E5.Flex` (1 OCPU, 8 GB, Ubuntu 24.04) | TCP `22`, `9000` only | Rotating BFT Validator + Testnet Faucet + `cloudflared` Explorer origin |
+| `quantapay-node2` | OCI `us-sanjose-1` (`AD-1`) | `VM.Standard.E5.Flex` (1 OCPU, 4–8 GB, Ubuntu 24.04) | TCP `22`, `9000` only | Rotating BFT Validator (`seed2.quantapay.org`) |
+| `quantapay-node3` | GCP `us-west1-b` (Oregon) | Always Free `e2-micro` + 30 GB `pd-standard` + 2 GB swap | TCP `22`, `9000` only | Cross-Cloud Rotating BFT Validator (`seed3.quantapay.org`) |
+| `quantapay-site` | Cloudflare Workers Static Assets | Unlimited free static requests (`$0/mo`) | HTTPS `443` | `quantapay.org`, `/whitepaper.html`, `/wallet-guide.html` |
+| `wallet-quantapay` | Cloudflare Workers Static Assets | Unlimited free static requests (`$0/mo`) | HTTPS `443` | `wallet.quantapay.org` (Zero-Custody WASM + Offline HTML + MetaMask Swaps) |
 | `quantapay-node1` Tunnel | Cloudflare Zero Trust Free | `cloudflared` (`$0/mo`) → `http://127.0.0.1:8080` | Outbound only | `https://explorer.quantapay.org` |
-| `quantapay/quantapay` | GitHub Public (MIT) | GitHub Actions CI (`go vet`, `-race`, `amd64`/`arm64`) | Public Git | Source code & releases |
+| `quantapay/quantapay` | GitHub Public (MIT) | GitHub Actions CI + Ephemeral Reproducible Releases | Public Git | Source code & SHA-256 verified releases |
 
 ### 4.3 Cloudflare DNS Blueprint (`quantapay.org`)
 | Type | Name | Target | Proxy Status | Notes |
 | :---: | :--- | :--- | :---: | :--- |
-| Worker | `quantapay.org` | `quantapay-site` | Proxied | Official landing page + whitepaper |
-| Worker | `www.quantapay.org` | `quantapay-site` | Proxied | Optional `www` alias |
+| Worker | `quantapay.org` | `quantapay-site` | Proxied | Official landing page, whitepaper v1.2, wallet guide |
+| Worker | `wallet.quantapay.org` | `wallet-quantapay` | Proxied | Zero-custody WASM Web Wallet & offline HTML bundle |
 | Tunnel | `explorer.quantapay.org` | `quantapay-node1` tunnel | Proxied | HTTPS Explorer (`http://127.0.0.1:8080`) |
 | `A` | `seed1.quantapay.org` | `<NODE1_PUBLIC_IP>` | **DNS only (Grey)** | Required for raw TCP `9000` PQ TLS 1.3 |
 | `A` | `seed2.quantapay.org` | `<NODE2_PUBLIC_IP>` | **DNS only (Grey)** | Required for raw TCP `9000` PQ TLS 1.3 |
@@ -216,7 +214,9 @@ Stop `pqpayd`, copy `/var/lib/pqpay/{node.key,state.json}` + `/etc/pqpay/pqpayd.
 
 | Phase | Milestone | Key Deliverables |
 | :---: | :--- | :--- |
-| **Phase 1–3** | Core Protocol & Live Multi-Cloud Testnet ✅ | Pure-Go NIST PQ crypto, Goldilocks zk-STARKs, Snowman PoS, Dandelion++, Note-Predicate VM, Bicameral Governance, OCI + GCP live mesh, `quantapay.org` + GitHub CI |
-| **Phase 4** | Multi-Validator BFT Consensus & Cold Wallet CLI | Rotate block production across ≥3 independent validators via live Snowman polls over WAN; standalone offline CLI/WASM signing wallet |
-| **Phase 5** | Independent Cryptographic & Security Audit | Formal review of `pkg/stark` AIR constraints & FRI soundness, `pkg/pqcrypto` domain separation, `pkg/p2p` DoS resistance, and public bug bounty |
-| **Phase 6** | Fair-Launch Mainnet Genesis | Public reproducible genesis hash, 0% pre-mine verification, 500ms mainnet monetary policy activation, multi-operator seed network |
+| **Phase 1–3** | Core Protocol & Multi-Cloud Mesh ✅ | Pure-Go NIST PQ crypto, Goldilocks zk-STARKs, Dandelion++, Note-Predicate VM, Bicameral Governance, `quantapay.org` + GitHub CI |
+| **Phase 4–4.5** | 2-Phase ML-DSA-65 BFT & Zero-Custody Wallets ✅ | Live 3-Validator Multi-Cloud BFT (`Prevote → 2/3 Polka → Commit QC`), Cold CLI (`pqpay wallet`), WASM Web Wallet (`wallet.quantapay.org`), 2.06 MB air-gapped HTML, GF(256) Shamir Recovery |
+| **Phase 5** | Faucet, Social Vaults & Permissionless Staking ✅ | Rate-limited Testnet Faucet, `M-of-N` Timelocked Social Recovery Vaults with Owner Veto, permissionless `ML-DSA-65` validator staking & 50% equivocation slashing |
+| **Phase 6–6.5** | Unstoppable Cross-Chain Swaps & Hardening ✅ | NIST `SHA-256` HTLCs (`ETH`/`LUSD`/`DAI`/`USDC`/`USDT`/`BTC` BIP-199 P2WSH), Ephemeral Per-Swap EIP-1167 `CREATE2` Escrows, Pure-Go Tor v3 `.onion` P2P (`--tor-proxy`), Reproducible Releases, `deploy/hardened/` |
+| **Phase 7** | Independent Security Audit & Bug Bounty | Formal review of `pkg/stark` AIR/FRI soundness, `pkg/node/bft.go`, `contracts/evm/`, `pkg/p2p` DoS resistance, and public bug bounty |
+| **Phase 8** | Fair-Launch Mainnet Genesis | Public reproducible `genesis.json`, 0% pre-mine verification, 500ms mainnet monetary policy activation, independent community validator set |
