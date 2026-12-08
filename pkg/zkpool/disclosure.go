@@ -520,9 +520,13 @@ func parseQTPDecimal(s string) (uint64, error) {
 }
 
 // FindOutputByCommitment looks up a confirmed on-chain ZKOutputRecord by its Poseidon commitment.
+// Uses O(1) disk LSM + Bloom filter when DiskPoolStore is attached.
 func (p *ZKPool) FindOutputByCommitment(cm stark.Digest) (*ZKOutputRecord, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.disk != nil {
+		return p.disk.FindOutputByCommitment(cm)
+	}
 	for i := range p.outputs {
 		if p.outputs[i].Commitment == cm {
 			cp := p.outputs[i]

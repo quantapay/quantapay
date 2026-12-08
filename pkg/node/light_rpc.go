@@ -68,13 +68,7 @@ func (d *Daemon) handleCompactOutputs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	all := d.pool.OutputsSince(since)
-	hasMore := false
-	page := all
-	if len(page) > limit {
-		page = page[:limit]
-		hasMore = true
-	}
+	page, hasMore := d.pool.OutputsRange(since, limit)
 	nextSince := since
 	if len(page) > 0 {
 		nextSince = page[len(page)-1].LeafIndex + 1

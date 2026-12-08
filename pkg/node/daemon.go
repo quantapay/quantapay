@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -298,6 +299,26 @@ func Start(cfg Config) (*Daemon, error) {
 		log.Printf("[pqpayd] Replayed blocks.wal -> +%d blocks, +%d metadata deltas (Height #%d)",
 			replayedBlocks, replayedMeta, pool.Height())
 	}
+
+	// Attach Phase 9.4 pure-Go disk-backed KV store (outputs.dat/idx + LSM nullifiers/commitments)
+	// so unbounded output & nullifier growth stays on disk with constant bounded RAM!
+	kvT0 := time.Now()
+	kvStore, err := zkpool.OpenDiskStore(filepath.Join(cfg.DataDir, "kv"))
+	if err != nil {
+		return nil, fmt.Errorf("open disk kv store: %w", err)
+	}
+	if err := pool.AttachDiskStore(kvStore); err != nil {
+		_ = kvStore.Close()
+		return nil, fmt.Errorf("attach disk kv store: %w", err)
+	}
+	// Release temporary startup checkpoint/WAL output slices immediately back to the Go runtime.
+	loaded = nil
+	diskState = nil
+	goruntime.GC()
+	kvStats := pool.DiskKVStats()
+	log.Printf("[pqpayd] Disk KV store ACTIVE (outputs=%d, hot_cache=%d, nullifiers=%d, disk=%.2f MiB, init=%v)",
+		kvStats.OutputsOnDisk, kvStats.HotCacheOutputs, kvStats.NullifiersCount,
+		float64(kvStats.DiskBytes)/(1024*1024), time.Since(kvT0).Round(time.Millisecond))
 
 	// NOTE: Do NOT synchronously scan the full chain with node.key at startup (or on every
 	// block/snapshot commit). Validators and full nodes—especially low-vCPU hosts or Mainnet
@@ -987,6 +1008,7 @@ func (d *Daemon) Stop() {
 			_ = d.net.Close()
 		}
 		d.saveCheckpointLocked()
+		_ = d.pool.CloseDiskStore()
 		_ = d.store.Close()
 	})
 }
