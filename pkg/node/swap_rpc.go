@@ -3,7 +3,9 @@ package node
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
+	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/swap"
 )
 
@@ -110,5 +112,125 @@ func (d *Daemon) handlePunishSwap(w http.ResponseWriter, r *http.Request) {
 		"status": "swap_punished",
 		"vm_gas": s.VMGasUsed,
 		"swap":   s,
+	})
+}
+
+func (d *Daemon) handleListSwapOffers(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	asset := strings.TrimSpace(q.Get("asset"))
+	side := strings.TrimSpace(q.Get("side"))
+	var offerID, participant pqcrypto.Hash
+	if s := strings.TrimSpace(q.Get("offer_id")); s != "" {
+		if h, err := pqcrypto.ParseHash(strings.TrimPrefix(s, "0x")); err == nil {
+			offerID = h
+		}
+	}
+	if s := strings.TrimSpace(q.Get("participant")); s != "" {
+		if h, err := pqcrypto.ParseHash(strings.TrimPrefix(s, "0x")); err == nil {
+			participant = h
+		}
+	}
+	h := d.pool.Height()
+	offers := d.swaps.ListOffers(h, asset, side)
+	fills := d.swaps.ListFills(offerID, participant)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"height":      h,
+		"offer_count": len(offers),
+		"fill_count":  len(fills),
+		"offers":      offers,
+		"fills":       fills,
+	})
+}
+
+func (d *Daemon) handlePostSwapOffer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	var req swap.PostOfferRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid PostOfferRequest JSON"})
+		return
+	}
+	offer, err := d.swaps.PostOffer(&req, d.pool.Height())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "offer_posted",
+		"offer":  offer,
+	})
+}
+
+func (d *Daemon) handleTakeSwapOffer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	var req swap.TakeOfferRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid TakeOfferRequest JSON"})
+		return
+	}
+	fill, offer, err := d.swaps.TakeOffer(&req, d.pool.Height())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "offer_taken",
+		"fill":   fill,
+		"offer":  offer,
+	})
+}
+
+func (d *Daemon) handleLinkSwapFill(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	var req swap.LinkFillRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid LinkFillRequest JSON"})
+		return
+	}
+	fill, err := d.swaps.LinkFillSwap(&req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "fill_linked",
+		"fill":   fill,
+	})
+}
+
+func (d *Daemon) handleCancelSwapOffer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	var req swap.CancelOfferRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid CancelOfferRequest JSON"})
+		return
+	}
+	offer, err := d.swaps.CancelOffer(&req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "offer_canceled",
+		"offer":  offer,
 	})
 }

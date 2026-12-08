@@ -106,23 +106,31 @@ type PunishSwapRequest struct {
 	RecipientSig *pqcrypto.SignatureEnvelope `json:"recipient_sig"`
 }
 
-// Snapshot serializes all swaps for crash-safe persistence in storage.DiskState.
+// Snapshot serializes all swaps, orderbook offers, and order fills for crash-safe persistence.
 type Snapshot struct {
-	Swaps []*Swap `json:"swaps,omitempty"`
+	Swaps  []*Swap          `json:"swaps,omitempty"`
+	Offers []*SwapOffer     `json:"offers,omitempty"`
+	Fills  []*SwapOrderFill `json:"fills,omitempty"`
 }
 
-// Registry manages trustless cross-chain HTLC swaps.
+// Registry manages trustless cross-chain HTLC/XMR swaps and the P2P Maker/Taker orderbook.
 type Registry struct {
-	mu    sync.RWMutex
-	swaps map[pqcrypto.Hash]*Swap
+	mu     sync.RWMutex
+	swaps  map[pqcrypto.Hash]*Swap
+	offers map[pqcrypto.Hash]*SwapOffer
+	fills  map[pqcrypto.Hash]*SwapOrderFill
 }
 
-// NewRegistry returns an empty swap registry.
+// NewRegistry returns an empty swap & orderbook registry.
 func NewRegistry() *Registry {
-	return &Registry{swaps: make(map[pqcrypto.Hash]*Swap)}
+	return &Registry{
+		swaps:  make(map[pqcrypto.Hash]*Swap),
+		offers: make(map[pqcrypto.Hash]*SwapOffer),
+		fills:  make(map[pqcrypto.Hash]*SwapOrderFill),
+	}
 }
 
-// Restore rebuilds a Registry from a persisted Snapshot.
+// Restore rebuilds a Registry from a persisted Snapshot (100% backwards-compatible with legacy snapshots).
 func Restore(snap *Snapshot) *Registry {
 	r := NewRegistry()
 	if snap == nil {
@@ -135,10 +143,24 @@ func Restore(snap *Snapshot) *Registry {
 			r.swaps[cp.ID] = &cp
 		}
 	}
+	for _, o := range snap.Offers {
+		if o != nil && !o.ID.IsZero() {
+			cp := *o
+			cp.refreshFormatted()
+			r.offers[cp.ID] = &cp
+		}
+	}
+	for _, f := range snap.Fills {
+		if f != nil && !f.ID.IsZero() {
+			cp := *f
+			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
+			r.fills[cp.ID] = &cp
+		}
+	}
 	return r
 }
 
-// Snapshot exports a deterministic copy of all swaps.
+// Snapshot exports a deterministic copy of all swaps, offers, and fills.
 func (r *Registry) Snapshot() *Snapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -150,7 +172,24 @@ func (r *Registry) Snapshot() *Snapshot {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID.Hex() < out[j].ID.Hex()
 	})
-	return &Snapshot{Swaps: out}
+	offers := make([]*SwapOffer, 0, len(r.offers))
+	for _, o := range r.offers {
+		cp := *o
+		cp.refreshFormatted()
+		offers = append(offers, &cp)
+	}
+	sort.Slice(offers, func(i, j int) bool {
+		return offers[i].ID.Hex() < offers[j].ID.Hex()
+	})
+	fills := make([]*SwapOrderFill, 0, len(r.fills))
+	for _, f := range r.fills {
+		cp := *f
+		fills = append(fills, &cp)
+	}
+	sort.Slice(fills, func(i, j int) bool {
+		return fills[i].ID.Hex() < fills[j].ID.Hex()
+	})
+	return &Snapshot{Swaps: out, Offers: offers, Fills: fills}
 }
 
 // List returns all swaps sorted by creation height descending.

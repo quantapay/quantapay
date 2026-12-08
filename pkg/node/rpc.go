@@ -51,13 +51,22 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/validators", withPublicCORS(d.handleListValidators))
 	mux.HandleFunc("/api/validators/register", withPublicCORS(d.handleRegisterValidator))
 	mux.HandleFunc("/api/validators/unbond", withPublicCORS(d.handleUnbondValidator))
+	mux.HandleFunc("/api/staking/delegations", withPublicCORS(d.handleListDelegations))
+	mux.HandleFunc("/api/staking/delegate", withPublicCORS(d.handleDelegate))
+	mux.HandleFunc("/api/staking/undelegate", withPublicCORS(d.handleUndelegate))
+	mux.HandleFunc("/api/staking/claim", withPublicCORS(d.handleClaimStakingRewards))
 
-	// Phase 6 public CORS Trustless Cross-Chain HTLC Atomic Swaps (QTP <-> USDC/USDT).
+	// Phase 6+ public CORS Trustless Cross-Chain Atomic Swaps & P2P Maker/Taker Orderbook.
 	mux.HandleFunc("/api/swaps", withPublicCORS(d.handleListSwaps))
 	mux.HandleFunc("/api/swaps/create", withPublicCORS(d.handleCreateSwap))
 	mux.HandleFunc("/api/swaps/claim", withPublicCORS(d.handleClaimSwap))
 	mux.HandleFunc("/api/swaps/refund", withPublicCORS(d.handleRefundSwap))
 	mux.HandleFunc("/api/swaps/punish", withPublicCORS(d.handlePunishSwap))
+	mux.HandleFunc("/api/swaps/offers", withPublicCORS(d.handleListSwapOffers))
+	mux.HandleFunc("/api/swaps/offers/post", withPublicCORS(d.handlePostSwapOffer))
+	mux.HandleFunc("/api/swaps/offers/take", withPublicCORS(d.handleTakeSwapOffer))
+	mux.HandleFunc("/api/swaps/offers/link", withPublicCORS(d.handleLinkSwapFill))
+	mux.HandleFunc("/api/swaps/offers/cancel", withPublicCORS(d.handleCancelSwapOffer))
 
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))

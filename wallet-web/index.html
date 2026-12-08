@@ -439,6 +439,7 @@
       <div class="tabs no-print">
         <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
         <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
+        <button class="tab-btn" data-tab="stake" onclick="switchTab('stake')">Stake &amp; Earn</button>
         <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (ETH / USD / XMR / ZEC)</button>
         <button class="tab-btn" data-tab="recovery" onclick="switchTab('recovery')">Shamir Backup</button>
         <button class="tab-btn" data-tab="vault" onclick="switchTab('vault')">Social Vault (2-of-3)</button>
@@ -570,8 +571,239 @@
         </div>
       </section>
 
-      <!-- TAB 2.5: UNSTOPPABLE CROSS-CHAIN HTLC ATOMIC SWAP (QTP <-> ETH/LUSD/DAI/USDC/USDT/BTC) -->
+      <!-- TAB 2.2: DELEGATED STAKING (STAKE UNDER A VALIDATOR) -->
+      <section id="tab-stake" class="hidden no-print">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Delegated Staking — Stake Under a BFT Validator</h2>
+              <div class="muted">Delegate as little as <strong>10 QTP</strong> under any active ML-DSA-65 BFT validator to earn pro-rata block rewards (minus validator commission) without running your own server. Shared 50% slashing keeps delegators aligned with honest validators.</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="refreshDelegatedStaking()">↻ Refresh Validators</button>
+          </div>
+          <div class="grid-4" style="margin-bottom:16px;">
+            <div class="stat-box">
+              <div class="stat-label">Active Validators</div>
+              <div class="stat-val" id="stake-active-count">—</div>
+              <div class="stat-sub" id="stake-epoch-info">Loading…</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">Total Network Stake</div>
+              <div class="stat-val" id="stake-total-net" style="font-size:18px; color:var(--cyan);">—</div>
+              <div class="stat-sub" id="stake-min-del">Min delegation: 10 QTP</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">My Active Delegated</div>
+              <div class="stat-val" id="stake-my-delegated" style="font-size:18px; color:var(--emerald);">0 QTP</div>
+              <div class="stat-sub" id="stake-my-count">0 positions</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">My Live Pending Rewards</div>
+              <div class="stat-val" id="stake-my-rewards" style="font-size:18px; color:var(--amber);">0 QTP</div>
+              <div class="stat-sub" id="stake-my-claimed">Claimed: 0 QTP</div>
+            </div>
+          </div>
+
+          <h3 style="margin:6px 0 10px;">Active Post-Quantum BFT Validators</h3>
+          <div style="overflow-x:auto; margin-bottom:18px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Validator</th>
+                  <th>Status</th>
+                  <th>Self Bond</th>
+                  <th>Delegated</th>
+                  <th>Total Weight</th>
+                  <th>Commission</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="stake-validators-tbody">
+                <tr><td colspan="7" class="muted">Click "Refresh Validators" to load active BFT validators.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="border-top:1px solid var(--border); padding-top:16px;">
+            <h3 style="margin:0 0 10px;">Delegate QTP Under a Validator (ML-DSA-87 Signed)</h3>
+            <div class="grid-2">
+              <div class="form-row">
+                <label class="field-label">Select ACTIVE Validator</label>
+                <select id="delegate-val-select"></select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Amount to Delegate (QTP, min 10)</label>
+                <input id="delegate-amount-qtp" type="number" step="1" min="10" value="50" placeholder="e.g. 50" />
+              </div>
+            </div>
+            <div id="delegate-error" class="banner banner-err hidden"></div>
+            <div id="delegate-result" class="banner banner-ok hidden"></div>
+            <button class="btn btn-emerald" onclick="doDelegateStake()">Sign ML-DSA-87 &amp; Delegate QTP</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>My Delegations &amp; Live Accrued Rewards</h3>
+              <div class="muted">Rewards accrue on every finalized BFT block in O(1) time. Claim anytime or undelegate with cooldown.</div>
+            </div>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Validator</th>
+                  <th>Delegated</th>
+                  <th>Live Pending Yield</th>
+                  <th>Claimed</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="stake-my-tbody">
+                <tr><td colspan="6" class="muted">No delegations yet. Pick an active validator above to start earning QTP!</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2.5: UNSTOPPABLE CROSS-CHAIN HTLC ATOMIC SWAP (QTP <-> ETH/LUSD/DAI/USDC/USDT/BTC/ZEC/XMR) -->
       <section id="tab-swap" class="hidden no-print">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Live P2P Swap Orderbook — Buy / Sell QTP from Independent Makers</h2>
+              <div class="muted">Zero centralized exchange. Validators and independent Market Makers post ML-DSA-87 signed <strong>QTP ⇄ XMR / ZEC / ETH / LUSD / DAI / USDC / USDT / BTC</strong> quotes (or run <code>pqpay swap maker</code> 24/7). Click <strong>Take Quote</strong> to lock a fill directly!</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="refreshSwapOrderbook()">↻ Refresh Orderbook</button>
+          </div>
+
+          <div class="grid-3" style="margin-bottom:12px;">
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Filter Asset</label>
+              <select id="ob-filter-asset" onchange="refreshSwapOrderbook()">
+                <option value="">All Assets (XMR / ZEC / ETH / USD / BTC)</option>
+                <option value="XMR">Monero (XMR)</option>
+                <option value="ZEC">Zcash (ZEC)</option>
+                <option value="ETH">Ethereum (ETH)</option>
+                <option value="LUSD">Liquity USD (LUSD)</option>
+                <option value="DAI">DAI</option>
+                <option value="USDC">USDC</option>
+                <option value="USDT">USDT</option>
+                <option value="BTC">Bitcoin (BTC)</option>
+              </select>
+            </div>
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Filter Side</label>
+              <select id="ob-filter-side" onchange="refreshSwapOrderbook()">
+                <option value="">All Offers</option>
+                <option value="SELL_QTP">Buy QTP (Makers Selling QTP)</option>
+                <option value="BUY_QTP">Sell QTP (Makers Buying QTP)</option>
+              </select>
+            </div>
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Take Amount (QTP)</label>
+              <input id="ob-take-qtp" type="number" step="1" min="1" value="25" placeholder="QTP amount" />
+            </div>
+          </div>
+
+          <div id="ob-error" class="banner banner-err hidden"></div>
+          <div id="ob-result" class="banner banner-ok hidden"></div>
+
+          <div style="overflow-x:auto; margin-bottom:16px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Asset / Chain</th>
+                  <th>Price / 1 QTP</th>
+                  <th>Min – Max</th>
+                  <th>Available QTP</th>
+                  <th>Maker</th>
+                  <th>Fill</th>
+                </tr>
+              </thead>
+              <tbody id="ob-offers-tbody">
+                <tr><td colspan="7" class="muted">No open offers yet — become the first Maker below or run <code>pqpay swap maker</code>!</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="ob-my-fills-wrap" class="hidden" style="margin-bottom:16px;">
+            <h3 style="margin:0 0 8px;">My Orderbook Fills</h3>
+            <div style="overflow-x:auto;">
+              <table>
+                <thead>
+                  <tr><th>Fill ID</th><th>Pair</th><th>QTP</th><th>Counter Amount</th><th>Status</th><th>Linked Swap</th></tr>
+                </thead>
+                <tbody id="ob-fills-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <details style="border-top:1px solid var(--border); padding-top:12px;">
+            <summary style="cursor:pointer; font-weight:600; color:var(--cyan);">+ Post My Own Liquidity Offer (Become a QTP Market Maker)</summary>
+            <div style="margin-top:14px;">
+              <div class="grid-3">
+                <div class="form-row">
+                  <label class="field-label">Side</label>
+                  <select id="ob-post-side">
+                    <option value="SELL_QTP">SELL_QTP (Supply QTP for XMR/ETH/USD)</option>
+                    <option value="BUY_QTP">BUY_QTP (Buy QTP with XMR/ETH/USD)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Counter Asset</label>
+                  <select id="ob-post-asset">
+                    <option value="XMR">XMR (Monero)</option>
+                    <option value="ZEC">ZEC (Zcash)</option>
+                    <option value="ETH">ETH (Base/Ethereum)</option>
+                    <option value="LUSD">LUSD</option>
+                    <option value="DAI">DAI</option>
+                    <option value="USDC">USDC</option>
+                    <option value="USDT">USDT</option>
+                    <option value="BTC">BTC (Bitcoin)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Price per 1 QTP (in Counter Asset)</label>
+                  <input id="ob-post-price" type="text" value="0.0025" placeholder="e.g. 0.0025" />
+                </div>
+              </div>
+              <div class="grid-3">
+                <div class="form-row">
+                  <label class="field-label">Min QTP / Fill</label>
+                  <input id="ob-post-min" type="number" min="1" value="10" />
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Max QTP / Fill</label>
+                  <input id="ob-post-max" type="number" min="1" value="250" />
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Total Available QTP</label>
+                  <input id="ob-post-avail" type="number" min="1" value="500" />
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="form-row">
+                  <label class="field-label">Maker Label (optional)</label>
+                  <input id="ob-post-label" type="text" maxlength="48" placeholder="e.g. Community-XMR-Maker" />
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Your Counterparty Address / Pubkey (optional)</label>
+                  <input id="ob-post-counter-addr" type="text" class="mono" placeholder="0x... / XMR / ZEC / BTC address" />
+                </div>
+              </div>
+              <div class="inline-row">
+                <button class="btn btn-primary btn-sm" onclick="doPostSwapOffer()">Sign ML-DSA-87 &amp; Post Offer</button>
+                <span class="muted" style="font-size:12px;">24/7 automation CLI: <code>pqpay swap maker --file=wallet.json --asset=XMR --price=0.0025 --available=5000</code></span>
+              </div>
+            </div>
+          </details>
+        </div>
+
         <div class="card">
           <div class="card-header">
             <div>
@@ -1434,14 +1666,15 @@
 
     // ---------- Tabs ----------
     function switchTab(name) {
-      ['overview', 'send', 'swap', 'recovery', 'vault', 'security'].forEach(t => {
+      ['overview', 'send', 'stake', 'swap', 'recovery', 'vault', 'security'].forEach(t => {
         document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== name);
       });
       document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.tab === name);
       });
+      if (name === 'stake') refreshDelegatedStaking();
       if (name === 'vault') refreshSocialVaults();
-      if (name === 'swap') refreshCrossChainSwaps();
+      if (name === 'swap') { refreshSwapOrderbook(); refreshCrossChainSwaps(); }
     }
 
     // ---------- Phase 5A: Public Rate-Limited Testnet Faucet ----------
@@ -2579,6 +2812,311 @@
       URL.revokeObjectURL(url);
       document.getElementById('export-pass').value = '';
       showToast('Encrypted AES-256-GCM vault downloaded!');
+    }
+
+    // ---------- Delegated Staking (Stake Under a Validator) ----------
+    async function refreshDelegatedStaking() {
+      const base = state.rpcUrl.replace(/\/+$/, '');
+      const valTbody = document.getElementById('stake-validators-tbody');
+      const myTbody = document.getElementById('stake-my-tbody');
+      const sel = document.getElementById('delegate-val-select');
+      try {
+        const [vRes, dRes] = await Promise.all([
+          fetch(`${base}/api/validators`).then(r => r.json()),
+          state.wallet
+            ? fetch(`${base}/api/staking/delegations?delegator=${encodeURIComponent(state.wallet.spend_pk_hash)}`).then(r => r.json())
+            : Promise.resolve({ delegations: [] }),
+        ]);
+        const vals = vRes.validators || [];
+        if (vRes.height) state.lastHeight = vRes.height;
+        document.getElementById('stake-active-count').textContent = vRes.active_count ?? vals.length;
+        document.getElementById('stake-epoch-info').textContent = `Next epoch: #${vRes.next_epoch_height || '—'}`;
+        document.getElementById('stake-total-net').textContent = vRes.total_active_stake_qtp || '—';
+        document.getElementById('stake-min-del').textContent = `Min delegation: ${vRes.min_delegation_qtp || '10 QTP'}`;
+
+        const prevSelected = sel.value;
+        const activeVals = vals.filter(v => v.status === 'ACTIVE');
+        sel.innerHTML = activeVals.length
+          ? activeVals.map(v => `<option value="${escapeHtml(v.validator_id)}">${escapeHtml(v.moniker || v.validator_id.slice(0, 12))} · ${((v.commission_bps || 500) / 100).toFixed(1)}% comm · ${escapeHtml(v.total_stake_qtp || v.stake_qtp)}</option>`).join('')
+          : '<option value="">No ACTIVE validators available</option>';
+        if (prevSelected && activeVals.some(v => v.validator_id === prevSelected)) sel.value = prevSelected;
+
+        valTbody.innerHTML = vals.length
+          ? vals.map(v => `
+            <tr>
+              <td><strong>${escapeHtml(v.moniker || 'validator')}</strong><div class="mono muted" style="font-size:11px;">${escapeHtml(v.validator_id.slice(0, 16))}…</div></td>
+              <td><span class="pill ${v.status === 'ACTIVE' ? 'pill-emerald' : ''}">${escapeHtml(v.status)}</span></td>
+              <td class="mono">${escapeHtml(v.stake_qtp || '0 QTP')}</td>
+              <td class="mono" style="color:var(--emerald);">${escapeHtml(v.delegated_stake_qtp || '0 QTP')} <span class="muted">(${v.delegator_count || 0})</span></td>
+              <td class="mono" style="color:var(--cyan);">${escapeHtml(v.total_stake_qtp || v.stake_qtp || '0 QTP')}</td>
+              <td class="mono">${((v.commission_bps || 500) / 100).toFixed(1)}%</td>
+              <td>${v.status === 'ACTIVE' ? `<button class="btn btn-primary btn-sm" onclick="selectValidatorForDelegation('${escapeHtml(v.validator_id)}')">Delegate</button>` : '<span class="muted">—</span>'}</td>
+            </tr>`).join('')
+          : '<tr><td colspan="7" class="muted">No validators found.</td></tr>';
+
+        const dels = dRes.delegations || [];
+        let totalDel = 0, totalPend = 0, totalClaimed = 0;
+        dels.forEach(d => {
+          if (d.status === 'ACTIVE') totalDel += (d.amount_atomic || 0);
+          totalPend += (d.pending_rewards_atomic || 0);
+          totalClaimed += (d.total_claimed_atomic || 0);
+        });
+        document.getElementById('stake-my-delegated').textContent = `${(totalDel / 1e8).toFixed(4)} QTP`;
+        document.getElementById('stake-my-count').textContent = `${dels.length} position${dels.length === 1 ? '' : 's'}`;
+        document.getElementById('stake-my-rewards').textContent = `${(totalPend / 1e8).toFixed(6)} QTP`;
+        document.getElementById('stake-my-claimed').textContent = `Claimed: ${(totalClaimed / 1e8).toFixed(6)} QTP`;
+
+        myTbody.innerHTML = dels.length
+          ? dels.map(d => `
+            <tr>
+              <td><strong>${escapeHtml(d.validator_moniker || d.validator_id.slice(0, 12))}</strong><div class="mono muted" style="font-size:11px;">${escapeHtml(d.validator_id.slice(0, 16))}…</div></td>
+              <td class="mono">${escapeHtml(d.amount_qtp)}</td>
+              <td class="mono" style="color:var(--amber);">${escapeHtml(d.pending_rewards_qtp)}</td>
+              <td class="mono" style="color:var(--emerald);">${escapeHtml(d.total_claimed_qtp)}</td>
+              <td><span class="pill ${d.status === 'ACTIVE' ? 'pill-emerald' : ''}">${escapeHtml(d.status)}</span></td>
+              <td class="inline-row">
+                <button class="btn btn-emerald btn-sm" ${(d.pending_rewards_atomic || 0) === 0 ? 'disabled' : ''} onclick="doClaimStakingRewards('${escapeHtml(d.validator_id)}')">Claim</button>
+                ${d.status === 'ACTIVE' ? `<button class="btn btn-secondary btn-sm" onclick="doUndelegateStake('${escapeHtml(d.validator_id)}')">Undelegate</button>` : `<span class="muted" style="font-size:11px;">Unbonds #${d.unbond_complete_height}</span>`}
+              </td>
+            </tr>`).join('')
+          : '<tr><td colspan="6" class="muted">No delegations yet. Select an active validator above to delegate and earn block rewards!</td></tr>';
+      } catch (err) {
+        valTbody.innerHTML = `<tr><td colspan="7" class="muted">Failed to load validators: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    function selectValidatorForDelegation(valID) {
+      const sel = document.getElementById('delegate-val-select');
+      sel.value = valID;
+      sel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    async function doDelegateStake() {
+      const errBox = document.getElementById('delegate-error');
+      const okBox = document.getElementById('delegate-result');
+      errBox.classList.add('hidden');
+      okBox.classList.add('hidden');
+      try {
+        if (!state.wallet) throw new Error('Unlock your wallet first');
+        const valID = document.getElementById('delegate-val-select').value;
+        if (!valID) throw new Error('Select an ACTIVE validator');
+        const amtQTP = parseFloat(document.getElementById('delegate-amount-qtp').value);
+        if (!amtQTP || amtQTP < 10) throw new Error('Minimum delegation is 10 QTP');
+        const amtAtomic = String(Math.round(amtQTP * 1e8));
+        const signed = wasmCall('signDelegate', state.wallet.seed_hex, valID, state.wallet.address, amtAtomic, Math.floor(Date.now() / 1000));
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/staking/delegate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        okBox.textContent = `✓ Delegated ${data.delegation.amount_qtp} under ${data.delegation.validator_moniker || valID.slice(0, 12)}! Rewards will accrue on every new block.`;
+        okBox.classList.remove('hidden');
+        showToast('Delegation confirmed!');
+        refreshDelegatedStaking();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
+    }
+
+    async function doClaimStakingRewards(valID) {
+      try {
+        const signed = wasmCall('signClaimRewards', state.wallet.seed_hex, valID, Math.floor(Date.now() / 1000));
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/staking/claim`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        showToast(`Claimed ${data.claimed_qtp}!`);
+        refreshDelegatedStaking();
+      } catch (err) {
+        showToast(`Claim error: ${err.message}`);
+      }
+    }
+
+    async function doUndelegateStake(valID) {
+      try {
+        const signed = wasmCall('signUndelegate', state.wallet.seed_hex, valID, state.lastHeight || 0);
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/staking/undelegate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        showToast(`Undelegating — completes at block #${data.delegation.unbond_complete_height}`);
+        refreshDelegatedStaking();
+      } catch (err) {
+        showToast(`Undelegate error: ${err.message}`);
+      }
+    }
+
+    // ---------- P2P Swap Orderbook (Buy / Sell QTP + Maker Offers) ----------
+    async function refreshSwapOrderbook() {
+      const base = state.rpcUrl.replace(/\/+$/, '');
+      const asset = document.getElementById('ob-filter-asset').value;
+      const side = document.getElementById('ob-filter-side').value;
+      const tbody = document.getElementById('ob-offers-tbody');
+      const fillsWrap = document.getElementById('ob-my-fills-wrap');
+      const fillsTbody = document.getElementById('ob-fills-tbody');
+      try {
+        const params = new URLSearchParams();
+        if (asset) params.set('asset', asset);
+        if (side) params.set('side', side);
+        if (state.wallet) params.set('participant', state.wallet.spend_pk_hash);
+        const res = await fetch(`${base}/api/swaps/offers?${params.toString()}`).then(r => r.json());
+        const offers = (res.offers || []).filter(o => o.status === 'OPEN');
+        tbody.innerHTML = offers.length
+          ? offers.map(o => {
+              const isMine = state.wallet && o.maker_pk_hash === state.wallet.spend_pk_hash;
+              const badge = o.side === 'SELL_QTP'
+                ? '<span class="pill pill-emerald">Buy QTP</span>'
+                : '<span class="pill">Sell QTP</span>';
+              return `<tr>
+                <td>${badge}</td>
+                <td><strong>${escapeHtml(o.counter_asset)}</strong> <span class="muted">(${escapeHtml(o.counter_chain)})</span></td>
+                <td class="mono">${escapeHtml(o.price_per_qtp)} ${escapeHtml(o.counter_asset)}</td>
+                <td class="mono">${escapeHtml(o.min_qtp)} – ${escapeHtml(o.max_qtp)}</td>
+                <td class="mono" style="color:var(--cyan);">${escapeHtml(o.available_qtp)}</td>
+                <td>${escapeHtml(o.maker_label || o.maker_pk_hash.slice(0, 12))}${o.maker_counterparty_addr ? `<div class="mono muted" style="font-size:10px;">${escapeHtml(o.maker_counterparty_addr.slice(0, 20))}…</div>` : ''}</td>
+                <td class="inline-row">
+                  <button class="btn btn-emerald btn-sm" onclick="doTakeSwapOffer('${escapeHtml(o.id)}', '${escapeHtml(o.counter_asset)}', '${escapeHtml(o.counter_chain)}', '${escapeHtml(o.maker_pk_hash)}', '${escapeHtml(o.price_per_qtp)}')">Take Quote</button>
+                  ${isMine ? `<button class="btn btn-secondary btn-sm" onclick="doCancelSwapOffer('${escapeHtml(o.id)}')">Cancel</button>` : ''}
+                </td>
+              </tr>`;
+            }).join('')
+          : '<tr><td colspan="7" class="muted">No open offers matching filter. Click "+ Post My Own Liquidity Offer" below or run <code>pqpay swap maker</code>!</td></tr>';
+
+        const fills = res.fills || [];
+        if (fills.length > 0) {
+          fillsWrap.classList.remove('hidden');
+          fillsTbody.innerHTML = fills.map(f => `
+            <tr>
+              <td class="mono">${escapeHtml(f.id.slice(0, 12))}…</td>
+              <td>${escapeHtml(f.side)} · <strong>${escapeHtml(f.counter_asset)}</strong></td>
+              <td class="mono">${escapeHtml(f.qtp_amount)}</td>
+              <td class="mono">${escapeHtml(f.counter_amount)} ${escapeHtml(f.counter_asset)}</td>
+              <td><span class="pill ${f.status === 'COMPLETED' ? 'pill-emerald' : ''}">${escapeHtml(f.status)}</span></td>
+              <td class="mono">${f.swap_id && !/^0+$/.test(f.swap_id) ? escapeHtml(f.swap_id.slice(0, 14)) + '…' : '<span class="muted">Waiting for Maker lock…</span>'}</td>
+            </tr>`).join('');
+        } else {
+          fillsWrap.classList.add('hidden');
+        }
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="7" class="muted">Failed to load orderbook: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    async function doPostSwapOffer() {
+      const errBox = document.getElementById('ob-error');
+      const okBox = document.getElementById('ob-result');
+      errBox.classList.add('hidden');
+      okBox.classList.add('hidden');
+      try {
+        if (!state.wallet) throw new Error('Unlock your wallet first');
+        const minQ = parseFloat(document.getElementById('ob-post-min').value);
+        const maxQ = parseFloat(document.getElementById('ob-post-max').value);
+        const availQ = parseFloat(document.getElementById('ob-post-avail').value);
+        const payload = {
+          side: document.getElementById('ob-post-side').value,
+          maker_address: state.wallet.address,
+          maker_counterparty_addr: document.getElementById('ob-post-counter-addr').value.trim(),
+          maker_label: document.getElementById('ob-post-label').value.trim(),
+          counter_asset: document.getElementById('ob-post-asset').value,
+          price_per_qtp: document.getElementById('ob-post-price').value.trim(),
+          min_qtp_atomic: Math.round(minQ * 1e8),
+          max_qtp_atomic: Math.round(maxQ * 1e8),
+          available_qtp_atomic: Math.round(availQ * 1e8),
+          ttl_blocks: 1440,
+          nonce: Math.floor(Date.now() / 1000),
+        };
+        const signed = wasmCall('signPostOffer', state.wallet.seed_hex, JSON.stringify(payload));
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/swaps/offers/post`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        okBox.textContent = `✓ Live Offer ${data.offer.id.slice(0, 12)}… posted (${data.offer.side} ${data.offer.available_qtp} @ ${data.offer.price_per_qtp} ${data.offer.counter_asset}/QTP)!`;
+        okBox.classList.remove('hidden');
+        showToast('Liquidity offer posted!');
+        refreshSwapOrderbook();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
+    }
+
+    async function doTakeSwapOffer(offerID, asset, chain, makerPK, price) {
+      const errBox = document.getElementById('ob-error');
+      const okBox = document.getElementById('ob-result');
+      errBox.classList.add('hidden');
+      okBox.classList.add('hidden');
+      try {
+        if (!state.wallet) throw new Error('Unlock your wallet first');
+        const qtpAmt = parseFloat(document.getElementById('ob-take-qtp').value);
+        if (!qtpAmt || qtpAmt <= 0) throw new Error('Enter a valid Take Amount (QTP) above');
+        // Generate fresh atomic secret & HashLock in WASM automatically for 1-click fill!
+        const sec = wasmCall('generateSwapSecret');
+        state.swapSecret = sec;
+        const secretBox = document.getElementById('swap-secret-box');
+        if (secretBox) {
+          secretBox.innerHTML = `<strong>Preimage (KEEP SECRET!):</strong> 0x${sec.preimage_hex}<br/><strong>SHA-256 HashLock:</strong> 0x${sec.hash_lock_hex}`;
+          secretBox.classList.remove('hidden');
+          document.getElementById('btn-copy-preimage')?.classList.remove('hidden');
+          document.getElementById('btn-copy-hashlock')?.classList.remove('hidden');
+        }
+        const takeParams = {
+          offer_id: offerID,
+          taker_address: state.wallet.address,
+          qtp_amount_atomic: Math.round(qtpAmt * 1e8),
+          hash_lock_hex: sec.hash_lock_hex,
+          nonce: Math.floor(Date.now() / 1000),
+        };
+        const signed = wasmCall('signTakeOffer', state.wallet.seed_hex, JSON.stringify(takeParams));
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/swaps/offers/take`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        okBox.innerHTML = `✓ Order Fill <code>${escapeHtml(data.fill.id.slice(0, 12))}…</code> reserved (${escapeHtml(data.fill.qtp_amount)} ⇄ <strong>${escapeHtml(data.fill.counter_amount)} ${escapeHtml(asset)}</strong>)! Your fresh HTLC secret is saved in Step 1 below — wait for the Maker bot to lock the swap or lock directly.`;
+        okBox.classList.remove('hidden');
+        showToast('Quote taken! Secret saved in Step 1.');
+        refreshSwapOrderbook();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
+    }
+
+    async function doCancelSwapOffer(offerID) {
+      try {
+        const signed = wasmCall('signCancelOffer', state.wallet.seed_hex, offerID);
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const resp = await fetch(`${base}/api/swaps/offers/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        showToast('Offer canceled');
+        refreshSwapOrderbook();
+      } catch (err) {
+        showToast(`Cancel failed: ${err.message}`);
+      }
     }
 
     // ---------- RPC Settings ----------

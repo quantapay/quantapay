@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"syscall/js"
 	"time"
@@ -48,6 +49,14 @@ func parseSeedHex(s string) ([32]byte, error) {
 	}
 	copy(seed[:], raw)
 	return seed, nil
+}
+
+func deriveFromSeedHex(s string) (*pqcrypto.Identity, error) {
+	seed, err := parseSeedHex(s)
+	if err != nil {
+		return nil, err
+	}
+	return pqcrypto.DeriveIdentityFromSeed(seed)
 }
 
 func identityPayload(id *pqcrypto.Identity) map[string]any {
@@ -621,9 +630,171 @@ func jsBuildZECHTLCScript(_ js.Value, args []js.Value) any {
 	return jsonOKStruct(res)
 }
 
+func jsSignDelegate(_ js.Value, args []js.Value) any {
+	if len(args) < 5 {
+		return jsonErr(errors.New("seedHex, validatorIDHex, rewardAddr, amountAtomicStr, nonce required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	valID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid validator_id: %w", err))
+	}
+	amtAtomic, err := strconv.ParseUint(strings.TrimSpace(args[3].String()), 10, 64)
+	if err != nil || amtAtomic == 0 {
+		return jsonErr(errors.New("invalid amount_atomic"))
+	}
+	req, err := staking.SignDelegate(id, valID, args[2].String(), amtAtomic, uint64(args[4].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignUndelegate(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, validatorIDHex, height required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	valID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid validator_id: %w", err))
+	}
+	req, err := staking.SignUndelegate(id, valID, uint64(args[2].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignClaimRewards(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, validatorIDHex, nonce required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	valID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid validator_id: %w", err))
+	}
+	req, err := staking.SignClaimRewards(id, valID, uint64(args[2].Int()))
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignPostOffer(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and offerParamsJSON required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	var req swap.PostOfferRequest
+	if err := json.Unmarshal([]byte(args[1].String()), &req); err != nil {
+		return jsonErr(fmt.Errorf("parse offer params JSON: %w", err))
+	}
+	if strings.TrimSpace(req.MakerAddress) == "" {
+		req.MakerAddress = zkpool.NewZKWallet(id).Address().Encode()
+	}
+	signed, err := swap.SignPostOffer(id, &req)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(signed)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignTakeOffer(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and takeParamsJSON required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	var params struct {
+		OfferIDHex            string `json:"offer_id"`
+		TakerAddress          string `json:"taker_address"`
+		TakerCounterpartyAddr string `json:"taker_counterparty_addr"`
+		QTPAmountAtomic       uint64 `json:"qtp_amount_atomic"`
+		HashLockHex           string `json:"hash_lock_hex"`
+		XMRRefundPubHex       string `json:"xmr_refund_pub_hex"`
+		Nonce                 uint64 `json:"nonce"`
+	}
+	if err := json.Unmarshal([]byte(args[1].String()), &params); err != nil {
+		return jsonErr(fmt.Errorf("parse take params JSON: %w", err))
+	}
+	offerID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(params.OfferIDHex), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid offer_id: %w", err))
+	}
+	hl, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(params.HashLockHex), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid hash_lock_hex: %w", err))
+	}
+	var xmrRef pqcrypto.Hash
+	if s := strings.TrimPrefix(strings.TrimSpace(params.XMRRefundPubHex), "0x"); s != "" {
+		xmrRef, err = pqcrypto.ParseHash(s)
+		if err != nil {
+			return jsonErr(fmt.Errorf("invalid xmr_refund_pub_hex: %w", err))
+		}
+	}
+	takerAddr := strings.TrimSpace(params.TakerAddress)
+	if takerAddr == "" {
+		takerAddr = zkpool.NewZKWallet(id).Address().Encode()
+	}
+	signed, err := swap.SignTakeOffer(id, &swap.TakeOfferRequest{
+		OfferID:               offerID,
+		TakerAddress:          takerAddr,
+		TakerCounterpartyAddr: params.TakerCounterpartyAddr,
+		QTPAmountAtomic:       params.QTPAmountAtomic,
+		HashLock:              hl,
+		XMRRefundPub:          xmrRef,
+		Nonce:                 params.Nonce,
+	})
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(signed)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignCancelOffer(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and offerIDHex required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	offerID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid offer_id: %w", err))
+	}
+	signed, err := swap.SignCancelOffer(id, offerID)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(signed)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.8.0-pq-stark32-dos")
+	api.Set("version", "0.9.0-pq-delegation-orderbook")
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))
@@ -637,11 +808,17 @@ func main() {
 	api.Set("signApproveVaultRecovery", js.FuncOf(jsSignApproveVaultRecovery))
 	api.Set("signCancelVaultRecovery", js.FuncOf(jsSignCancelVaultRecovery))
 	api.Set("signRegisterValidator", js.FuncOf(jsSignRegisterValidator))
+	api.Set("signDelegate", js.FuncOf(jsSignDelegate))
+	api.Set("signUndelegate", js.FuncOf(jsSignUndelegate))
+	api.Set("signClaimRewards", js.FuncOf(jsSignClaimRewards))
 	api.Set("generateSwapSecret", js.FuncOf(jsGenerateSwapSecret))
 	api.Set("signCreateSwap", js.FuncOf(jsSignCreateSwap))
 	api.Set("signClaimSwap", js.FuncOf(jsSignClaimSwap))
 	api.Set("signRefundSwap", js.FuncOf(jsSignRefundSwap))
 	api.Set("signPunishSwap", js.FuncOf(jsSignPunishSwap))
+	api.Set("signPostOffer", js.FuncOf(jsSignPostOffer))
+	api.Set("signTakeOffer", js.FuncOf(jsSignTakeOffer))
+	api.Set("signCancelOffer", js.FuncOf(jsSignCancelOffer))
 	api.Set("generateXMRKeyShare", js.FuncOf(jsGenerateXMRKeyShare))
 	api.Set("buildSharedXMRAddress", js.FuncOf(jsBuildSharedXMRAddress))
 	api.Set("combineXMRSwapKeys", js.FuncOf(jsCombineXMRSwapKeys))

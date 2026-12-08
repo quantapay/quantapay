@@ -18,7 +18,10 @@ import (
 
 // BondMemoPrefix binds an on-chain Goldilocks zk-STARK staking bond transaction
 // cryptographically to a specific ML-DSA-65 validator identity.
-const BondMemoPrefix = "QTP_BOND:"
+const (
+	BondMemoPrefix     = "QTP_BOND:"
+	DelegateMemoPrefix = "QTP_DEL:"
+)
 
 var (
 	stakingEscrowOnce     sync.Once
@@ -72,6 +75,13 @@ func FormatBondMemo(validatorID pqcrypto.Hash) []byte {
 	return []byte(BondMemoPrefix + validatorID.Hex())
 }
 
+// FormatDelegationMemo constructs a compact 72-byte canonical memo cryptographically binding
+// an on-chain delegation bond output to both (validatorID, delegatorPKHash) well within MaxMemoSize.
+func FormatDelegationMemo(validatorID, delegatorPKHash pqcrypto.Hash) []byte {
+	bind := pqcrypto.HashDomain("pqpay.delegate.bind.v1", validatorID[:], delegatorPKHash[:])
+	return []byte(DelegateMemoPrefix + bind.Hex())
+}
+
 // CreateStakingBondTx builds a full Goldilocks zk-STARK transaction locking `stakeAtomic` QTP
 // into the protocol's unspendable staking escrow, bound to `validatorID`.
 func CreateStakingBondTx(
@@ -93,6 +103,28 @@ func CreateStakingBondTx(
 	return w.CreateZKPayment(pool, StakingEscrowAddress(), stakeAtomic, fee, FormatBondMemo(validatorID))
 }
 
+// CreateDelegationBondTx builds a full Goldilocks zk-STARK transaction locking `amountAtomic` QTP
+// into the protocol staking escrow, bound to `(validatorID, delegatorPKHash)`.
+func CreateDelegationBondTx(
+	w *ZKWallet,
+	pool *ZKPool,
+	validatorID pqcrypto.Hash,
+	delegatorPKHash pqcrypto.Hash,
+	amountAtomic uint64,
+	fee uint64,
+) (*ZKTransaction, error) {
+	if w == nil || pool == nil {
+		return nil, errors.New("wallet and pool required")
+	}
+	if validatorID.IsZero() || delegatorPKHash.IsZero() {
+		return nil, errors.New("validator_id and delegator_pk_hash required")
+	}
+	if amountAtomic == 0 {
+		return nil, errors.New("positive delegation amount required")
+	}
+	return w.CreateZKPayment(pool, StakingEscrowAddress(), amountAtomic, fee, FormatDelegationMemo(validatorID, delegatorPKHash))
+}
+
 // VerifyStakingBondTx cryptographically verifies that `tx` is a valid Goldilocks zk-STARK
 // transaction against `pool` (valid Merkle anchor, unspent nullifiers, value conservation)
 // that locks at least `minStake` atomic units into the protocol's StakingEscrowAddress with
@@ -103,11 +135,36 @@ func VerifyStakingBondTx(
 	validatorID pqcrypto.Hash,
 	minStake uint64,
 ) (bondedAtomic uint64, txHash pqcrypto.Hash, err error) {
-	if pool == nil || tx == nil {
-		return 0, pqcrypto.Hash{}, errors.New("pool and bond_tx required")
-	}
 	if validatorID.IsZero() {
 		return 0, pqcrypto.Hash{}, errors.New("validator_id required")
+	}
+	return verifyEscrowMemoTx(pool, tx, FormatBondMemo(validatorID), minStake, "validator_id")
+}
+
+// VerifyDelegationBondTx cryptographically verifies a Goldilocks zk-STARK delegation bond tx
+// locking at least `minAmount` atomic units into protocol staking escrow for `(validatorID, delegatorPKHash)`.
+func VerifyDelegationBondTx(
+	pool *ZKPool,
+	tx *ZKTransaction,
+	validatorID pqcrypto.Hash,
+	delegatorPKHash pqcrypto.Hash,
+	minAmount uint64,
+) (bondedAtomic uint64, txHash pqcrypto.Hash, err error) {
+	if validatorID.IsZero() || delegatorPKHash.IsZero() {
+		return 0, pqcrypto.Hash{}, errors.New("validator_id and delegator_pk_hash required")
+	}
+	return verifyEscrowMemoTx(pool, tx, FormatDelegationMemo(validatorID, delegatorPKHash), minAmount, "delegation")
+}
+
+func verifyEscrowMemoTx(
+	pool *ZKPool,
+	tx *ZKTransaction,
+	wantMemo []byte,
+	minAmount uint64,
+	label string,
+) (bondedAtomic uint64, txHash pqcrypto.Hash, err error) {
+	if pool == nil || tx == nil {
+		return 0, pqcrypto.Hash{}, errors.New("pool and bond_tx required")
 	}
 	if err := pool.VerifyZKTransaction(tx); err != nil {
 		return 0, pqcrypto.Hash{}, fmt.Errorf("bond_tx zk-STARK verification failed: %w", err)
@@ -117,7 +174,6 @@ func VerifyStakingBondTx(
 	}
 
 	initStakingEscrow()
-	wantMemo := FormatBondMemo(validatorID)
 	var totalBonded uint64
 
 	for i, enc := range tx.EncryptedNotes {
@@ -176,10 +232,10 @@ func VerifyStakingBondTx(
 	}
 
 	if totalBonded == 0 {
-		return 0, pqcrypto.Hash{}, errors.New("bond_tx does not contain any valid output locked to protocol staking escrow for this validator_id")
+		return 0, pqcrypto.Hash{}, fmt.Errorf("bond_tx does not contain any valid output locked to protocol staking escrow for this %s", label)
 	}
-	if totalBonded < minStake {
-		return 0, pqcrypto.Hash{}, fmt.Errorf("bond_tx locked %d atomic units, below required %d", totalBonded, minStake)
+	if totalBonded < minAmount {
+		return 0, pqcrypto.Hash{}, fmt.Errorf("bond_tx locked %d atomic units, below required %d", totalBonded, minAmount)
 	}
 	return totalBonded, pqcrypto.Hash(tx.SigHash()), nil
 }

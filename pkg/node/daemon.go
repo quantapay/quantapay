@@ -426,6 +426,15 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 			b.Height, act.Version, act.Name, act.MinTxFee)
 	}
 	if d.staking != nil {
+		if b.ValidatorPay > 0 {
+			signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
+			for _, v := range b.QuorumCert {
+				if v != nil && !v.VoterID.IsZero() {
+					signers = append(signers, v.VoterID)
+				}
+			}
+			d.staking.AccrueBlockReward(signers, b.ValidatorPay)
+		}
 		if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
 			d.bft.UpdateWeightedRoster(activeWeights)
 			log.Printf("[pqpayd] STAKING EPOCH BOUNDARY at height #%d -> stake-weighted BFT roster updated to %d active validators (totalStake=%s)",
