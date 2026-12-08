@@ -246,6 +246,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"constitutional_lock":  d.host.Constitution().LockMonetarySchedule,
 		"constitution_digest":  d.host.Constitution().Digest().Hex(),
 		"storage":              d.store.Stats(),
+		"disk_kv":              d.pool.DiskKVStats(),
 		"auth_required":        d.cfg.APIToken != "",
 		"faucet_enabled":       d.faucet.enabled(),
 		"faucet_amount_qtp":    d.faucet.amountQTP,
@@ -315,13 +316,7 @@ func (d *Daemon) handleOutputs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	all := d.pool.OutputsSince(since)
-	hasMore := false
-	page := all
-	if len(page) > limit {
-		page = page[:limit]
-		hasMore = true
-	}
+	page, hasMore := d.pool.OutputsRange(since, limit)
 	nextSince := since
 	if len(page) > 0 {
 		nextSince = page[len(page)-1].LeafIndex + 1

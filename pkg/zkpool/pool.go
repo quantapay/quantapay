@@ -864,6 +864,7 @@ type ZKPool struct {
 	mu              sync.RWMutex
 	policy          monetary.Policy
 	tree            *stark.PoseidonTree
+	disk            *DiskPoolStore // Optional Phase 9.4 pure-Go disk-backed LSM/output store (keeps RAM bounded forever)
 	nullifiers      map[stark.Digest]struct{}
 	anchorQueue     []stark.Digest
 	anchorSet       map[stark.Digest]struct{}
@@ -935,11 +936,126 @@ func (p *ZKPool) FeeVaultBalance() uint64 {
 	return p.feeVaultBalance
 }
 
+func (p *ZKPool) hasNullifierLocked(nf stark.Digest) bool {
+	if p.disk != nil {
+		return p.disk.HasNullifier(nf)
+	}
+	_, ok := p.nullifiers[nf]
+	return ok
+}
+
+func (p *ZKPool) addNullifierLocked(nf stark.Digest) {
+	if p.disk != nil {
+		_ = p.disk.PutNullifier(nf)
+		return
+	}
+	if p.nullifiers == nil {
+		p.nullifiers = make(map[stark.Digest]struct{})
+	}
+	p.nullifiers[nf] = struct{}{}
+}
+
+func (p *ZKPool) appendOutputLocked(rec ZKOutputRecord) {
+	if p.disk != nil {
+		_ = p.disk.AppendOutput(rec)
+		return
+	}
+	p.outputs = append(p.outputs, rec)
+}
+
+// AttachDiskStore binds a crash-safe pure-Go DiskPoolStore to this pool, seamlessly migrating
+// or catching up any in-RAM outputs/nullifiers onto disk and freeing the unbounded heap slices/maps!
+func (p *ZKPool) AttachDiskStore(ds *DiskPoolStore) error {
+	if ds == nil {
+		return errors.New("nil disk store")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	memCount := uint64(len(p.outputs))
+	diskCount := ds.OutputCount()
+
+	canReuse := false
+	if diskCount == memCount {
+		if memCount == 0 {
+			canReuse = true
+		} else if tip, err := ds.GetOutput(memCount - 1); err == nil && tip.Commitment == p.outputs[memCount-1].Commitment {
+			canReuse = true
+		}
+	} else if diskCount > 0 && diskCount < memCount {
+		if boundary, err := ds.GetOutput(diskCount - 1); err == nil && boundary.Commitment == p.outputs[diskCount-1].Commitment {
+			canReuse = true
+			for i := diskCount; i < memCount; i++ {
+				if err := ds.AppendOutput(p.outputs[i]); err != nil {
+					return fmt.Errorf("catch up disk outputs at leaf %d: %w", i, err)
+				}
+			}
+		}
+	}
+
+	if canReuse {
+		// Ensure every nullifier from WAL replay is present in the LSM.
+		for nf := range p.nullifiers {
+			if !ds.HasNullifier(nf) {
+				if err := ds.PutNullifier(nf); err != nil {
+					return fmt.Errorf("catch up disk nullifier: %w", err)
+				}
+			}
+		}
+	} else {
+		nfs := make([]stark.Digest, 0, len(p.nullifiers))
+		for nf := range p.nullifiers {
+			nfs = append(nfs, nf)
+		}
+		if err := ds.ResetFromBulk(p.outputs, nfs); err != nil {
+			return fmt.Errorf("migrate outputs/nullifiers to disk kv: %w", err)
+		}
+	}
+	if err := ds.Sync(); err != nil {
+		return err
+	}
+
+	p.disk = ds
+	// Release unbounded in-RAM slices/maps so Go GC immediately reclaims RAM!
+	p.outputs = nil
+	p.nullifiers = nil
+	return nil
+}
+
+// CloseDiskStore flushes and closes the attached DiskPoolStore (if any).
+func (p *ZKPool) CloseDiskStore() error {
+	p.mu.Lock()
+	ds := p.disk
+	p.disk = nil
+	p.mu.Unlock()
+	if ds != nil {
+		return ds.Close()
+	}
+	return nil
+}
+
+// DiskKVStats returns bounded-RAM disk KV metrics (Enabled=false for pure in-memory pools).
+func (p *ZKPool) DiskKVStats() DiskKVStats {
+	p.mu.RLock()
+	ds := p.disk
+	outN := uint64(len(p.outputs))
+	nfN := uint64(len(p.nullifiers))
+	p.mu.RUnlock()
+	if ds != nil {
+		return ds.Stats()
+	}
+	return DiskKVStats{
+		Enabled:         false,
+		OutputsOnDisk:   0,
+		HotCacheOutputs: int(outN),
+		NullifiersCount: nfN,
+	}
+}
+
 func (p *ZKPool) HasNullifier(nf stark.Digest) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	_, ok := p.nullifiers[nf]
-	return ok
+	return p.hasNullifierLocked(nf)
 }
 
 func (p *ZKPool) PathForLeaf(leafIdx uint64) (*stark.PoseidonMerklePath, error) {
@@ -960,17 +1076,36 @@ func (p *ZKPool) SnapshotTree() (*stark.PoseidonTree, stark.Digest) {
 func (p *ZKPool) OutputCount() uint64 {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.disk != nil {
+		return p.disk.OutputCount()
+	}
 	return uint64(len(p.outputs))
 }
 
-func (p *ZKPool) OutputsSince(start uint64) []ZKOutputRecord {
+// OutputsRange reads up to limit confirmed shielded outputs starting at start leaf index
+// directly from hot cache or disk without copying the entire chain into RAM.
+func (p *ZKPool) OutputsRange(start uint64, limit int) ([]ZKOutputRecord, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if int(start) >= len(p.outputs) {
-		return nil
+	if p.disk != nil {
+		return p.disk.OutputsRange(start, limit)
 	}
-	res := make([]ZKOutputRecord, len(p.outputs)-int(start))
-	copy(res, p.outputs[start:])
+	if int(start) >= len(p.outputs) {
+		return nil, false
+	}
+	rem := p.outputs[start:]
+	hasMore := false
+	if limit > 0 && len(rem) > limit {
+		rem = rem[:limit]
+		hasMore = true
+	}
+	res := make([]ZKOutputRecord, len(rem))
+	copy(res, rem)
+	return res, hasMore
+}
+
+func (p *ZKPool) OutputsSince(start uint64) []ZKOutputRecord {
+	res, _ := p.OutputsRange(start, 0)
 	return res
 }
 
@@ -1001,7 +1136,7 @@ func (p *ZKPool) verifyTxLocked(tx *ZKTransaction) error {
 			return fmt.Errorf("duplicate nullifier in tx at spend %d", i)
 		}
 		seen[nf] = struct{}{}
-		if _, spent := p.nullifiers[nf]; spent {
+		if p.hasNullifierLocked(nf) {
 			return fmt.Errorf("double-spend detected: nullifier %s already spent", nf.Short())
 		}
 		if _, ok := p.anchorSet[tx.AnchorRoots[i]]; !ok {
@@ -1046,7 +1181,7 @@ func (p *ZKPool) verifyBatchLocked(txs []*ZKTransaction, workers int) error {
 			return fmt.Errorf("nil tx at %d", i)
 		}
 		for _, nf := range tx.Nullifiers {
-			if _, spent := p.nullifiers[nf]; spent {
+			if p.hasNullifierLocked(nf) {
 				return fmt.Errorf("tx %d double-spend of spent nullifier %s", i, nf.Short())
 			}
 			if _, dup := batchNF[nf]; dup {
@@ -1143,7 +1278,7 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 			return 0, 0, err
 		}
 		idx, _ := p.tree.Append(cmVal)
-		p.outputs = append(p.outputs, ZKOutputRecord{
+		p.appendOutputLocked(ZKOutputRecord{
 			BlockHeight: nextHeight,
 			LeafIndex:   idx,
 			Commitment:  cmVal,
@@ -1157,7 +1292,7 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 			return 0, 0, err
 		}
 		idx, _ := p.tree.Append(cmFnd)
-		p.outputs = append(p.outputs, ZKOutputRecord{
+		p.appendOutputLocked(ZKOutputRecord{
 			BlockHeight: nextHeight,
 			LeafIndex:   idx,
 			Commitment:  cmFnd,
@@ -1168,11 +1303,11 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 	// Commit all transaction nullifiers and zero-knowledge output commitments.
 	for _, tx := range txs {
 		for _, nf := range tx.Nullifiers {
-			p.nullifiers[nf] = struct{}{}
+			p.addNullifierLocked(nf)
 		}
 		for i, cm := range tx.OutCommitments {
 			idx, _ := p.tree.Append(cm)
-			p.outputs = append(p.outputs, ZKOutputRecord{
+			p.appendOutputLocked(ZKOutputRecord{
 				BlockHeight: nextHeight,
 				LeafIndex:   idx,
 				Commitment:  cm,
@@ -1247,7 +1382,7 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 		}
 		conflict := false
 		for _, nf := range tx.Nullifiers {
-			if _, ok := p.nullifiers[nf]; ok {
+			if p.hasNullifierLocked(nf) {
 				conflict = true
 				break
 			}
@@ -1434,7 +1569,7 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		}
 		conflict := false
 		for _, nf := range tx.Nullifiers {
-			if _, ok := p.nullifiers[nf]; ok {
+			if p.hasNullifierLocked(nf) {
 				conflict = true
 				break
 			}
@@ -1489,7 +1624,7 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		}
 		idx, _ := p.tree.Append(cmVal)
 		rec := ZKOutputRecord{BlockHeight: nextHeight, LeafIndex: idx, Commitment: cmVal, Encrypted: encVal}
-		p.outputs = append(p.outputs, rec)
+		p.appendOutputLocked(rec)
 		valRec = &rec
 	}
 	if fndSub > 0 && p.founderAddr != nil {
@@ -1500,17 +1635,17 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		}
 		idx, _ := p.tree.Append(cmFnd)
 		rec := ZKOutputRecord{BlockHeight: nextHeight, LeafIndex: idx, Commitment: cmFnd, Encrypted: encFnd}
-		p.outputs = append(p.outputs, rec)
+		p.appendOutputLocked(rec)
 		fndRec = &rec
 	}
 
 	for _, tx := range accepted {
 		for _, nf := range tx.Nullifiers {
-			p.nullifiers[nf] = struct{}{}
+			p.addNullifierLocked(nf)
 		}
 		for i, cm := range tx.OutCommitments {
 			idx, _ := p.tree.Append(cm)
-			p.outputs = append(p.outputs, ZKOutputRecord{
+			p.appendOutputLocked(ZKOutputRecord{
 				BlockHeight: nextHeight,
 				LeafIndex:   idx,
 				Commitment:  cm,
@@ -1630,21 +1765,21 @@ func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 		idx, _ := p.tree.Append(b.ValOutput.Commitment)
 		rec := *b.ValOutput
 		rec.LeafIndex = idx
-		p.outputs = append(p.outputs, rec)
+		p.appendOutputLocked(rec)
 	}
 	if b.FounderOutput != nil {
 		idx, _ := p.tree.Append(b.FounderOutput.Commitment)
 		rec := *b.FounderOutput
 		rec.LeafIndex = idx
-		p.outputs = append(p.outputs, rec)
+		p.appendOutputLocked(rec)
 	}
 	for _, tx := range b.Txs {
 		for _, nf := range tx.Nullifiers {
-			p.nullifiers[nf] = struct{}{}
+			p.addNullifierLocked(nf)
 		}
 		for i, cm := range tx.OutCommitments {
 			idx, _ := p.tree.Append(cm)
-			p.outputs = append(p.outputs, ZKOutputRecord{
+			p.appendOutputLocked(ZKOutputRecord{
 				BlockHeight: b.Height,
 				LeafIndex:   idx,
 				Commitment:  cm,
@@ -1667,12 +1802,19 @@ func (p *ZKPool) Snapshot() *PoolSnapshot {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	nfs := make([]stark.Digest, 0, len(p.nullifiers))
-	for nf := range p.nullifiers {
-		nfs = append(nfs, nf)
+	var nfs []stark.Digest
+	var outputs []ZKOutputRecord
+	if p.disk != nil {
+		nfs = p.disk.AllNullifiers()
+		outputs, _ = p.disk.OutputsRange(0, 0)
+	} else {
+		nfs = make([]stark.Digest, 0, len(p.nullifiers))
+		for nf := range p.nullifiers {
+			nfs = append(nfs, nf)
+		}
+		outputs = append([]ZKOutputRecord(nil), p.outputs...)
 	}
 	anchors := append([]stark.Digest(nil), p.anchorQueue...)
-	outputs := append([]ZKOutputRecord(nil), p.outputs...)
 	recent := p.blocks
 	if len(recent) > 64 {
 		recent = recent[len(recent)-64:]
@@ -1774,9 +1916,17 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot) error {
 	if rebuilt.tree.Root() != snap.StateRoot {
 		return errors.New("remote snapshot root does not match current depth-32 Merkle tree")
 	}
+	if p.disk != nil {
+		if err := p.disk.ResetFromBulk(snap.Outputs, snap.Nullifiers); err != nil {
+			return fmt.Errorf("reset disk kv from snapshot: %w", err)
+		}
+		p.nullifiers = nil
+		p.outputs = nil
+	} else {
+		p.nullifiers = rebuilt.nullifiers
+		p.outputs = rebuilt.outputs
+	}
 	p.tree = rebuilt.tree
-	p.nullifiers = rebuilt.nullifiers
-	p.outputs = rebuilt.outputs
 	p.anchorQueue = rebuilt.anchorQueue
 	p.anchorSet = rebuilt.anchorSet
 	p.height = rebuilt.height
