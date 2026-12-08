@@ -276,7 +276,10 @@ func Start(cfg Config) (*Daemon, error) {
 			replayedBlocks, replayedMeta, pool.Height())
 	}
 
-	_, _ = w.Scan(pool)
+	// NOTE: Do NOT synchronously scan the full chain with node.key at startup (or on every
+	// block/snapshot commit). Validators and full nodes—especially low-vCPU hosts or Mainnet
+	// chains with millions of outputs—must bring P2P/RPC/BFT online immediately. Local node
+	// wallet scanning runs lazily on-demand in SendPrivatePayment, CastPrivateVote, and /api/wallet.
 	bft.trackedHeight = pool.Height()
 	if bft.enabled() {
 		if activeWeights := stakeReg.ActiveWeights(); len(activeWeights) > 0 {
@@ -588,7 +591,6 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 				b.Height, len(activeWeights), monetary.FormatQTP(d.staking.TotalActiveStake()))
 		}
 	}
-	_, _ = d.wallet.Scan(d.pool)
 	d.persistBlock(b)
 }
 
@@ -670,7 +672,6 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 	newHeight := d.pool.Height()
 	newRoot := d.pool.Root()
 	if applied > 0 {
-		_, _ = d.wallet.Scan(d.pool)
 		for _, ab := range appliedBlocks {
 			d.persistBlock(ab)
 		}
@@ -701,7 +702,6 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 		log.Printf("[pqpayd] Rejected remote state snapshot #%d: %v", snap.Height, err)
 		return
 	}
-	_, _ = d.wallet.Scan(d.pool)
 	d.saveCheckpointLocked()
 	d.bft.mu.Lock()
 	d.bft.resetForHeightLocked(d.pool.Height())
@@ -751,6 +751,7 @@ func (d *Daemon) SendPrivatePayment(toEncoded string, amountAtomic uint64, memo 
 		return nil, 0, err
 	}
 	fee := d.host.ActiveRuntime().MinTxFee
+	_, _ = d.wallet.Scan(d.pool)
 	t0 := time.Now()
 	tx, err := d.wallet.CreateZKPayment(d.pool, recipient, amountAtomic, fee, memo)
 	if err != nil {

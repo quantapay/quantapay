@@ -14,8 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
@@ -186,8 +188,9 @@ func (vk *ViewingKey) decryptWithKey(dk *mlkem.DecapsulationKey1024, rec ZKOutpu
 	}, true, nil
 }
 
-// AuditOutputs scans a slice of on-chain outputs using this read-only ViewingKey and returns
-// every cryptographically verified incoming note plus total received atomic value.
+// AuditOutputs scans a slice of on-chain outputs using this read-only ViewingKey (in parallel
+// across CPU cores for large output sets) and returns every cryptographically verified incoming
+// note in leaf order plus total received atomic value.
 func (vk *ViewingKey) AuditOutputs(outputs []ZKOutputRecord) ([]*AuditedNote, uint64, error) {
 	if vk == nil {
 		return nil, 0, errors.New("nil ViewingKey")
@@ -196,14 +199,72 @@ func (vk *ViewingKey) AuditOutputs(outputs []ZKOutputRecord) ([]*AuditedNote, ui
 	if err != nil {
 		return nil, 0, err
 	}
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers == 1 || len(outputs) < 256 {
+		var notes []*AuditedNote
+		var total uint64
+		for _, rec := range outputs {
+			an, ok, err := vk.decryptWithKey(dk, rec)
+			if err != nil {
+				return nil, 0, err
+			}
+			if ok {
+				notes = append(notes, an)
+				total += an.Value
+			}
+		}
+		return notes, total, nil
+	}
+
+	if workers > len(outputs)/64 {
+		workers = len(outputs) / 64
+	}
+	if workers < 2 {
+		workers = 2
+	}
+	perWorker := make([][]*AuditedNote, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	chunk := (len(outputs) + workers - 1) / workers
+	for wi := 0; wi < workers; wi++ {
+		lo := wi * chunk
+		if lo >= len(outputs) {
+			break
+		}
+		hi := lo + chunk
+		if hi > len(outputs) {
+			hi = len(outputs)
+		}
+		wg.Add(1)
+		go func(idx, from, to int) {
+			defer wg.Done()
+			local := make([]*AuditedNote, 0)
+			for i := from; i < to; i++ {
+				an, ok, err := vk.decryptWithKey(dk, outputs[i])
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				if ok {
+					local = append(local, an)
+				}
+			}
+			perWorker[idx] = local
+		}(wi, lo, hi)
+	}
+	wg.Wait()
+	for _, e := range errs {
+		if e != nil {
+			return nil, 0, e
+		}
+	}
 	var notes []*AuditedNote
 	var total uint64
-	for _, rec := range outputs {
-		an, ok, err := vk.decryptWithKey(dk, rec)
-		if err != nil {
-			return nil, 0, err
-		}
-		if ok {
+	for _, part := range perWorker {
+		for _, an := range part {
 			notes = append(notes, an)
 			total += an.Value
 		}
