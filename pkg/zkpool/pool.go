@@ -957,6 +957,12 @@ func (p *ZKPool) SnapshotTree() (*stark.PoseidonTree, stark.Digest) {
 	return cp, cp.Root()
 }
 
+func (p *ZKPool) OutputCount() uint64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return uint64(len(p.outputs))
+}
+
 func (p *ZKPool) OutputsSince(start uint64) []ZKOutputRecord {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

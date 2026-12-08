@@ -65,6 +65,7 @@ type Daemon struct {
 	staking    *staking.Registry
 	swaps      *swap.Registry
 	faucet     *faucetLimiter
+	events     *eventHub
 	net        *p2p.Node
 	httpSrv    *http.Server
 	bft        *bftState
@@ -330,6 +331,7 @@ func Start(cfg Config) (*Daemon, error) {
 		hasCheckpoint:        diskState != nil,
 		lastCheckpointHeight: baseCheckpointHeight,
 		faucet:         faucet,
+		events:         newEventHub(),
 		bft:            bft,
 		mempool:        make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
 		recentTxs:      make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
@@ -495,6 +497,7 @@ func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, pen
 		d.mempool[id] = tx
 	}
 	d.mu.Unlock()
+	d.publishMempoolTxEvent(tx)
 	d.wakeBFT()
 	return true, 0, ""
 }
@@ -659,6 +662,7 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 		}
 	}
 	d.persistBlock(b)
+	d.publishBlockEvent(b)
 }
 
 func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
@@ -795,6 +799,7 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 	d.mempool[id] = tx
 	d.mu.Unlock()
 	_ = d.net.SubmitZKTxDandelion(tx)
+	d.publishMempoolTxEvent(tx)
 	d.wakeBFT()
 	return nil
 }
@@ -970,6 +975,9 @@ func (d *Daemon) Stop() {
 	d.stopOnce.Do(func() {
 		d.cancel()
 		d.wg.Wait()
+		if d.events != nil {
+			d.events.Close()
+		}
 		if d.httpSrv != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = d.httpSrv.Shutdown(ctx)

@@ -440,6 +440,7 @@
       <div class="tabs no-print">
         <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
         <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
+        <button class="tab-btn" data-tab="pos" onclick="switchTab('pos')">🏪 Merchant POS</button>
         <button class="tab-btn" data-tab="audit" onclick="switchTab('audit')">Audit &amp; Proofs</button>
         <button class="tab-btn" data-tab="stake" onclick="switchTab('stake')">Stake &amp; Earn</button>
         <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (ETH / USD / XMR / ZEC)</button>
@@ -457,6 +458,7 @@
               <div class="muted">Gzipped compact outputs are synced incrementally and decrypted locally via 1-byte ViewTag + ML-KEM-1024.</div>
             </div>
             <div class="inline-row">
+              <span id="live-sse-pill" class="pill hidden">Live SSE</span>
               <button id="btn-faucet" class="btn btn-emerald btn-sm hidden" onclick="claimTestnetFaucet()">🚰 Claim 10 Free Testnet QTP</button>
               <button id="btn-sync" class="btn btn-primary btn-sm" onclick="syncChainState()">↻ Sync Shielded Notes</button>
               <button id="btn-rescan" class="btn btn-secondary btn-sm" title="Rescan all chain outputs from block #0" onclick="forceFullRescan()">Full Rescan</button>
@@ -656,6 +658,104 @@
           <div class="inline-row">
             <button id="btn-send" class="btn btn-emerald" onclick="doSendPrivateTx()">Prove 128-bit zk-STARK &amp; Broadcast Privately</button>
             <button id="btn-send-cancel" class="btn btn-danger btn-sm hidden" onclick="cancelSendBatch()">Stop Remaining Chunks</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2.05: MERCHANT POS MODE (REAL-TIME SSE CHECKOUT TERMINAL) -->
+      <section id="tab-pos" class="hidden no-print">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🏪 Merchant POS Mode (Real-Time SSE · ~2s BFT Finality)</h2>
+              <div class="muted">Zero-polling retail checkout terminal. Incoming shielded payments are pushed live over Server-Sent Events and decrypted locally with your ViewKey (never sent to any server).</div>
+            </div>
+            <div class="inline-row">
+              <span id="pos-sse-pill" class="pill">Connecting SSE…</span>
+              <button id="btn-pos-sound" class="btn btn-secondary btn-sm" onclick="togglePOSSound()">🔔 Chime: ON</button>
+            </div>
+          </div>
+
+          <div id="pos-builder">
+            <div class="grid-2">
+              <div class="form-row">
+                <label class="field-label">Charge Amount (QTP)</label>
+                <input id="pos-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 10" />
+                <div class="inline-row" style="margin-top:8px;">
+                  <button class="btn btn-secondary btn-sm" onclick="setPOSPresetAmount(1)">1 QTP</button>
+                  <button class="btn btn-secondary btn-sm" onclick="setPOSPresetAmount(5)">5 QTP</button>
+                  <button class="btn btn-secondary btn-sm" onclick="setPOSPresetAmount(10)">10 QTP</button>
+                  <button class="btn btn-secondary btn-sm" onclick="setPOSPresetAmount(25)">25 QTP</button>
+                  <button class="btn btn-secondary btn-sm" onclick="setPOSPresetAmount(100)">100 QTP</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Item / Store Note (Optional — encrypted in ML-KEM-1024 memo)</label>
+                <input id="pos-item" type="text" maxlength="80" placeholder="e.g. Espresso / Table #4" />
+                <div class="muted" style="font-size:12px; margin-top:6px;">Each sale gets a unique encrypted Order ID (<span class="mono">POS-XXXX</span>) so parallel checkouts match cleanly, including multi-tx Auto-Split payments!</div>
+              </div>
+            </div>
+            <div id="pos-error" class="banner banner-err hidden"></div>
+            <button class="btn btn-emerald" onclick="startPOSCheckout()">⚡ Launch POS Checkout</button>
+          </div>
+
+          <div id="pos-terminal" class="hidden" style="background:var(--bg-elev); border:1px solid var(--border); border-radius:14px; padding:22px; text-align:center;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+              <span id="pos-state-badge" class="pill pill-cyan"><span class="dot"></span> Waiting for Payment…</span>
+              <span class="mono muted" style="font-size:12.5px;">Order <strong id="pos-order-ref" style="color:var(--text);">POS-0000</strong> · Elapsed: <strong id="pos-timer" style="color:var(--cyan);">0.0s</strong></span>
+            </div>
+
+            <div id="pos-big-icon" style="font-size:44px; line-height:1.1; margin-bottom:6px;">💳</div>
+            <div id="pos-big-amount" class="mono" style="font-size:34px; font-weight:800; color:var(--text); letter-spacing:-0.02em;">0 QTP</div>
+            <div id="pos-big-sub" class="muted" style="font-size:13.5px; margin-top:4px; margin-bottom:16px;">Share the payment link or URI below — confirmation lights up automatically!</div>
+
+            <div id="pos-progress-wrap" class="hidden" style="max-width:520px; margin:0 auto 16px auto; text-align:left;">
+              <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
+                <span id="pos-progress-text" class="mono" style="color:var(--cyan);">Receiving…</span>
+                <span id="pos-progress-pct" class="mono muted">0%</span>
+              </div>
+              <div style="height:8px; background:var(--card); border:1px solid var(--border); border-radius:999px; overflow:hidden;">
+                <div id="pos-progress-bar" style="height:100%; width:0%; background:linear-gradient(90deg, var(--cyan), var(--emerald)); transition:width 0.18s ease;"></div>
+              </div>
+            </div>
+
+            <div id="pos-pay-controls">
+              <div class="inline-row" style="justify-content:center; margin-bottom:12px;">
+                <button class="btn btn-primary btn-sm" onclick="copyPOSURI()">Copy <span class="mono">quantapay:</span> URI</button>
+                <button class="btn btn-secondary btn-sm" onclick="copyPOSPayLink()">Copy Customer Pay Link</button>
+                <button class="btn btn-secondary btn-sm" onclick="openPOSPayLink()">Open Customer Pay Tab ↗</button>
+              </div>
+              <div id="pos-uri-box" class="code-box" style="max-height:66px; overflow:auto; font-size:11px; text-align:left; max-width:740px; margin:0 auto 14px auto;"></div>
+              <button class="btn btn-danger btn-sm" onclick="cancelPOSCheckout()">Cancel Checkout</button>
+            </div>
+
+            <div id="pos-confirmed-box" class="hidden" style="max-width:620px; margin:12px auto 0 auto;">
+              <div id="pos-confirmed-details" class="banner banner-ok" style="text-align:left; font-size:13px;"></div>
+              <button class="btn btn-emerald" onclick="resetPOSCheckout()">+ Start New Sale</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Shift POS Sales History</h3>
+            <span id="pos-shift-total" class="pill pill-emerald">0 sales · 0.0 QTP</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Order Ref</th>
+                  <th>Amount</th>
+                  <th>Block</th>
+                  <th>Finality</th>
+                </tr>
+              </thead>
+              <tbody id="pos-history-tbody">
+                <tr><td colspan="5" class="muted">No completed POS sales yet in this session.</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -1397,6 +1497,13 @@
       autoConsolidateEnabled: localStorage.getItem('quantapay_auto_consolidate_v1') !== 'off',
       autoConsolidateTimer: null,
       autoConsolidateDoneTxs: 0,
+      sseSource: null,
+      sseConnected: false,
+      sseQueue: Promise.resolve(),
+      posActive: null,
+      posTimer: null,
+      posSoundEnabled: localStorage.getItem('quantapay_pos_sound_v1') !== 'off',
+      posSales: [],
       syncInFlight: false,
       syncCancelToken: 0,
       generatedShares: [],
@@ -1803,7 +1910,9 @@
       switchTab('overview');
       applyPendingDeepLinkPayment();
       resetAutoLock();
+      updatePOSSoundButton();
       syncChainState({ birthdaySkip: isBrandNewWallet });
+      connectLiveSSE();
     }
 
     async function doCreateWallet() {
@@ -1875,6 +1984,8 @@
       clearTimeout(state.autoConsolidateTimer);
       state.autoConsolidateTimer = null;
       state.autoConsolidateDoneTxs = 0;
+      disconnectLiveSSE();
+      cancelPOSCheckout(true);
       document.getElementById('sync-progress-wrap')?.classList.add('hidden');
       document.getElementById('send-split-preview')?.classList.add('hidden');
       document.getElementById('send-progress-wrap')?.classList.add('hidden');
@@ -2034,7 +2145,7 @@
 
     // ---------- Tabs ----------
     function switchTab(name) {
-      ['overview', 'send', 'audit', 'stake', 'swap', 'recovery', 'vault', 'security'].forEach(t => {
+      ['overview', 'send', 'pos', 'audit', 'stake', 'swap', 'recovery', 'vault', 'security'].forEach(t => {
         document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== name);
       });
       document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -3073,6 +3184,7 @@
         }
 
         // Incremental page-by-page + 200-output micro-sliced WASM scanning (NEVER freezes browser UI!)
+        const newlyDiscoveredInSync = [];
         let since = state.scannedUntil || 0;
         let preferCompact = true;
         let scannedInRun = 0;
@@ -3110,6 +3222,7 @@
             const slice = items.slice(off, off + WASM_SCAN_SLICE_SIZE);
             const scan = await wasmCallAsync('scanOutputs', state.wallet.seed_hex, JSON.stringify(slice));
             for (const n of (scan.notes || [])) {
+              if (!state.ownedNotesByLeaf[n.leaf_index]) newlyDiscoveredInSync.push(n);
               state.ownedNotesByLeaf[n.leaf_index] = n;
             }
             scannedInRun += slice.length;
@@ -3179,46 +3292,9 @@
 
         // Persist AES-256-GCM encrypted scan cursor so next reload/unlock is instant (0.05s)!
         await saveEncryptedScanCache();
-
-        document.getElementById('stat-balance').textContent = formatQTP(balAtomic);
-        document.getElementById('stat-atomic').textContent = `${balAtomic.toLocaleString()} atomic units`;
-        document.getElementById('stat-notes').textContent = unspent.length.toLocaleString();
-        document.getElementById('stat-scanned').textContent =
-          `${state.scannedUntil.toLocaleString()} outputs (${usedCompact ? 'compact gzip' : 'legacy'})`;
-        document.getElementById('stat-height').textContent = `#${height.toLocaleString()}`;
-        document.getElementById('stat-root').textContent = `Root: ${root ? root.slice(0, 14) + '…' : '—'}`;
-        document.getElementById('stat-fee').textContent = formatQTP(minFee);
-        document.getElementById('stat-rpc-short').textContent = base.replace(/^https?:\/\//, '');
-        document.getElementById('send-avail-label').textContent = formatQTP(balAtomic);
-        document.getElementById('send-fee-label').textContent = formatQTP(minFee);
-        document.getElementById('notes-count-pill').textContent = `${unspent.length.toLocaleString()} unspent`;
-        document.getElementById('btn-toggle-consolidate')?.classList.toggle('hidden', unspent.length < 2);
-        const autoBtn = document.getElementById('btn-auto-consolidate-toggle');
-        if (autoBtn) {
-          autoBtn.classList.toggle('hidden', unspent.length < 2);
-          autoBtn.textContent = `Auto-Merge: ${state.autoConsolidateEnabled ? 'ON' : 'OFF'}`;
-        }
-        updateSendSplitPreview();
-        updateConsolidatePreview();
-        scheduleAutoConsolidate();
-
-        const tbody = document.getElementById('notes-tbody');
-        if (unspent.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="4" class="muted">No unspent shielded notes yet. Copy your <span class="mono">qtpzk1...</span> address above to receive private QTP.</td></tr>`;
-        } else {
-          const MAX_SHOW = 100;
-          const displayNotes = unspent.slice().reverse().slice(0, MAX_SHOW);
-          const extraRow = unspent.length > MAX_SHOW
-            ? `<tr><td colspan="4" class="muted" style="text-align:center;">Showing newest ${MAX_SHOW} of ${unspent.length.toLocaleString()} unspent shielded notes (full balance included above).</td></tr>`
-            : '';
-          tbody.innerHTML = displayNotes.map(n => `
-            <tr>
-              <td class="mono">#${n.leaf_index}</td>
-              <td class="mono" style="color:var(--emerald);font-weight:600;">${n.value_qtp}</td>
-              <td>${escapeHtml(n.memo || '—')}</td>
-              <td class="mono muted">${n.nullifier_hex.slice(0, 16)}…</td>
-            </tr>
-          `).join('') + extraRow;
+        renderWalletStateUI();
+        if (newlyDiscoveredInSync.length > 0 && state.posActive && state.posActive.status !== 'confirmed') {
+          posHandleIncomingNotes(newlyDiscoveredInSync, { confirmed: true, height });
         }
       } catch (e) {
         errEl.textContent = `Sync failed (${state.rpcUrl}): ${e.message}. If using offline mode with no internet, key generation & Shamir recovery still work 100% offline.`;
@@ -3231,6 +3307,463 @@
           btn.textContent = '↻ Sync Shielded Notes';
         }
       }
+    }
+
+    function renderWalletStateUI() {
+      if (!state.wallet) return;
+      const base = state.rpcUrl.replace(/\/+$/, '');
+      const unspent = state.unspentNotes || [];
+      const balAtomic = state.balanceAtomic || 0;
+      const height = state.lastHeight || 0;
+      const root = state.lastRoot || '';
+      const minFee = state.minTxFee || 10000;
+
+      document.getElementById('stat-balance').textContent = formatQTP(balAtomic);
+      document.getElementById('stat-atomic').textContent = `${balAtomic.toLocaleString()} atomic units`;
+      document.getElementById('stat-notes').textContent = unspent.length.toLocaleString();
+      document.getElementById('stat-scanned').textContent =
+        `${state.scannedUntil.toLocaleString()} outputs (${state.compactMode ? 'compact gzip' : 'legacy'})`;
+      document.getElementById('stat-height').textContent = `#${height.toLocaleString()}`;
+      document.getElementById('stat-root').textContent = `Root: ${root ? root.slice(0, 14) + '…' : '—'}`;
+      document.getElementById('stat-fee').textContent = formatQTP(minFee);
+      document.getElementById('stat-rpc-short').textContent = base.replace(/^https?:\/\//, '');
+      document.getElementById('send-avail-label').textContent = formatQTP(balAtomic);
+      document.getElementById('send-fee-label').textContent = formatQTP(minFee);
+      document.getElementById('notes-count-pill').textContent = `${unspent.length.toLocaleString()} unspent`;
+      document.getElementById('btn-toggle-consolidate')?.classList.toggle('hidden', unspent.length < 2);
+      const autoBtn = document.getElementById('btn-auto-consolidate-toggle');
+      if (autoBtn) {
+        autoBtn.classList.toggle('hidden', unspent.length < 2);
+        autoBtn.textContent = `Auto-Merge: ${state.autoConsolidateEnabled ? 'ON' : 'OFF'}`;
+      }
+      updateSendSplitPreview();
+      updateConsolidatePreview();
+      scheduleAutoConsolidate();
+
+      const tbody = document.getElementById('notes-tbody');
+      if (unspent.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" class="muted">No unspent shielded notes yet. Copy your <span class="mono">qtpzk1...</span> address above to receive private QTP.</td></tr>`;
+      } else {
+        const MAX_SHOW = 100;
+        const displayNotes = unspent.slice().reverse().slice(0, MAX_SHOW);
+        const extraRow = unspent.length > MAX_SHOW
+          ? `<tr><td colspan="4" class="muted" style="text-align:center;">Showing newest ${MAX_SHOW} of ${unspent.length.toLocaleString()} unspent shielded notes (full balance included above).</td></tr>`
+          : '';
+        tbody.innerHTML = displayNotes.map(n => `
+          <tr>
+            <td class="mono">#${n.leaf_index}</td>
+            <td class="mono" style="color:var(--emerald);font-weight:600;">${n.value_qtp}</td>
+            <td>${escapeHtml(n.memo || '—')}</td>
+            <td class="mono muted">${n.nullifier_hex.slice(0, 16)}…</td>
+          </tr>
+        `).join('') + extraRow;
+      }
+    }
+
+    // ---------- Phase 9.3: Zero-Leak Real-Time SSE Push & Merchant POS Terminal ----------
+    function updateSSEStatusPills(connected, label) {
+      const p1 = document.getElementById('live-sse-pill');
+      const p2 = document.getElementById('pos-sse-pill');
+      [p1, p2].forEach(el => {
+        if (!el) return;
+        if (!state.wallet || state.offlineEmbedded) {
+          el.classList.add('hidden');
+          return;
+        }
+        el.classList.remove('hidden');
+        el.className = connected ? 'pill pill-emerald' : 'pill pill-amber';
+        el.innerHTML = `<span class="dot"></span> ${escapeHtml(label)}`;
+      });
+    }
+
+    function disconnectLiveSSE() {
+      if (state.sseSource) {
+        try { state.sseSource.close(); } catch {}
+        state.sseSource = null;
+      }
+      state.sseConnected = false;
+      document.getElementById('live-sse-pill')?.classList.add('hidden');
+    }
+
+    function connectLiveSSE() {
+      disconnectLiveSSE();
+      if (!state.wallet || state.offlineEmbedded || typeof EventSource === 'undefined') return;
+      const base = state.rpcUrl.replace(/\/+$/, '');
+      updateSSEStatusPills(false, 'Connecting Live SSE…');
+      try {
+        const es = new EventSource(`${base}/api/events`);
+        state.sseSource = es;
+
+        es.addEventListener('connected', (ev) => {
+          if (state.sseSource !== es || !state.wallet) return;
+          state.sseConnected = true;
+          try {
+            const d = JSON.parse(ev.data || '{}');
+            const h = d.height || state.lastHeight || 0;
+            updateSSEStatusPills(true, h > 0 ? `Live SSE · #${h.toLocaleString()}` : 'Live SSE');
+          } catch {
+            updateSSEStatusPills(true, 'Live SSE');
+          }
+        });
+
+        es.addEventListener('mempool_tx', (ev) => {
+          if (state.sseSource !== es || !state.wallet) return;
+          let payload;
+          try { payload = JSON.parse(ev.data || '{}'); } catch { return; }
+          state.sseQueue = state.sseQueue.then(() => handleSSEMempoolEvent(payload)).catch(() => {});
+        });
+
+        es.addEventListener('block', (ev) => {
+          if (state.sseSource !== es || !state.wallet) return;
+          state.sseConnected = true;
+          let payload;
+          try { payload = JSON.parse(ev.data || '{}'); } catch { return; }
+          state.sseQueue = state.sseQueue.then(() => handleSSEBlockEvent(payload)).catch(() => {});
+        });
+
+        es.onerror = () => {
+          if (state.sseSource !== es || !state.wallet) return;
+          state.sseConnected = false;
+          updateSSEStatusPills(false, 'Reconnecting SSE…');
+        };
+      } catch {
+        updateSSEStatusPills(false, 'SSE Unavailable');
+      }
+    }
+
+    async function handleSSEMempoolEvent(ev) {
+      if (!state.wallet || !ev || !Array.isArray(ev.outputs) || ev.outputs.length === 0) return;
+      const scan = await wasmCallAsync('scanOutputs', state.wallet.seed_hex, JSON.stringify(ev.outputs));
+      const matched = (scan.notes || []).filter(n => n && n.value_atomic > 0);
+      if (matched.length === 0) return;
+      const sum = matched.reduce((acc, n) => acc + n.value_atomic, 0);
+      if (state.posActive && state.posActive.status !== 'confirmed') {
+        posHandleIncomingNotes(matched, { confirmed: false, sighash: ev.sighash || '' });
+      } else {
+        showToast(`⚡ Incoming ${formatQTP(sum)} detected in mempool (finalizing in ~1.5s)…`);
+      }
+    }
+
+    async function handleSSEBlockEvent(ev) {
+      if (!state.wallet || !ev || !ev.height) return;
+      updateSSEStatusPills(true, `Live SSE · #${Number(ev.height).toLocaleString()}`);
+      if (state.syncInFlight) return;
+
+      const outs = Array.isArray(ev.outputs) ? ev.outputs : [];
+      if (outs.length > 0 && state.scannedUntil > 0 && outs[0].i > state.scannedUntil) {
+        // Missed one or more blocks (e.g. tab slept) — catch up cleanly via incremental compact sync.
+        await syncChainState();
+        return;
+      }
+
+      const freshOuts = outs.filter(o => o && o.i >= state.scannedUntil);
+      let newlyDecrypted = [];
+      if (freshOuts.length > 0) {
+        const scan = await wasmCallAsync('scanOutputs', state.wallet.seed_hex, JSON.stringify(freshOuts));
+        newlyDecrypted = (scan.notes || []).filter(n => n && !state.ownedNotesByLeaf[n.leaf_index]);
+        for (const n of (scan.notes || [])) {
+          state.ownedNotesByLeaf[n.leaf_index] = n;
+        }
+      }
+      if (ev.next_leaf_index && ev.next_leaf_index > state.scannedUntil) {
+        state.scannedUntil = ev.next_leaf_index;
+      } else if (outs.length > 0) {
+        const lastIdx = outs[outs.length - 1].i + 1;
+        if (lastIdx > state.scannedUntil) state.scannedUntil = lastIdx;
+      }
+
+      const spentSet = new Set(state.spentNullifiers || []);
+      let spentChanged = false;
+      for (const nf of (ev.spent_nullifiers || [])) {
+        if (nf && !spentSet.has(nf)) {
+          spentSet.add(nf);
+          spentChanged = true;
+        }
+      }
+
+      state.lastHeight = Math.max(state.lastHeight || 0, ev.height);
+      if (ev.state_root) state.lastRoot = ev.state_root;
+      if (ev.min_tx_fee) state.minTxFee = ev.min_tx_fee;
+
+      if (newlyDecrypted.length > 0 || spentChanged) {
+        const allOwned = Object.values(state.ownedNotesByLeaf).sort((a, b) => a.leaf_index - b.leaf_index);
+        for (const n of allOwned) {
+          if (spentSet.has(n.nullifier_hex)) state.pendingSpentLeaves.delete(n.leaf_index);
+        }
+        state.spentNullifiers = Array.from(spentSet);
+        state.unspentNotes = allOwned.filter(n => !spentSet.has(n.nullifier_hex));
+        state.balanceAtomic = state.unspentNotes.reduce((acc, n) => acc + n.value_atomic, 0);
+        renderWalletStateUI();
+        saveEncryptedScanCache();
+
+        if (newlyDecrypted.length > 0) {
+          const addedAtomic = newlyDecrypted.reduce((acc, n) => acc + n.value_atomic, 0);
+          const isOnlySystem = newlyDecrypted.every(n => n.memo === 'zk-founders-stream' || n.memo === 'zk-validator-reward' || (n.memo || '').startsWith('Consolidate '));
+          if (!isOnlySystem) {
+            showToast(`✓ +${formatQTP(addedAtomic)} received & finalized (Block #${ev.height.toLocaleString()})!`);
+          }
+          posHandleIncomingNotes(newlyDecrypted, { confirmed: true, height: ev.height });
+        }
+      } else {
+        document.getElementById('stat-height').textContent = `#${state.lastHeight.toLocaleString()}`;
+        if (state.lastRoot) document.getElementById('stat-root').textContent = `Root: ${state.lastRoot.slice(0, 14)}…`;
+        document.getElementById('stat-scanned').textContent =
+          `${state.scannedUntil.toLocaleString()} outputs (${state.compactMode ? 'compact gzip' : 'legacy'})`;
+      }
+    }
+
+    function playPOSChime() {
+      if (!state.posSoundEnabled) return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const notes = [523.25, 659.25, 783.99, 1046.5]; // C5-E5-G5-C6 crisp retail confirmation triad
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.065);
+          gain.gain.setValueAtTime(0.001, now + idx * 0.065);
+          gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.065 + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + idx * 0.065 + 0.24);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.065);
+          osc.stop(now + idx * 0.065 + 0.26);
+        });
+        setTimeout(() => { try { ctx.close(); } catch {} }, 800);
+      } catch {}
+    }
+
+    function updatePOSSoundButton() {
+      const btn = document.getElementById('btn-pos-sound');
+      if (btn) btn.textContent = `🔔 Chime: ${state.posSoundEnabled ? 'ON' : 'OFF'}`;
+    }
+
+    function togglePOSSound() {
+      state.posSoundEnabled = !state.posSoundEnabled;
+      localStorage.setItem('quantapay_pos_sound_v1', state.posSoundEnabled ? 'on' : 'off');
+      updatePOSSoundButton();
+      if (state.posSoundEnabled) playPOSChime();
+    }
+
+    function setPOSPresetAmount(qtp) {
+      document.getElementById('pos-amount').value = String(qtp);
+    }
+
+    function generatePOSOrderRef() {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const rnd = new Uint8Array(4);
+      crypto.getRandomValues(rnd);
+      let code = '';
+      for (let i = 0; i < 4; i++) code += alphabet[rnd[i] % alphabet.length];
+      return `POS-${code}`;
+    }
+
+    function startPOSCheckout() {
+      const errEl = document.getElementById('pos-error');
+      errEl.classList.add('hidden');
+      try {
+        if (!state.wallet) throw new Error('Unlock wallet first');
+        const amtFloat = parseFloat(document.getElementById('pos-amount').value);
+        if (!(amtFloat > 0)) throw new Error('Enter a valid charge amount in QTP');
+        const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
+        const itemLabel = (document.getElementById('pos-item').value || '').trim();
+        const orderRef = generatePOSOrderRef();
+        const fullMemo = itemLabel ? `${itemLabel} [${orderRef}]` : orderRef;
+
+        const uriRes = wasmCall('formatPaymentURI', state.wallet.address, String(amountAtomic), fullMemo);
+        const baseOrigin = window.location.protocol.startsWith('http')
+          ? `${window.location.origin}${window.location.pathname}`
+          : 'https://wallet.quantapay.org/';
+        const payLink = `${baseOrigin}#pay=${encodeURIComponent(uriRes.uri)}`;
+
+        clearInterval(state.posTimer);
+        state.posActive = {
+          orderRef,
+          itemLabel,
+          fullMemo,
+          expectedAtomic: amountAtomic,
+          mempoolAtomic: 0,
+          confirmedAtomic: 0,
+          confirmedLeaves: new Set(),
+          mempoolSigHashes: new Set(),
+          uri: uriRes.uri,
+          payLink,
+          startedAt: Date.now(),
+          detectedAt: 0,
+          status: 'waiting',
+        };
+
+        document.getElementById('pos-builder').classList.add('hidden');
+        document.getElementById('pos-terminal').classList.remove('hidden');
+        document.getElementById('pos-pay-controls').classList.remove('hidden');
+        document.getElementById('pos-confirmed-box').classList.add('hidden');
+        document.getElementById('pos-progress-wrap').classList.add('hidden');
+        document.getElementById('pos-state-badge').className = 'pill pill-cyan';
+        document.getElementById('pos-state-badge').innerHTML = '<span class="dot"></span> Waiting for Payment…';
+        document.getElementById('pos-order-ref').textContent = orderRef;
+        document.getElementById('pos-big-icon').textContent = '💳';
+        document.getElementById('pos-big-amount').textContent = formatQTP(amountAtomic);
+        document.getElementById('pos-big-sub').textContent =
+          itemLabel ? `${itemLabel} · Ready for private 128-bit zk-STARK payment` : 'Share the payment link or URI below — confirmation lights up automatically!';
+        document.getElementById('pos-uri-box').textContent = uriRes.uri;
+        document.getElementById('pos-timer').textContent = '0.0s';
+
+        if (!state.sseConnected) connectLiveSSE();
+        state.posTimer = setInterval(() => {
+          if (!state.posActive || state.posActive.status === 'confirmed') return;
+          const sec = ((Date.now() - state.posActive.startedAt) / 1000).toFixed(1);
+          document.getElementById('pos-timer').textContent = `${sec}s`;
+        }, 100);
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    function noteMatchesPOS(note, pos) {
+      if (!note || !pos || !(note.value_atomic > 0)) return false;
+      const memo = (note.memo || '').trim();
+      if (memo === 'zk-founders-stream' || memo === 'zk-validator-reward' || memo.startsWith('Consolidate ')) {
+        return false;
+      }
+      if (memo.includes(pos.orderRef)) return true;
+      // Also accept blank-memo direct transfers sent while checkout is actively listening.
+      if (memo === '') return true;
+      return false;
+    }
+
+    function posHandleIncomingNotes(notes, meta) {
+      const pos = state.posActive;
+      if (!pos || pos.status === 'confirmed') return;
+      const matching = (notes || []).filter(n => noteMatchesPOS(n, pos));
+      if (matching.length === 0) return;
+
+      if (!meta.confirmed) {
+        const key = meta.sighash || JSON.stringify(matching.map(m => m.commitment));
+        if (pos.mempoolSigHashes.has(key)) return;
+        pos.mempoolSigHashes.add(key);
+        const add = matching.reduce((acc, n) => acc + n.value_atomic, 0);
+        pos.mempoolAtomic += add;
+        if (!pos.detectedAt) pos.detectedAt = Date.now();
+        pos.status = 'mempool';
+
+        document.getElementById('pos-state-badge').className = 'pill pill-amber';
+        document.getElementById('pos-state-badge').innerHTML = '<span class="dot"></span> ⚡ Payment Detected (128-bit zk-STARK Verified — Finalizing…)';
+        document.getElementById('pos-big-icon').textContent = '⚡';
+        document.getElementById('pos-big-sub').textContent =
+          `Verified ${formatQTP(pos.mempoolAtomic)} in mempool — locking ML-DSA-65 BFT finality (~1.5s)…`;
+        const pct = Math.min(99, Math.round((pos.mempoolAtomic / pos.expectedAtomic) * 100));
+        document.getElementById('pos-progress-wrap').classList.remove('hidden');
+        document.getElementById('pos-progress-text').textContent =
+          `Mempool verified: ${formatQTP(pos.mempoolAtomic)} / ${formatQTP(pos.expectedAtomic)}`;
+        document.getElementById('pos-progress-pct').textContent = `${pct}%`;
+        document.getElementById('pos-progress-bar').style.width = `${pct}%`;
+        return;
+      }
+
+      // Confirmed finalized on-chain block!
+      let addedNow = 0;
+      for (const n of matching) {
+        if (pos.confirmedLeaves.has(n.leaf_index)) continue;
+        pos.confirmedLeaves.add(n.leaf_index);
+        pos.confirmedAtomic += n.value_atomic;
+        addedNow += n.value_atomic;
+      }
+      if (addedNow <= 0) return;
+
+      const pct = Math.min(100, Math.round((pos.confirmedAtomic / pos.expectedAtomic) * 100));
+      document.getElementById('pos-progress-wrap').classList.remove('hidden');
+      document.getElementById('pos-progress-text').textContent =
+        `Confirmed on-chain: ${formatQTP(pos.confirmedAtomic)} / ${formatQTP(pos.expectedAtomic)} (${pos.confirmedLeaves.size} note${pos.confirmedLeaves.size > 1 ? 's' : ''})`;
+      document.getElementById('pos-progress-pct').textContent = `${pct}%`;
+      document.getElementById('pos-progress-bar').style.width = `${pct}%`;
+
+      if (pos.confirmedAtomic >= pos.expectedAtomic) {
+        pos.status = 'confirmed';
+        clearInterval(state.posTimer);
+        const totalSec = ((Date.now() - pos.startedAt) / 1000).toFixed(1);
+        const finalitySec = pos.detectedAt ? `${((Date.now() - pos.detectedAt) / 1000).toFixed(1)}s BFT` : `${totalSec}s`;
+
+        document.getElementById('pos-state-badge').className = 'pill pill-emerald';
+        document.getElementById('pos-state-badge').innerHTML = '<span class="dot"></span> ✓ PAID &amp; FINALIZED ON-CHAIN';
+        document.getElementById('pos-big-icon').textContent = '✅';
+        document.getElementById('pos-big-amount').textContent = formatQTP(pos.confirmedAtomic);
+        document.getElementById('pos-big-sub').textContent =
+          `Payment cryptographically finalized in Block #${Number(meta.height || state.lastHeight).toLocaleString()} (${finalitySec})!`;
+        document.getElementById('pos-pay-controls').classList.add('hidden');
+        document.getElementById('pos-confirmed-details').innerHTML = `
+          <strong>✓ Payment Confirmed — Zero Chargeback Risk (BFT Finalized)</strong><br/>
+          <span class="mono" style="font-size:12px;">
+            Order: ${escapeHtml(pos.fullMemo)}<br/>
+            Received: <strong style="color:var(--emerald);">${formatQTP(pos.confirmedAtomic)}</strong> (Expected: ${formatQTP(pos.expectedAtomic)})<br/>
+            Block: #${Number(meta.height || state.lastHeight).toLocaleString()} · Notes: ${Array.from(pos.confirmedLeaves).map(l => '#' + l).join(', ')} · Finality: ${escapeHtml(finalitySec)}
+          </span>
+        `;
+        document.getElementById('pos-confirmed-box').classList.remove('hidden');
+
+        state.posSales.unshift({
+          time: new Date().toLocaleTimeString(),
+          orderRef: pos.fullMemo,
+          amountAtomic: pos.confirmedAtomic,
+          height: meta.height || state.lastHeight,
+          finality: finalitySec,
+        });
+        renderPOSSalesHistory();
+        playPOSChime();
+      }
+    }
+
+    function renderPOSSalesHistory() {
+      const tbody = document.getElementById('pos-history-tbody');
+      const pill = document.getElementById('pos-shift-total');
+      if (!tbody || !pill) return;
+      const sales = state.posSales || [];
+      const sumAtomic = sales.reduce((acc, s) => acc + s.amountAtomic, 0);
+      pill.textContent = `${sales.length} sale${sales.length === 1 ? '' : 's'} · ${formatQTP(sumAtomic)}`;
+      if (sales.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted">No completed POS sales yet in this session.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = sales.map(s => `
+        <tr>
+          <td class="mono muted">${escapeHtml(s.time)}</td>
+          <td>${escapeHtml(s.orderRef)}</td>
+          <td class="mono" style="color:var(--emerald);font-weight:600;">${formatQTP(s.amountAtomic)}</td>
+          <td class="mono">#${Number(s.height).toLocaleString()}</td>
+          <td class="mono">${escapeHtml(s.finality)}</td>
+        </tr>
+      `).join('');
+    }
+
+    function cancelPOSCheckout(silent = false) {
+      clearInterval(state.posTimer);
+      state.posTimer = null;
+      state.posActive = null;
+      document.getElementById('pos-terminal')?.classList.add('hidden');
+      document.getElementById('pos-builder')?.classList.remove('hidden');
+      if (!silent) showToast('POS checkout canceled.');
+    }
+
+    function resetPOSCheckout() {
+      cancelPOSCheckout(true);
+      document.getElementById('pos-amount').value = '';
+      document.getElementById('pos-item').value = '';
+    }
+
+    function copyPOSURI() {
+      if (state.posActive) copyText(state.posActive.uri, 'POS quantapay: Payment URI copied!');
+    }
+
+    function copyPOSPayLink() {
+      if (state.posActive) copyText(state.posActive.payLink, 'Customer Web Pay Link copied!');
+    }
+
+    function openPOSPayLink() {
+      if (state.posActive) window.open(state.posActive.payLink, '_blank', 'noopener');
     }
 
     function escapeHtml(s) {
@@ -4568,6 +5101,7 @@
       localStorage.setItem(RPC_STORAGE_KEY, val);
       showToast(`RPC set to ${val}`);
       syncChainState();
+      connectLiveSSE();
     }
 
     function resetDefaultRPC() {
@@ -4582,6 +5116,7 @@
       document.getElementById('rpc-url-input').value = DEFAULT_RPC;
       showToast('RPC reset to explorer.quantapay.org');
       syncChainState();
+      connectLiveSSE();
     }
 
     // Start WASM engine immediately
