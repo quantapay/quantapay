@@ -125,6 +125,7 @@ func (p *Proof) MarshalBinary() ([]byte, error) {
 	for _, rc := range p.FRI.RemainderPoly {
 		writeExt(&buf, rc)
 	}
+	writeU64(&buf, p.FRI.PoWNonce)
 	writeU32(&buf, uint32(len(p.FRI.Queries)))
 	for _, q := range p.FRI.Queries {
 		writeU32(&buf, uint32(len(q.Layers)))
@@ -135,6 +136,17 @@ func (p *Proof) MarshalBinary() ([]byte, error) {
 		}
 	}
 	return buf.Bytes(), nil
+}
+
+// UnmarshalBinary implements encoding.BinaryUnmarshaler so encoding/gob and binary storage
+// engines automatically persist STARK proofs in compact raw binary format.
+func (p *Proof) UnmarshalBinary(raw []byte) error {
+	decoded, err := UnmarshalProofBinary(raw)
+	if err != nil {
+		return err
+	}
+	*p = *decoded
+	return nil
 }
 
 // UnmarshalProofBinary decodes a compact binary wire STARK Proof with strict bounds checks.
@@ -239,6 +251,9 @@ func UnmarshalProofBinary(raw []byte) (*Proof, error) {
 		if p.FRI.RemainderPoly[i], err = readExt(r); err != nil {
 			return nil, err
 		}
+	}
+	if p.FRI.PoWNonce, err = readU64(r); err != nil {
+		return nil, err
 	}
 	nQ, err := readU32(r)
 	if err != nil || nQ > 256 {

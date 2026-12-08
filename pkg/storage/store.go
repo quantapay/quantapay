@@ -1,16 +1,19 @@
-// Package storage implements crash-safe atomic disk persistence for pqpayd nodes
-// (0600 post-quantum node seed + fsync'd atomic rename chain/runtime state snapshots).
+// Package storage implements crash-safe atomic disk persistence for pqpayd nodes:
+//   - 0600 post-quantum node master seed (node.key)
+//   - Compact gzipped binary checkpoints (checkpoint.qtp) with SHA3-256 integrity trailers
+//   - O(1) append-only SHA3-framed Write-Ahead Log (blocks.wal) for per-block & metadata deltas
+//   - Seamless zero-reset auto-migration from legacy state.json
 package storage
 
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"pqpay/pkg/pqcrypto"
 	pqruntime "pqpay/pkg/runtime"
@@ -21,11 +24,16 @@ import (
 )
 
 const (
-	keyFileName   = "node.key"
-	stateFileName = "state.json"
+	keyFileName         = "node.key"
+	checkpointFileName  = "checkpoint.qtp"
+	walFileName         = "blocks.wal"
+	legacyStateFileName = "state.json"
+
+	// DefaultCheckpointInterval compacts blocks.wal into a fresh checkpoint.qtp every 250 blocks.
+	DefaultCheckpointInterval uint64 = 250
 )
 
-// DiskState holds the full persisted node snapshot saved atomically on every finalized block.
+// DiskState holds the full persisted node checkpoint snapshot.
 type DiskState struct {
 	Pool    *zkpool.PoolSnapshot     `json:"pool"`
 	Runtime *pqruntime.RuntimeBundle `json:"runtime"`
@@ -34,9 +42,32 @@ type DiskState struct {
 	Swaps   *swap.Snapshot           `json:"swaps,omitempty"`
 }
 
+// MetaState holds compact non-pool operational metadata persisted via O(1) WAL records
+// so RPC mutations (staking, vaults, swaps, runtime) never rewrite the full shielded output tree.
+type MetaState struct {
+	Runtime *pqruntime.RuntimeBundle
+	Vaults  *vault.Snapshot
+	Staking *staking.Snapshot
+	Swaps   *swap.Snapshot
+}
+
+// StoreStats reports live storage footprint & WAL compaction metrics for observability.
+type StoreStats struct {
+	Engine          string `json:"engine"`
+	CheckpointBytes int64  `json:"checkpoint_bytes"`
+	WALBytes        int64  `json:"wal_bytes"`
+	WALEntries      uint64 `json:"wal_entries"`
+}
+
 // Store manages a node's persistent data directory on disk.
 type Store struct {
 	dir string
+
+	mu              sync.Mutex
+	walFile         *os.File
+	walBytes        int64
+	walEntries      uint64
+	checkpointBytes int64
 }
 
 // Open initializes (or opens) dataDir with restricted permissions (0700).
@@ -47,7 +78,38 @@ func Open(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
 	}
-	return &Store{dir: dataDir}, nil
+	s := &Store{dir: dataDir}
+	if fi, err := os.Stat(filepath.Join(dataDir, checkpointFileName)); err == nil {
+		s.checkpointBytes = fi.Size()
+	}
+	if fi, err := os.Stat(filepath.Join(dataDir, walFileName)); err == nil {
+		s.walBytes = fi.Size()
+	}
+	return s, nil
+}
+
+// Close flushes and closes any open WAL file handle.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.walFile != nil {
+		err := s.walFile.Close()
+		s.walFile = nil
+		return err
+	}
+	return nil
+}
+
+// Stats returns live binary checkpoint and WAL sizes.
+func (s *Store) Stats() StoreStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return StoreStats{
+		Engine:          "binary-checkpoint+wal",
+		CheckpointBytes: s.checkpointBytes,
+		WALBytes:        s.walBytes,
+		WALEntries:      s.walEntries,
+	}
 }
 
 // LoadOrCreateIdentity loads the node's 32-byte master seed from node.key (0600),
@@ -83,33 +145,18 @@ func (s *Store) LoadOrCreateIdentity() (*pqcrypto.Identity, bool, error) {
 	return id, true, nil
 }
 
-// SaveState atomically writes and fsyncs the full node state snapshot.
+// SaveState atomically writes a compact binary checkpoint (checkpoint.qtp) and resets blocks.wal.
 func (s *Store) SaveState(st *DiskState) error {
-	if st == nil {
-		return errors.New("nil DiskState")
-	}
-	raw, err := json.Marshal(st)
-	if err != nil {
-		return fmt.Errorf("encode state: %w", err)
-	}
-	return atomicWriteFile(filepath.Join(s.dir, stateFileName), raw, 0o600)
+	return s.SaveCheckpoint(st)
 }
 
-// LoadState reads the persisted snapshot from disk, returning (nil, nil) on fresh genesis boot.
+// LoadState reads the latest persisted base checkpoint (auto-migrating legacy state.json if present).
 func (s *Store) LoadState() (*DiskState, error) {
-	p := filepath.Join(s.dir, stateFileName)
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	loaded, err := s.LoadStateWithWAL()
+	if err != nil || loaded == nil {
 		return nil, err
 	}
-	var st DiskState
-	if err := json.Unmarshal(raw, &st); err != nil {
-		return nil, fmt.Errorf("decode state %s: %w", p, err)
-	}
-	return &st, nil
+	return loaded.Base, nil
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {

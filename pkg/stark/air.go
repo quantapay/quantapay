@@ -16,12 +16,22 @@ const (
 	// DefaultQuotientDegreeFactor caps deg(Q) < 4*N, so LDE rateInv = 16/4 = 4.
 	DefaultQuotientDegreeFactor = 4
 
-	// DefaultNumQueries = 40 gives 4^(-40) = 2^(-80) FRI query soundness on top of 128-bit F_{p^2} OOD.
-	DefaultNumQueries = 40
+	// DefaultNumQueries = 56 gives 4^(-56) = 2^(-112) FRI query soundness.
+	DefaultNumQueries = 56
+
+	// DefaultFRIPoWBits = 16 adds 16 bits of SHA3-256 Fiat-Shamir PoW grinding before query sampling,
+	// yielding 112 + 16 = 128-bit conjectured FRI soundness matching 128-bit F_{p^2} OOD/DEEP-ALI.
+	DefaultFRIPoWBits = 16
 
 	// DefaultZKBlindingDegree adds > NumQueries + 2 random evaluations on Z_H(x) for perfect zero-knowledge.
-	DefaultZKBlindingDegree = 44
+	DefaultZKBlindingDegree = 60
 )
+
+// SoundnessBits returns the active conjectured FRI + PoW soundness level in bits (128).
+func SoundnessBits() int {
+	rateInv := DefaultBlowupFactor / DefaultQuotientDegreeFactor
+	return DefaultNumQueries*Log2Exact(rateInv) + DefaultFRIPoWBits
+}
 
 // BoundaryConstraint enforces Trace[Col][Row] == Value.
 type BoundaryConstraint struct {

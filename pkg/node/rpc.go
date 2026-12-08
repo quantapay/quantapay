@@ -36,8 +36,11 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/blocks", withPublicCORS(d.handleBlocks))
 	mux.HandleFunc("/api/proposals", withPublicCORS(d.handleProposals))
 
-	// Public cold-wallet / web-wallet light-client endpoints (encrypted outputs & client-proved zk-STARK broadcast).
+	// Public cold-wallet / web-wallet light-client endpoints (encrypted outputs, compact scan, Merkle paths, payment proofs & zk-STARK broadcast).
 	mux.HandleFunc("/api/outputs", withPublicCORS(d.handleOutputs))
+	mux.HandleFunc("/api/outputs/compact", withPublicCORS(d.handleCompactOutputs))
+	mux.HandleFunc("/api/merkle/path", withPublicCORS(d.handleMerklePath))
+	mux.HandleFunc("/api/proof/verify", withPublicCORS(d.handleVerifyPaymentProof))
 	mux.HandleFunc("/api/nullifiers/check", withPublicCORS(d.handleCheckNullifiers))
 	mux.HandleFunc("/api/tx/submit", withPublicCORS(d.handleSubmitRawTx))
 
@@ -232,6 +235,10 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"min_tx_fee":           rt.MinTxFee,
 		"active_pq_algorithms": rt.Crypto.SigAlgorithms,
 		"stark_version":        rt.Crypto.ActiveSTARKVersion,
+		"stark_soundness_bits": stark.SoundnessBits(),
+		"constitutional_lock":  d.host.Constitution().LockMonetarySchedule,
+		"constitution_digest":  d.host.Constitution().Digest().Hex(),
+		"storage":              d.store.Stats(),
 		"auth_required":        d.cfg.APIToken != "",
 		"faucet_enabled":       d.faucet.enabled(),
 		"faucet_amount_qtp":    d.faucet.amountQTP,
@@ -312,7 +319,7 @@ func (d *Daemon) handleOutputs(w http.ResponseWriter, r *http.Request) {
 	if len(page) > 0 {
 		nextSince = page[len(page)-1].LeafIndex + 1
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONMaybeGzip(w, r, http.StatusOK, map[string]any{
 		"height":     d.pool.Height(),
 		"state_root": d.pool.Root().Hex(),
 		"min_tx_fee": d.host.ActiveRuntime().MinTxFee,

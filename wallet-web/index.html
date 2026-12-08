@@ -439,6 +439,7 @@
       <div class="tabs no-print">
         <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
         <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
+        <button class="tab-btn" data-tab="audit" onclick="switchTab('audit')">Audit &amp; Proofs</button>
         <button class="tab-btn" data-tab="stake" onclick="switchTab('stake')">Stake &amp; Earn</button>
         <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (ETH / USD / XMR / ZEC)</button>
         <button class="tab-btn" data-tab="recovery" onclick="switchTab('recovery')">Shamir Backup</button>
@@ -451,8 +452,8 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>Shielded Balance (Local ViewKey Decryption)</h2>
-              <div class="muted">Outputs are fetched anonymously and decrypted locally via 1-byte ViewTag + ML-KEM-1024.</div>
+              <h2>Shielded Balance (Compact Light Sync · Local ViewKey)</h2>
+              <div class="muted">Gzipped compact outputs are synced incrementally and decrypted locally via 1-byte ViewTag + ML-KEM-1024.</div>
             </div>
             <div class="inline-row">
               <button id="btn-faucet" class="btn btn-emerald btn-sm hidden" onclick="claimTestnetFaucet()">🚰 Claim 10 Free Testnet QTP</button>
@@ -504,6 +505,30 @@
               <div class="stat-sub" id="wallet-val-id" style="color:var(--violet); word-break:break-all;"></div>
             </div>
           </div>
+
+          <div style="border-top:1px solid var(--border); margin-top:16px; padding-top:14px;">
+            <div class="card-header" style="margin-bottom:10px;">
+              <div>
+                <h3 style="font-size:15px;">Payment Request Link (<span class="mono">quantapay:</span> URI)</h3>
+                <div class="muted" style="font-size:12.5px;">Pre-fill an exact amount &amp; encrypted memo for merchants or invoices. Pasting this URI into any QuantaPay Web or CLI wallet auto-fills the send form.</div>
+              </div>
+              <div class="inline-row">
+                <button class="btn btn-primary btn-sm" onclick="copyPaymentURI()">Copy <span class="mono">quantapay:</span> URI</button>
+                <button class="btn btn-secondary btn-sm" onclick="copyPaymentShareURL()">Copy Web Pay Link</button>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="form-row" style="margin-bottom:8px;">
+                <label class="field-label">Requested Amount (QTP, optional)</label>
+                <input id="req-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 12.5" oninput="updatePaymentURI()" />
+              </div>
+              <div class="form-row" style="margin-bottom:8px;">
+                <label class="field-label">Invoice / Payment Memo (optional)</label>
+                <input id="req-memo" type="text" maxlength="120" placeholder="e.g. Invoice #1042" oninput="updatePaymentURI()" />
+              </div>
+            </div>
+            <div id="wallet-uri-box" class="code-box" style="max-height:76px; overflow:auto; font-size:11.5px;"></div>
+          </div>
         </div>
 
         <div class="card">
@@ -534,15 +559,15 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>Send Private QTP (In-Browser Goldilocks zk-STARK)</h2>
-              <div class="muted">The Poseidon Merkle tree is verified locally and the full zk-STARK proof is generated right inside WebAssembly. Your SpendKey never leaves this tab.</div>
+              <h2>Send Private QTP (128-bit Goldilocks zk-STARK · Light Merkle Proof)</h2>
+              <div class="muted">Only your spent note's 32-level Poseidon Merkle path (~1.5 KB) is fetched and verified locally before proving the 128-bit zk-STARK inside WebAssembly. Your SpendKey never leaves this tab.</div>
             </div>
-            <span class="pill pill-emerald">Zero-Knowledge · Dandelion++</span>
+            <span class="pill pill-emerald">128-bit PQ ZK · Dandelion++</span>
           </div>
 
           <div class="form-row">
-            <label class="field-label">Recipient Stealth Address (<span class="mono">qtpzk1...</span>)</label>
-            <textarea id="send-to" class="mono" rows="2" placeholder="Paste recipient qtpzk1... address" oninput="liveValidateRecipient()"></textarea>
+            <label class="field-label">Recipient Stealth Address (<span class="mono">qtpzk1...</span>) or Payment URI (<span class="mono">quantapay:...</span>)</label>
+            <textarea id="send-to" class="mono" rows="2" placeholder="Paste qtpzk1... address OR quantapay:qtpzk1...?amount=10&amp;memo=..." oninput="liveValidateRecipient()"></textarea>
             <div id="send-to-status" class="muted" style="margin-top:5px;"></div>
           </div>
 
@@ -561,13 +586,85 @@
           </div>
 
           <div class="banner banner-info" style="font-size:13px;">
-            Network fee: <strong class="mono" id="send-fee-label">0.0001 QTP</strong> (20% immediate validator tip / 80% Fee Smoothing Vault). Local WASM zk-STARK proving takes ~1–3 seconds.
+            Network fee: <strong class="mono" id="send-fee-label">0.0001 QTP</strong> (20% immediate validator tip / 80% Fee Smoothing Vault). After broadcast, you also receive a selective zero-leak <strong>Payment Proof (<span class="mono">qtppayproof1...</span>)</strong> receipt.
           </div>
 
           <div id="send-error" class="banner banner-err hidden"></div>
           <div id="send-result" class="banner banner-ok hidden"></div>
 
-          <button id="btn-send" class="btn btn-emerald" onclick="doSendPrivateTx()">Prove Goldilocks zk-STARK &amp; Broadcast Privately</button>
+          <button id="btn-send" class="btn btn-emerald" onclick="doSendPrivateTx()">Prove 128-bit zk-STARK &amp; Broadcast Privately</button>
+        </div>
+      </section>
+
+      <!-- TAB 2.1: SELECTIVE DISCLOSURE (READ-ONLY VIEWING KEY & PAYMENT PROOFS) -->
+      <section id="tab-audit" class="hidden no-print">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Your Read-Only Viewing Key (<span class="mono">qtpvk1...</span>)</h2>
+              <div class="muted">Share with an accountant, tax auditor, or watch-only device to inspect incoming payments. Contains <strong>ZERO SpendKey</strong> — holders can never spend or move a single QTP.</div>
+            </div>
+            <div class="inline-row">
+              <button id="btn-toggle-vk" class="btn btn-secondary btn-sm" onclick="toggleViewingKeyReveal()">Reveal Viewing Key</button>
+              <button class="btn btn-primary btn-sm" onclick="copyText(state.wallet.viewing_key, 'Read-only Viewing Key copied!')">Copy Viewing Key</button>
+            </div>
+          </div>
+          <div id="wallet-vk-hidden" class="banner banner-warn" style="margin-bottom:0; font-size:13px;">
+            Hidden for shoulder-surfing privacy. Anyone with your <span class="mono">qtpvk1...</span> key can see incoming shielded amounts &amp; memos, though they can <strong>never</strong> spend funds.
+          </div>
+          <div id="wallet-vk-box" class="code-box hidden" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Verify Selective Payment Proof (<span class="mono">qtppayproof1...</span>)</h2>
+              <div class="muted">Prove to a merchant, exchange, or court that you paid an exact QTP amount to a specific recipient — without exposing your balance or any other transactions. Verified both locally in WASM and on-chain!</div>
+            </div>
+            <span class="pill pill-emerald">Zero-Leak Receipt</span>
+          </div>
+          <div class="form-row">
+            <label class="field-label">Payment Proof String (<span class="mono">qtppayproof1...</span>)</label>
+            <textarea id="verify-pp-input" class="mono" rows="2" placeholder="Paste qtppayproof1... payment proof receipt"></textarea>
+          </div>
+          <div class="form-row">
+            <label class="field-label">Expected Recipient Address (<span class="mono">qtpzk1...</span>, optional — leave blank to verify proof math + on-chain confirmation)</label>
+            <input id="verify-pp-addr" type="text" class="mono" placeholder="Optional: paste recipient qtpzk1... address to bind ownership" />
+          </div>
+          <div id="verify-pp-error" class="banner banner-err hidden"></div>
+          <div id="verify-pp-result" class="banner banner-ok hidden"></div>
+          <button id="btn-verify-pp" class="btn btn-primary" onclick="doVerifyPaymentProof()">Verify Payment Proof (WASM + On-Chain)</button>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Read-Only Incoming Audit (Any <span class="mono">qtpvk1...</span> Viewing Key)</h2>
+              <div class="muted">Paste any QuantaPay <span class="mono">qtpvk1...</span> key to scan incoming shielded payments via gzipped compact outputs without needing the wallet's SpendKey.</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="fillOwnViewingKeyForAudit()">Use My Viewing Key</button>
+          </div>
+          <div class="form-row">
+            <label class="field-label">Viewing Key (<span class="mono">qtpvk1...</span>)</label>
+            <input id="audit-vk-input" type="text" class="mono" placeholder="qtpvk1..." />
+          </div>
+          <div id="audit-vk-error" class="banner banner-err hidden"></div>
+          <div id="audit-vk-summary" class="banner banner-ok hidden"></div>
+          <button id="btn-audit-vk" class="btn btn-secondary" onclick="doAuditViewingKey()">Scan Chain with Viewing Key</button>
+          <div id="audit-vk-table-wrap" class="hidden" style="overflow-x:auto; margin-top:14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Block #</th>
+                  <th>Leaf #</th>
+                  <th>Amount (QTP)</th>
+                  <th>Decrypted Memo</th>
+                  <th>Commitment</th>
+                </tr>
+              </thead>
+              <tbody id="audit-vk-tbody"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -1162,7 +1259,7 @@
             </div>
             <div class="stat-box">
               <div class="stat-label">Zero-Knowledge Proofs</div>
-              <div class="stat-sub" style="color:var(--fg);">Goldilocks zk-STARK (Zero Trusted Setup)</div>
+              <div class="stat-sub" style="color:var(--fg);">Goldilocks zk-STARK (128-bit FRI+PoW · Zero Trusted Setup)</div>
             </div>
           </div>
         </div>
@@ -1210,15 +1307,20 @@
       wasmReady: false,
       wasmSha256: '',
       offlineEmbedded: Boolean(window.__EMBEDDED_WASM_GZIP_B64__),
-      wallet: null,        // { seed_hex, mnemonic, address, spend_pk_hash, validator_id }
+      wallet: null,        // { seed_hex, mnemonic, address, viewing_key, spend_pk_hash, validator_id }
       ephemeral: true,
       rpcUrl: localStorage.getItem(RPC_STORAGE_KEY) || DEFAULT_RPC,
       lastOutputs: [],
+      scannedUntil: 0,
+      ownedNotesByLeaf: {},
+      compactMode: true,
       lastHeight: 0,
       lastRoot: '',
       minTxFee: 10000,
       unspentNotes: [],
       balanceAtomic: 0,
+      lastPaymentProof: '',
+      lastPaymentURI: '',
       generatedShares: [],
       importedVaultFileObj: null,
       inactivityTimer: null,
@@ -1424,8 +1526,15 @@
       state.wallet = walletObj;
       state.ephemeral = passCfg.ephemeral;
       state.lastOutputs = [];
+      state.scannedUntil = 0;
+      state.ownedNotesByLeaf = {};
+      state.compactMode = true;
+      state.lastHeight = 0;
+      state.lastRoot = '';
       state.unspentNotes = [];
       state.balanceAtomic = 0;
+      state.lastPaymentProof = '';
+      state.lastPaymentURI = '';
       state.generatedShares = [];
 
       document.getElementById('view-welcome').classList.add('hidden');
@@ -1446,6 +1555,13 @@
       document.getElementById('wallet-address-box').textContent = walletObj.address;
       document.getElementById('wallet-spend-pk').textContent = walletObj.spend_pk_hash;
       document.getElementById('wallet-val-id').textContent = walletObj.validator_id;
+      document.getElementById('wallet-vk-box').textContent = walletObj.viewing_key || '';
+      document.getElementById('wallet-vk-box').classList.add('hidden');
+      document.getElementById('wallet-vk-hidden').classList.remove('hidden');
+      document.getElementById('btn-toggle-vk').textContent = 'Reveal Viewing Key';
+      document.getElementById('req-amount').value = '';
+      document.getElementById('req-memo').value = '';
+      updatePaymentURI();
       document.getElementById('rpc-url-input').value = state.rpcUrl;
       document.getElementById('security-mode-info').textContent =
         `${state.ephemeral ? 'RAM-Only (nothing saved to disk)' : 'Encrypted localStorage (AES-256-GCM + 310k PBKDF2)'} · Auto-lock 15m`;
@@ -1460,6 +1576,7 @@
       document.getElementById('shamir-verify-banner').classList.add('hidden');
 
       switchTab('overview');
+      applyPendingDeepLinkPayment();
       resetAutoLock();
       syncChainState();
     }
@@ -1512,11 +1629,18 @@
       state.wallet = null;
       state.generatedShares = [];
       state.unspentNotes = [];
+      state.ownedNotesByLeaf = {};
+      state.scannedUntil = 0;
+      state.lastOutputs = [];
+      state.lastPaymentProof = '';
+      state.lastPaymentURI = '';
       state.swapSecret = null;
       state.lastQtpSwapId = '';
       clearTimeout(state.inactivityTimer);
       document.getElementById('mnemonic-grid').innerHTML = '';
       document.getElementById('shamir-cards-container').innerHTML = '';
+      document.getElementById('wallet-vk-box').textContent = '';
+      document.getElementById('wallet-uri-box').textContent = '';
       document.getElementById('swap-secret-box').innerHTML = '';
       document.getElementById('swap-secret-box').classList.add('hidden');
       document.getElementById('evm-preimage').value = '';
@@ -1666,7 +1790,7 @@
 
     // ---------- Tabs ----------
     function switchTab(name) {
-      ['overview', 'send', 'stake', 'swap', 'recovery', 'vault', 'security'].forEach(t => {
+      ['overview', 'send', 'audit', 'stake', 'swap', 'recovery', 'vault', 'security'].forEach(t => {
         document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== name);
       });
       document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -2497,7 +2621,52 @@
       }
     }
 
-    // ---------- Chain Sync & Local ViewKey Scanning ----------
+    // ---------- Chain Sync & Compact Incremental Local ViewKey Scanning ----------
+    async function fetchCompactOutputsSince(base, startSince) {
+      let since = startSince;
+      let newBatch = [];
+      let height = state.lastHeight || 0;
+      let root = state.lastRoot || '';
+      let minFee = state.minTxFee || 10000;
+      let usedCompact = true;
+
+      while (true) {
+        const resp = await fetch(`${base}/api/outputs/compact?since=${since}&limit=4000`);
+        if (resp.status === 404 && since === startSince) {
+          // Graceful backward compatibility with older v0.9.x RPC nodes.
+          usedCompact = false;
+          break;
+        }
+        if (!resp.ok) throw new Error(`RPC /api/outputs/compact returned HTTP ${resp.status}`);
+        const page = await resp.json();
+        const items = Array.isArray(page.compact_outputs) ? page.compact_outputs : [];
+        if (items.length > 0) newBatch.push(...items);
+        height = page.height || height;
+        root = page.state_root || root;
+        if (page.min_tx_fee > 0) minFee = page.min_tx_fee;
+        if (page.next_since > since) since = page.next_since;
+        if (!page.has_more || items.length === 0) break;
+      }
+
+      if (!usedCompact) {
+        since = startSince;
+        while (true) {
+          const resp = await fetch(`${base}/api/outputs?since=${since}&limit=1000`);
+          if (!resp.ok) throw new Error(`RPC /api/outputs returned HTTP ${resp.status}`);
+          const page = await resp.json();
+          const items = Array.isArray(page.outputs) ? page.outputs : [];
+          if (items.length > 0) newBatch.push(...items);
+          height = page.height || height;
+          root = page.state_root || root;
+          if (page.min_tx_fee > 0) minFee = page.min_tx_fee;
+          if (page.next_since > since) since = page.next_since;
+          if (!page.has_more || items.length === 0) break;
+        }
+      }
+
+      return { newBatch, nextSince: since, height, root, minFee, usedCompact };
+    }
+
     async function syncChainState() {
       if (!state.wallet) return;
       const btn = document.getElementById('btn-sync');
@@ -2509,29 +2678,33 @@
       try {
         checkFaucetAvailability();
         const base = state.rpcUrl.replace(/\/+$/, '');
-        let allOutputs = [];
-        let since = 0, height = 0, root = '', minFee = 10000;
+        let syncRes = await fetchCompactOutputsSince(base, state.scannedUntil || 0);
 
-        while (true) {
-          const resp = await fetch(`${base}/api/outputs?since=${since}&limit=1000`);
-          if (!resp.ok) throw new Error(`RPC /api/outputs returned HTTP ${resp.status}`);
-          const page = await resp.json();
-          if (Array.isArray(page.outputs)) allOutputs.push(...page.outputs);
-          height = page.height || 0;
-          root = page.state_root || '';
-          if (page.min_tx_fee > 0) minFee = page.min_tx_fee;
-          if (!page.has_more || !page.outputs || page.outputs.length === 0) break;
-          since = page.next_since;
+        // If the remote chain height went backwards (e.g., RPC switched / devnet reset), rescan from 0.
+        if (syncRes.height < state.lastHeight && state.scannedUntil > 0) {
+          state.scannedUntil = 0;
+          state.ownedNotesByLeaf = {};
+          syncRes = await fetchCompactOutputsSince(base, 0);
         }
 
-        // Local ML-KEM-1024 + ViewTag note decryption in WASM
-        const scan = wasmCall('scanOutputs', state.wallet.seed_hex, JSON.stringify(allOutputs));
+        if (syncRes.newBatch.length > 0) {
+          // Local ML-KEM-1024 + ViewTag note decryption in WASM (incremental — scans ONLY newly added outputs!)
+          const scan = wasmCall('scanOutputs', state.wallet.seed_hex, JSON.stringify(syncRes.newBatch));
+          for (const n of (scan.notes || [])) {
+            state.ownedNotesByLeaf[n.leaf_index] = n;
+          }
+        }
+        state.scannedUntil = syncRes.nextSince;
+        state.compactMode = syncRes.usedCompact;
+
+        const allOwnedNotes = Object.values(state.ownedNotesByLeaf).sort((a, b) => a.leaf_index - b.leaf_index);
+        const candidateNullifiers = allOwnedNotes.map(n => n.nullifier_hex);
+
         const spentMap = {};
-        if (scan.candidate_nullifiers && scan.candidate_nullifiers.length > 0) {
-          // Batch nullifier checks in chunks of 500 so high-note wallets (e.g., Founder/Validator wallets with 1,000+ notes) scale cleanly.
+        if (candidateNullifiers.length > 0) {
           const CHUNK = 500;
-          for (let i = 0; i < scan.candidate_nullifiers.length; i += CHUNK) {
-            const batch = scan.candidate_nullifiers.slice(i, i + CHUNK);
+          for (let i = 0; i < candidateNullifiers.length; i += CHUNK) {
+            const batch = candidateNullifiers.slice(i, i + CHUNK);
             const nfResp = await fetch(`${base}/api/nullifiers/check`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -2546,14 +2719,13 @@
           }
         }
 
-        const unspent = (scan.notes || []).filter(n => !spentMap[n.nullifier_hex]);
-        const spentNFs = (scan.candidate_nullifiers || []).filter(nf => spentMap[nf]);
+        const unspent = allOwnedNotes.filter(n => !spentMap[n.nullifier_hex]);
+        const spentNFs = candidateNullifiers.filter(nf => spentMap[nf]);
         const balAtomic = unspent.reduce((acc, n) => acc + n.value_atomic, 0);
 
-        state.lastOutputs = allOutputs;
-        state.lastHeight = height;
-        state.lastRoot = root;
-        state.minTxFee = minFee;
+        state.lastHeight = syncRes.height;
+        state.lastRoot = syncRes.root;
+        state.minTxFee = syncRes.minFee;
         state.spentNullifiers = spentNFs;
         state.unspentNotes = unspent;
         state.balanceAtomic = balAtomic;
@@ -2561,13 +2733,14 @@
         document.getElementById('stat-balance').textContent = formatQTP(balAtomic);
         document.getElementById('stat-atomic').textContent = `${balAtomic.toLocaleString()} atomic units`;
         document.getElementById('stat-notes').textContent = unspent.length.toLocaleString();
-        document.getElementById('stat-scanned').textContent = `${allOutputs.length.toLocaleString()} chain outputs scanned`;
-        document.getElementById('stat-height').textContent = `#${height.toLocaleString()}`;
-        document.getElementById('stat-root').textContent = `Root: ${root ? root.slice(0, 14) + '…' : '—'}`;
-        document.getElementById('stat-fee').textContent = formatQTP(minFee);
+        document.getElementById('stat-scanned').textContent =
+          `${state.scannedUntil.toLocaleString()} outputs (${syncRes.usedCompact ? 'compact gzip' : 'legacy'})`;
+        document.getElementById('stat-height').textContent = `#${syncRes.height.toLocaleString()}`;
+        document.getElementById('stat-root').textContent = `Root: ${syncRes.root ? syncRes.root.slice(0, 14) + '…' : '—'}`;
+        document.getElementById('stat-fee').textContent = formatQTP(syncRes.minFee);
         document.getElementById('stat-rpc-short').textContent = base.replace(/^https?:\/\//, '');
         document.getElementById('send-avail-label').textContent = formatQTP(balAtomic);
-        document.getElementById('send-fee-label').textContent = formatQTP(minFee);
+        document.getElementById('send-fee-label').textContent = formatQTP(syncRes.minFee);
         document.getElementById('notes-count-pill').textContent = `${unspent.length.toLocaleString()} unspent`;
 
         const tbody = document.getElementById('notes-tbody');
@@ -2601,12 +2774,206 @@
       return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
-    // ---------- Send Private Transaction (In-Browser zk-STARK) ----------
+    // ---------- Payment Request URI & Deep-Link Helpers ----------
+    function updatePaymentURI() {
+      if (!state.wallet) return;
+      const box = document.getElementById('wallet-uri-box');
+      try {
+        const amtRaw = (document.getElementById('req-amount')?.value || '').trim();
+        const memo = document.getElementById('req-memo')?.value || '';
+        let amountAtomicStr = '';
+        if (amtRaw !== '') {
+          const amtFloat = parseFloat(amtRaw);
+          if (amtFloat > 0) amountAtomicStr = String(Math.round(amtFloat * ATOMIC_PER_QTP));
+        }
+        const res = wasmCall('formatPaymentURI', state.wallet.address, amountAtomicStr, memo);
+        state.lastPaymentURI = res.uri;
+        box.textContent = res.uri;
+      } catch (e) {
+        state.lastPaymentURI = `quantapay:${state.wallet.address}`;
+        box.textContent = `URI error: ${e.message}`;
+      }
+    }
+
+    function copyPaymentURI() {
+      updatePaymentURI();
+      copyText(state.lastPaymentURI, 'quantapay: Payment Request URI copied!');
+    }
+
+    function copyPaymentShareURL() {
+      updatePaymentURI();
+      const baseOrigin = window.location.protocol.startsWith('http')
+        ? `${window.location.origin}${window.location.pathname}`
+        : 'https://wallet.quantapay.org/';
+      const shareUrl = `${baseOrigin}#pay=${encodeURIComponent(state.lastPaymentURI)}`;
+      copyText(shareUrl, 'Shareable Web Pay Link copied!');
+    }
+
+    function applyPendingDeepLinkPayment() {
+      try {
+        let rawUri = '';
+        const hash = window.location.hash || '';
+        if (hash.startsWith('#pay=')) {
+          rawUri = decodeURIComponent(hash.slice(5));
+        } else {
+          const params = new URLSearchParams(window.location.search);
+          if (params.get('pay')) rawUri = params.get('pay');
+        }
+        if (rawUri && rawUri.toLowerCase().startsWith('quantapay:')) {
+          document.getElementById('send-to').value = rawUri;
+          switchTab('send');
+          liveValidateRecipient();
+        }
+      } catch (_) {}
+    }
+
+    // ---------- Read-Only Viewing Key Audit & Payment Proof Verification ----------
+    function toggleViewingKeyReveal() {
+      const box = document.getElementById('wallet-vk-box');
+      const warn = document.getElementById('wallet-vk-hidden');
+      const btn = document.getElementById('btn-toggle-vk');
+      const hiddenNow = box.classList.contains('hidden');
+      box.classList.toggle('hidden', !hiddenNow);
+      warn.classList.toggle('hidden', hiddenNow);
+      btn.textContent = hiddenNow ? 'Hide Viewing Key' : 'Reveal Viewing Key';
+    }
+
+    function fillOwnViewingKeyForAudit() {
+      if (!state.wallet || !state.wallet.viewing_key) return;
+      document.getElementById('audit-vk-input').value = state.wallet.viewing_key;
+    }
+
+    async function doAuditViewingKey() {
+      const errEl = document.getElementById('audit-vk-error');
+      const sumEl = document.getElementById('audit-vk-summary');
+      const wrap = document.getElementById('audit-vk-table-wrap');
+      const tbody = document.getElementById('audit-vk-tbody');
+      const btn = document.getElementById('btn-audit-vk');
+      errEl.classList.add('hidden');
+      sumEl.classList.add('hidden');
+      wrap.classList.add('hidden');
+
+      try {
+        const vk = document.getElementById('audit-vk-input').value.trim();
+        if (!vk) throw new Error('Paste a qtpvk1... read-only Viewing Key first');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> Auditing chain outputs…';
+
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const fetched = await fetchCompactOutputsSince(base, 0);
+        const res = wasmCall('auditWithViewingKey', vk, JSON.stringify(fetched.newBatch));
+        const notes = res.notes || [];
+
+        sumEl.innerHTML = `
+          <strong>Read-Only Audit Complete (Zero SpendKey Used)</strong><br/>
+          <span class="mono" style="font-size:12.5px;">
+            Owner PK: ${escapeHtml(res.owner_pk.slice(0, 20))}… · Scanned: ${res.scanned_outputs.toLocaleString()} outputs ·
+            Found: <strong>${notes.length.toLocaleString()}</strong> incoming notes ·
+            Total Received: <strong style="color:var(--emerald);">${escapeHtml(res.total_qtp)}</strong>
+          </span>
+        `;
+        sumEl.classList.remove('hidden');
+
+        if (notes.length > 0) {
+          tbody.innerHTML = notes.slice().reverse().slice(0, 200).map(n => `
+            <tr>
+              <td class="mono">#${n.block_height}</td>
+              <td class="mono">#${n.leaf_index}</td>
+              <td class="mono" style="color:var(--emerald);font-weight:600;">${escapeHtml(n.value_qtp)}</td>
+              <td>${escapeHtml(n.memo || '—')}</td>
+              <td class="mono muted">${escapeHtml(String(n.commitment).slice(0, 16))}…</td>
+            </tr>
+          `).join('');
+          wrap.classList.remove('hidden');
+        }
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Scan Chain with Viewing Key';
+      }
+    }
+
+    async function doVerifyPaymentProof() {
+      const errEl = document.getElementById('verify-pp-error');
+      const resEl = document.getElementById('verify-pp-result');
+      const btn = document.getElementById('btn-verify-pp');
+      errEl.classList.add('hidden');
+      resEl.classList.add('hidden');
+
+      try {
+        const proofStr = document.getElementById('verify-pp-input').value.trim();
+        const expectedAddr = document.getElementById('verify-pp-addr').value.trim();
+        if (!proofStr) throw new Error('Paste a qtppayproof1... receipt string');
+
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> Verifying Poseidon Commitment & On-Chain Status…';
+
+        // 1. Offline local cryptographic verification inside WASM (trustless Poseidon commitment opening)
+        const localRes = wasmCall('verifyPaymentProof', proofStr, expectedAddr);
+
+        // 2. Live on-chain confirmation check via RPC POST /api/proof/verify
+        let chainStatus = 'Offline WASM Verified (RPC check skipped)';
+        try {
+          const base = state.rpcUrl.replace(/\/+$/, '');
+          const resp = await fetch(`${base}/api/proof/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payment_proof: proofStr, expected_address: expectedAddr }),
+          });
+          if (resp.ok) {
+            const chainData = await resp.json();
+            if (!chainData.valid) {
+              throw new Error(chainData.error || 'On-chain proof verification rejected');
+            }
+            if (chainData.confirmed_on_chain) {
+              chainStatus = `✓ CONFIRMED ON-CHAIN (Block #${chainData.block_height}, Leaf #${chainData.leaf_index})`;
+            } else {
+              chainStatus = '⏳ Valid Cryptographic Proof (Pending confirmation / not yet in block)';
+            }
+          }
+        } catch (rpcErr) {
+          if (rpcErr.message && rpcErr.message.includes('rejected')) throw rpcErr;
+          chainStatus = `✓ Local WASM Poseidon Opening Verified (RPC unreachable: ${rpcErr.message})`;
+        }
+
+        resEl.innerHTML = `
+          <strong>Payment Proof Cryptographically Verified!</strong><br/>
+          <span class="mono" style="font-size:12.5px;">
+            Status: <strong>${escapeHtml(chainStatus)}</strong><br/>
+            Proven Amount: <strong style="color:var(--emerald);">${escapeHtml(localRes.value_qtp)}</strong><br/>
+            Memo: ${escapeHtml(localRes.memo || '—')}<br/>
+            Recipient OwnerPK: ${escapeHtml(localRes.recipient_owner_pk.slice(0, 24))}…<br/>
+            Poseidon Commitment: ${escapeHtml(localRes.commitment.slice(0, 24))}…
+          </span>
+        `;
+        resEl.classList.remove('hidden');
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Verify Payment Proof (WASM + On-Chain)';
+      }
+    }
+
+    // ---------- Send Private Transaction (Light-Client Merkle Path + 128-bit zk-STARK) ----------
     function liveValidateRecipient() {
-      const val = document.getElementById('send-to').value.trim();
+      const box = document.getElementById('send-to');
+      const val = box.value.trim();
       const status = document.getElementById('send-to-status');
       if (!val) { status.textContent = ''; return; }
       try {
+        if (val.toLowerCase().startsWith('quantapay:')) {
+          const parsed = wasmCall('parsePaymentURI', val);
+          box.value = parsed.address;
+          if (parsed.amount_qtp) document.getElementById('send-amount').value = parsed.amount_qtp;
+          if (parsed.memo) document.getElementById('send-memo').value = parsed.memo;
+          status.innerHTML = `<span style="color:var(--emerald);">✓ Parsed <span class="mono">quantapay:</span> Payment Request URI${parsed.amount_qtp ? ` (${escapeHtml(parsed.amount_qtp)} QTP)` : ''}${parsed.memo ? ` · Memo: "${escapeHtml(parsed.memo)}"` : ''}</span>`;
+          showToast('Payment Request URI auto-filled!');
+          return;
+        }
         const res = wasmCall('validateAddress', val);
         if (res.valid) {
           status.innerHTML = '<span style="color:var(--emerald);">✓ Valid QuantaPay ML-KEM-1024 + ML-DSA-87 stealth address (SHA-3 checksum verified)</span>';
@@ -2623,6 +2990,36 @@
       document.getElementById('send-amount').value = (maxAtomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
     }
 
+    async function fetchConsistentMerklePaths(base, notes) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const lightInputs = [];
+        let anchorRoot = '';
+        let consistent = true;
+        for (const n of notes) {
+          const resp = await fetch(`${base}/api/merkle/path?leaf=${n.leaf_index}`);
+          if (resp.status === 404) return null; // Legacy v0.9.x node fallback
+          if (!resp.ok) throw new Error(`RPC /api/merkle/path?leaf=${n.leaf_index} returned HTTP ${resp.status}`);
+          const data = await resp.json();
+          if (!anchorRoot) anchorRoot = data.state_root;
+          if (data.state_root !== anchorRoot) {
+            consistent = false;
+            break;
+          }
+          lightInputs.push({
+            leaf_index: n.leaf_index,
+            commitment: n.commitment,
+            value_atomic: n.value_atomic,
+            blinding_hex: n.blinding_hex,
+            path: data.path,
+          });
+        }
+        if (consistent && lightInputs.length === notes.length) {
+          return { anchorRoot, lightInputs };
+        }
+      }
+      throw new Error('Chain tip advanced while fetching Merkle paths; please retry send');
+    }
+
     async function doSendPrivateTx() {
       const errEl = document.getElementById('send-error');
       const resEl = document.getElementById('send-result');
@@ -2631,7 +3028,11 @@
       resEl.classList.add('hidden');
 
       try {
-        const to = document.getElementById('send-to').value.trim();
+        let to = document.getElementById('send-to').value.trim();
+        if (to.toLowerCase().startsWith('quantapay:')) {
+          liveValidateRecipient();
+          to = document.getElementById('send-to').value.trim();
+        }
         const amtFloat = parseFloat(document.getElementById('send-amount').value);
         const memo = document.getElementById('send-memo').value;
         if (!to) throw new Error('Recipient qtpzk1... address is required');
@@ -2639,32 +3040,72 @@
 
         const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
         btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Step 1/3: Syncing latest Poseidon root…';
+        btn.innerHTML = '<span class="spinner"></span> Step 1/3: Syncing shielded notes &amp; Merkle paths…';
         await syncChainState();
 
-        if (amountAtomic + state.minTxFee > state.balanceAtomic) {
-          throw new Error(`Insufficient shielded balance (need ${formatQTP(amountAtomic + state.minTxFee)}, have ${formatQTP(state.balanceAtomic)})`);
+        const needed = amountAtomic + state.minTxFee;
+        if (needed > state.balanceAtomic) {
+          throw new Error(`Insufficient shielded balance (need ${formatQTP(needed)}, have ${formatQTP(state.balanceAtomic)})`);
         }
 
-        btn.innerHTML = '<span class="spinner"></span> Step 2/3: Proving Goldilocks zk-STARK in WASM…';
+        // Select minimal unspent notes (largest-first) to minimize proof size & Merkle path fetches.
+        const sorted = state.unspentNotes.slice().sort((a, b) => b.value_atomic - a.value_atomic);
+        const selected = [];
+        let sum = 0;
+        for (const n of sorted) {
+          selected.push(n);
+          sum += n.value_atomic;
+          if (sum >= needed) break;
+        }
+
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        const lightBundle = await fetchConsistentMerklePaths(base, selected);
+
+        btn.innerHTML = '<span class="spinner"></span> Step 2/3: Proving 128-bit Goldilocks zk-STARK in WASM…';
         // Yield 60ms so browser paints the proving status before heavy WASM STARK computation
         await new Promise(r => setTimeout(r, 60));
 
-        const proveReq = {
-          seed_hex: state.wallet.seed_hex,
-          height: state.lastHeight,
-          state_root: state.lastRoot,
-          outputs: state.lastOutputs,
-          spent_nullifiers: state.spentNullifiers || [],
-          to_address: to,
-          amount_atomic: amountAtomic,
-          fee_atomic: state.minTxFee,
-          memo: memo,
-        };
+        let proveReq;
+        if (lightBundle) {
+          proveReq = {
+            seed_hex: state.wallet.seed_hex,
+            height: state.lastHeight,
+            state_root: lightBundle.anchorRoot,
+            light_inputs: lightBundle.lightInputs,
+            to_address: to,
+            amount_atomic: amountAtomic,
+            fee_atomic: state.minTxFee,
+            memo: memo,
+          };
+        } else {
+          // Legacy full-tree fallback for older v0.9.x nodes without /api/merkle/path.
+          let fullOutputs = [];
+          let s = 0, h = state.lastHeight, r = state.lastRoot;
+          while (true) {
+            const resp = await fetch(`${base}/api/outputs?since=${s}&limit=1000`);
+            const page = await resp.json();
+            if (Array.isArray(page.outputs)) fullOutputs.push(...page.outputs);
+            h = page.height || h;
+            r = page.state_root || r;
+            if (!page.has_more || !page.outputs || page.outputs.length === 0) break;
+            s = page.next_since;
+          }
+          proveReq = {
+            seed_hex: state.wallet.seed_hex,
+            height: h,
+            state_root: r,
+            outputs: fullOutputs,
+            spent_nullifiers: state.spentNullifiers || [],
+            to_address: to,
+            amount_atomic: amountAtomic,
+            fee_atomic: state.minTxFee,
+            memo: memo,
+          };
+        }
         const proved = wasmCall('buildAndProvePayment', JSON.stringify(proveReq));
+        state.lastPaymentProof = proved.payment_proof || '';
 
         btn.innerHTML = '<span class="spinner"></span> Step 3/3: Broadcasting via Dandelion++…';
-        const base = state.rpcUrl.replace(/\/+$/, '');
         const subResp = await fetch(`${base}/api/tx/submit`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2677,21 +3118,30 @@
           <strong>Private Transaction Broadcast via Dandelion++!</strong><br/>
           <span class="mono" style="font-size:12px;">
             SigHash: ${escapeHtml(proved.sighash)}<br/>
-            Local WASM Proving Time: ${proved.prove_ms} ms · Proof Size: ${(proved.proof_bytes / 1024).toFixed(1)} KB<br/>
-            Verified Poseidon Root: ${escapeHtml(proved.verified_root.slice(0, 20))}…
+            Local WASM Proving Time: ${proved.prove_ms} ms · Proof Size: ${(proved.proof_bytes / 1024).toFixed(1)} KB · Soundness: ${proved.soundness_bits || 128}-bit PQ<br/>
+            Verified Poseidon Root: ${escapeHtml(proved.verified_root.slice(0, 20))}… (${lightBundle ? 'Light Merkle Path' : 'Full Tree'})
           </span>
+          ${state.lastPaymentProof ? `
+            <div style="margin-top:10px; padding-top:10px; border-top:1px solid rgba(52,211,153,0.28);">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <strong style="font-size:12.5px;">Selective Zero-Leak Payment Proof Receipt (<span class="mono">qtppayproof1...</span>)</strong>
+                <button class="btn btn-secondary btn-sm" onclick="copyText(state.lastPaymentProof, 'Payment Proof receipt copied!')">Copy Payment Proof</button>
+              </div>
+              <div class="code-box" style="max-height:70px; overflow:auto; font-size:11px;">${escapeHtml(state.lastPaymentProof)}</div>
+            </div>
+          ` : ''}
         `;
         resEl.classList.remove('hidden');
         document.getElementById('send-amount').value = '';
         document.getElementById('send-memo').value = '';
-        showToast('Zero-knowledge transaction submitted!');
+        showToast('128-bit zero-knowledge transaction submitted!');
         setTimeout(() => syncChainState(), 6000);
       } catch (e) {
         errEl.textContent = e.message;
         errEl.classList.remove('hidden');
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Prove Goldilocks zk-STARK & Broadcast Privately';
+        btn.textContent = 'Prove 128-bit zk-STARK & Broadcast Privately';
       }
     }
 
@@ -3124,6 +3574,10 @@
       const val = document.getElementById('rpc-url-input').value.trim().replace(/\/+$/, '');
       if (!val) return;
       state.rpcUrl = val;
+      state.scannedUntil = 0;
+      state.ownedNotesByLeaf = {};
+      state.lastOutputs = [];
+      state.lastHeight = 0;
       localStorage.setItem(RPC_STORAGE_KEY, val);
       showToast(`RPC set to ${val}`);
       syncChainState();
@@ -3131,6 +3585,10 @@
 
     function resetDefaultRPC() {
       state.rpcUrl = DEFAULT_RPC;
+      state.scannedUntil = 0;
+      state.ownedNotesByLeaf = {};
+      state.lastOutputs = [];
+      state.lastHeight = 0;
       localStorage.setItem(RPC_STORAGE_KEY, DEFAULT_RPC);
       document.getElementById('rpc-url-input').value = DEFAULT_RPC;
       showToast('RPC reset to explorer.quantapay.org');

@@ -41,6 +41,10 @@ func main() {
 		runValidatorCmd(os.Args[2:])
 	case "swap":
 		runSwapCmd(os.Args[2:])
+	case "proof":
+		runProofCmd(os.Args[2:])
+	case "uri":
+		runURICmd(os.Args[2:])
 	case "devnet":
 		runDevnet(os.Args[2:])
 	case "contracts":
@@ -63,7 +67,9 @@ func usage() {
 	fmt.Println("pqpay — Lightweight Post-Quantum Zero-Knowledge Private Cryptocurrency")
 	fmt.Println("Usage:")
 	fmt.Println("  pqpay keygen                              Generate ML-DSA-87 + ML-KEM-1024 wallet")
-	fmt.Println("  pqpay wallet <init|address|mnemonic|split|recover|balance|send>  Cold wallet + Shamir CLI")
+	fmt.Println("  pqpay wallet <init|address|mnemonic|split|recover|balance|send|viewkey|audit>  Cold wallet + Viewing Key CLI")
+	fmt.Println("  pqpay proof  verify --proof=qtppayproof1... [--to=qtpzk1...] [--rpc=...]       Verify selective payment receipts")
+	fmt.Println("  pqpay uri    <encode|parse> ...                                                Generate/parse quantapay: QR URIs")
 	fmt.Println("  pqpay faucet --address=qtpzk1...                                 Claim free testnet QTP")
 	fmt.Println("  pqpay vault  <list|create|approve|cancel|execute>                PQ timelocked social recovery vaults")
 	fmt.Println("  pqpay validator <list|register|unbond>                           Permissionless ML-DSA-65 validator staking")

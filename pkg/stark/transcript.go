@@ -4,6 +4,10 @@ import (
 	"crypto/sha3"
 	"encoding/binary"
 	"errors"
+	"math/bits"
+	"runtime"
+	"sync"
+	"sync/atomic"
 )
 
 // Transcript implements a domain-separated SHA3-256 Fiat-Shamir sponge
@@ -101,6 +105,70 @@ func (t *Transcript) SqueezeQueryIndices(tag string, count int, domainSize int) 
 		}
 	}
 	return out
+}
+
+func checkPoWDigest(state [32]byte, nonce uint64, powBits int) bool {
+	if powBits <= 0 {
+		return true
+	}
+	var buf [32 + 8]byte
+	copy(buf[0:32], state[:])
+	binary.LittleEndian.PutUint64(buf[32:40], nonce)
+	h := sha3.New256()
+	h.Write([]byte("pqpay.stark.fri.pow.v3|"))
+	h.Write(buf[:])
+	var digest [32]byte
+	h.Sum(digest[:0])
+	return bits.LeadingZeros64(binary.BigEndian.Uint64(digest[0:8])) >= powBits
+}
+
+// GrindPoW finds a 64-bit Fiat-Shamir Proof-of-Work grinding nonce satisfying powBits leading zero
+// bits under SHA3-256 bound to the current transcript state, then absorbs the nonce into the transcript.
+func (t *Transcript) GrindPoW(powBits int) uint64 {
+	if powBits <= 0 {
+		return 0
+	}
+	state := t.state
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	var found atomic.Bool
+	var winner atomic.Uint64
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(start uint64) {
+			defer wg.Done()
+			step := uint64(workers)
+			for n := start; !found.Load(); n += step {
+				if checkPoWDigest(state, n, powBits) {
+					if found.CompareAndSwap(false, true) {
+						winner.Store(n)
+					}
+					return
+				}
+			}
+		}(uint64(w))
+	}
+	wg.Wait()
+	nonce := winner.Load()
+	var nb [8]byte
+	binary.LittleEndian.PutUint64(nb[:], nonce)
+	t.Absorb("fri.pow.nonce", nb[:])
+	return nonce
+}
+
+// VerifyPoW checks that nonce satisfies powBits leading zero bits against the current transcript
+// state and absorbs nonce into the transcript so query indices depend cryptographically on the grind.
+func (t *Transcript) VerifyPoW(nonce uint64, powBits int) error {
+	if powBits > 0 && !checkPoWDigest(t.state, nonce, powBits) {
+		return errors.New("FRI Proof-of-Work grinding nonce invalid")
+	}
+	var nb [8]byte
+	binary.LittleEndian.PutUint64(nb[:], nonce)
+	t.Absorb("fri.pow.nonce", nb[:])
+	return nil
 }
 
 // VecMerkleTree is a complete power-of-2 SHA3-256 Merkle tree used for STARK
