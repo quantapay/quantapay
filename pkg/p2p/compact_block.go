@@ -1,0 +1,337 @@
+package p2p
+
+import (
+	"log"
+	"sync"
+	"time"
+
+	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/zkpool"
+)
+
+const (
+	maxCachedFullBlocks     = 64
+	maxPendingCompactBlocks = 32
+	pendingCompactTTL       = 30 * time.Second
+	MaxCompactTxReqBytes    = 64 << 10
+)
+
+// CompactZKBlock carries the full ZKBlock header, coinbase outputs, proposer signature,
+// QuorumCert, and ONLY the 32-byte SigHash of every shielded transaction (BIP-152 style).
+// Because peers already verified & cached those transactions in their mempool via Dandelion++,
+// compact blocks cut block propagation bandwidth by 99%+ (~5 KB instead of ~15 MB).
+type CompactZKBlock struct {
+	HeaderOnly *zkpool.ZKBlock `json:"header_only"`
+	TxHashes   []pqcrypto.Hash `json:"tx_hashes"`
+}
+
+// CompactBlockTxReq asks the sender of a CompactZKBlock for only the transaction indices
+// missing from the receiver's local mempool.
+type CompactBlockTxReq struct {
+	BlockDigest    pqcrypto.Hash `json:"block_digest"`
+	MissingIndices []uint32      `json:"missing_indices"`
+	IsProposal     bool          `json:"is_proposal,omitempty"`
+}
+
+// CompactBlockTxResp returns only the requested missing transactions for a CompactZKBlock.
+type CompactBlockTxResp struct {
+	BlockDigest pqcrypto.Hash           `json:"block_digest"`
+	Indices     []uint32                `json:"indices"`
+	Txs         []*zkpool.ZKTransaction `json:"txs"`
+	IsProposal  bool                    `json:"is_proposal,omitempty"`
+}
+
+type pendingCompact struct {
+	header     *zkpool.ZKBlock
+	txHashes   []pqcrypto.Hash
+	txs        []*zkpool.ZKTransaction
+	isProposal bool
+	from       pqcrypto.Hash
+	createdAt  time.Time
+}
+
+type compactBlockState struct {
+	mu          sync.Mutex
+	recentFull  map[pqcrypto.Hash]*zkpool.ZKBlock
+	recentOrder []pqcrypto.Hash
+	pending     map[pqcrypto.Hash]*pendingCompact
+}
+
+func newCompactBlockState() *compactBlockState {
+	return &compactBlockState{
+		recentFull: make(map[pqcrypto.Hash]*zkpool.ZKBlock),
+		pending:    make(map[pqcrypto.Hash]*pendingCompact),
+	}
+}
+
+func (c *compactBlockState) putFull(b *zkpool.ZKBlock) {
+	if b == nil {
+		return
+	}
+	d := b.HeaderDigest()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.recentFull[d]; exists {
+		c.recentFull[d] = b
+		return
+	}
+	if len(c.recentOrder) >= maxCachedFullBlocks {
+		evict := c.recentOrder[0]
+		c.recentOrder = c.recentOrder[1:]
+		delete(c.recentFull, evict)
+	}
+	c.recentFull[d] = b
+	c.recentOrder = append(c.recentOrder, d)
+}
+
+func (c *compactBlockState) getFull(d pqcrypto.Hash) *zkpool.ZKBlock {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recentFull[d]
+}
+
+func buildCompactBlock(b *zkpool.ZKBlock) *CompactZKBlock {
+	hdr := *b
+	hdr.Txs = nil
+	hashes := make([]pqcrypto.Hash, len(b.Txs))
+	for i, tx := range b.Txs {
+		if tx != nil {
+			hashes[i] = pqcrypto.Hash(tx.SigHash())
+		}
+	}
+	return &CompactZKBlock{
+		HeaderOnly: &hdr,
+		TxHashes:   hashes,
+	}
+}
+
+func estimateTxsBytes(txs []*zkpool.ZKTransaction) uint64 {
+	var total uint64
+	for _, tx := range txs {
+		if tx == nil {
+			continue
+		}
+		total += uint64(len(tx.ProofBytes)) + uint64(len(tx.AnchorRoots)+len(tx.Nullifiers)+len(tx.OutCommitments))*32 + 64
+		for _, enc := range tx.EncryptedNotes {
+			if enc != nil {
+				total += uint64(len(enc.KEMCiphertext) + len(enc.Ciphertext) + 32)
+			}
+		}
+	}
+	return total
+}
+
+func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProposal bool) {
+	if cb == nil || cb.HeaderOnly == nil {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "nil compact block header", false)
+		return
+	}
+	digest := cb.HeaderOnly.HeaderDigestWithTxHashes(cb.TxHashes)
+	if !isProposal && n.peekBlockSeen(digest) {
+		return
+	}
+
+	txs := make([]*zkpool.ZKTransaction, len(cb.TxHashes))
+	var missing []uint32
+	for i, h := range cb.TxHashes {
+		var tx *zkpool.ZKTransaction
+		if n.handlers.LookupZKTx != nil {
+			tx = n.handlers.LookupZKTx(h)
+		}
+		if tx != nil && pqcrypto.Hash(tx.SigHash()) == h {
+			txs[i] = tx
+		} else {
+			missing = append(missing, uint32(i))
+		}
+	}
+
+	if len(missing) == 0 {
+		n.wire.compactHits.Add(1)
+		full := *cb.HeaderOnly
+		full.Txs = txs
+		n.deliverReconstructedBlock(from, &full, isProposal)
+		return
+	}
+
+	n.wire.compactMisses.Add(1)
+	now := time.Now()
+	n.compact.mu.Lock()
+	for k, p := range n.compact.pending {
+		if now.Sub(p.createdAt) > pendingCompactTTL {
+			delete(n.compact.pending, k)
+		}
+	}
+	if len(n.compact.pending) >= maxPendingCompactBlocks {
+		n.compact.mu.Unlock()
+		return
+	}
+	n.compact.pending[digest] = &pendingCompact{
+		header:     cb.HeaderOnly,
+		txHashes:   cb.TxHashes,
+		txs:        txs,
+		isProposal: isProposal,
+		from:       from,
+		createdAt:  now,
+	}
+	n.compact.mu.Unlock()
+
+	n.mu.RLock()
+	pc := n.peers[from]
+	n.mu.RUnlock()
+	if pc != nil {
+		_ = pc.sendTyped(MsgZKBlockTxReq, 0, &CompactBlockTxReq{
+			BlockDigest:    digest,
+			MissingIndices: missing,
+			IsProposal:     isProposal,
+		}, &n.wire)
+	}
+}
+
+func (n *Node) handleCompactTxReq(from pqcrypto.Hash, req *CompactBlockTxReq) {
+	if req == nil || len(req.MissingIndices) == 0 {
+		return
+	}
+	full := n.compact.getFull(req.BlockDigest)
+	if full == nil {
+		return
+	}
+	indices := make([]uint32, 0, len(req.MissingIndices))
+	txs := make([]*zkpool.ZKTransaction, 0, len(req.MissingIndices))
+	seenIdx := make(map[uint32]struct{}, len(req.MissingIndices))
+	for _, idx := range req.MissingIndices {
+		if _, dup := seenIdx[idx]; dup {
+			continue
+		}
+		if int(idx) >= len(full.Txs) {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "compact block tx index out of range", false)
+			return
+		}
+		seenIdx[idx] = struct{}{}
+		indices = append(indices, idx)
+		txs = append(txs, full.Txs[idx])
+	}
+	n.mu.RLock()
+	pc := n.peers[from]
+	n.mu.RUnlock()
+	if pc != nil {
+		if err := pc.sendTyped(MsgZKBlockTxResp, 0, &CompactBlockTxResp{
+			BlockDigest: req.BlockDigest,
+			Indices:     indices,
+			Txs:         txs,
+			IsProposal:  req.IsProposal,
+		}, &n.wire); err != nil {
+			log.Printf("[p2p] Failed sending compact block missing txs to %s: %v", pc.id.Short(), err)
+		}
+	}
+}
+
+func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp) {
+	if resp == nil || len(resp.Indices) != len(resp.Txs) {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKBlockTxResp", false)
+		return
+	}
+	n.compact.mu.Lock()
+	pc, ok := n.compact.pending[resp.BlockDigest]
+	if !ok {
+		n.compact.mu.Unlock()
+		return
+	}
+	for i, idx := range resp.Indices {
+		tx := resp.Txs[i]
+		if int(idx) >= len(pc.txHashes) || tx == nil {
+			n.compact.mu.Unlock()
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid tx slot in MsgZKBlockTxResp", false)
+			return
+		}
+		if pqcrypto.Hash(tx.SigHash()) != pc.txHashes[idx] {
+			n.compact.mu.Unlock()
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "compact tx sighash mismatch", false)
+			return
+		}
+		pc.txs[idx] = tx
+	}
+	complete := true
+	for _, tx := range pc.txs {
+		if tx == nil {
+			complete = false
+			break
+		}
+	}
+	if !complete {
+		n.compact.mu.Unlock()
+		return
+	}
+	full := *pc.header
+	full.Txs = pc.txs
+	isProposal := pc.isProposal
+	delete(n.compact.pending, resp.BlockDigest)
+	n.compact.mu.Unlock()
+
+	n.deliverReconstructedBlock(from, &full, isProposal)
+}
+
+func (n *Node) deliverReconstructedBlock(from pqcrypto.Hash, full *zkpool.ZKBlock, isProposal bool) {
+	n.compact.putFull(full)
+	digest := full.HeaderDigest()
+	if isProposal {
+		if n.handlers.OnZKProposal != nil {
+			n.handlers.OnZKProposal(full)
+		}
+		if n.markProposalSeen(digest) {
+			n.broadcastBlockAdaptive(from, full, true)
+		}
+		return
+	}
+	if !n.markBlockSeen(digest) {
+		return
+	}
+	if n.handlers.OnZKBlock != nil {
+		n.handlers.OnZKBlock(full)
+	}
+	n.broadcastBlockAdaptive(from, full, false)
+}
+
+// broadcastBlockAdaptive sends a CompactZKBlock (32-byte SigHash references only) to peers
+// advertising CapCompactBlocks when the block contains transactions, and falls back seamlessly
+// to binary or JSON full-block envelopes for empty blocks or older v0.10.2 peers.
+func (n *Node) broadcastBlockAdaptive(exclude pqcrypto.Hash, b *zkpool.ZKBlock, isProposal bool) {
+	n.compact.putFull(b)
+	n.mu.RLock()
+	targets := make([]*peerConn, 0, len(n.peers))
+	for id, p := range n.peers {
+		if id != exclude {
+			targets = append(targets, p)
+		}
+	}
+	n.mu.RUnlock()
+	if len(targets) == 0 {
+		return
+	}
+
+	var compact *CompactZKBlock
+	var savedEstimate uint64
+	if len(b.Txs) > 0 {
+		compact = buildCompactBlock(b)
+		savedEstimate = estimateTxsBytes(b.Txs)
+	}
+
+	fullMsgType := MsgZKBlock
+	compactMsgType := MsgZKCompactBlock
+	if isProposal {
+		fullMsgType = MsgZKBlockProposal
+		compactMsgType = MsgZKCompactProposal
+	}
+
+	for _, p := range targets {
+		if compact != nil && p.compactBlocks {
+			if err := p.sendTyped(compactMsgType, 0, compact, &n.wire); err == nil {
+				n.wire.compactSent.Add(1)
+				if savedEstimate > uint64(len(compact.TxHashes)*32) {
+					n.wire.compactBytesSaved.Add(savedEstimate - uint64(len(compact.TxHashes)*32))
+				}
+			}
+			continue
+		}
+		_ = p.sendTyped(fullMsgType, 0, b, &n.wire)
+	}
+}

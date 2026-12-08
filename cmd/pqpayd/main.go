@@ -24,7 +24,8 @@ func main() {
 	peersCSV := flag.String("peers", "", "comma-separated peer P2P addresses (e.g. seed1.quantapay.org:9000,seed2.quantapay.org:9000)")
 	validatorsCSV := flag.String("validators", os.Getenv("PQPAY_VALIDATORS"), "comma-separated 64-char hex ML-DSA-65 ValidatorIDs for rotating-leader BFT")
 	validator := flag.Bool("validator", false, "enable single-node block production when --validators is empty")
-	blockInterval := flag.Duration("block-interval", 5*time.Second, "block interval / BFT view-change timeout")
+	blockInterval := flag.Duration("block-interval", 3*time.Second, "idle block interval / BFT view-change timeout")
+	fastBlockDelayRaw := flag.String("fast-block-delay", os.Getenv("PQPAY_FAST_BLOCK_DELAY"), "event-driven Round-0 proposal delay when mempool has pending txs (default 1500ms)")
 	founderAddr := flag.String("founder-addr", os.Getenv("PQPAY_FOUNDER_ADDR"), "optional override for consensus-enforced Epoch-0 20% founder address (defaults to canonical network address)")
 	rewardAddr := flag.String("reward-addr", os.Getenv("PQPAY_REWARD_ADDR"), "optional cold qtpzk1... payout address for this validator's 80% block rewards")
 	apiToken := flag.String("api-token", os.Getenv("PQPAY_API_TOKEN"), "optional Bearer token for wallet & mutating RPC/UI actions")
@@ -79,14 +80,22 @@ func main() {
 		}
 	}
 
+	var fastBlockDelay time.Duration
+	if s := strings.TrimSpace(*fastBlockDelayRaw); s != "" {
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
+			fastBlockDelay = d
+		}
+	}
+
 	d, err := node.Start(node.Config{
-		DataDir:       *dataDir,
-		P2PListen:     *p2pListen,
-		RPCListen:     *rpcListen,
-		Peers:         peers,
-		Validator:     *validator,
-		Validators:    validators,
-		BlockInterval: *blockInterval,
+		DataDir:        *dataDir,
+		P2PListen:      *p2pListen,
+		RPCListen:      *rpcListen,
+		Peers:          peers,
+		Validator:      *validator,
+		Validators:     validators,
+		BlockInterval:  *blockInterval,
+		FastBlockDelay: fastBlockDelay,
 		FounderAddr:   *founderAddr,
 		RewardAddr:    *rewardAddr,
 		APIToken:      *apiToken,

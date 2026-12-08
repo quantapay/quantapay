@@ -290,12 +290,12 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 
 func (d *Daemon) bftLoop(ctx context.Context) {
 	defer d.wg.Done()
-	tick := d.cfg.BlockInterval / 5
+	tick := d.cfg.FastBlockDelay / 4
 	if tick < 40*time.Millisecond {
 		tick = 40 * time.Millisecond
 	}
-	if tick > 250*time.Millisecond {
-		tick = 250 * time.Millisecond
+	if tick > 200*time.Millisecond {
+		tick = 200 * time.Millisecond
 	}
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
@@ -304,6 +304,8 @@ func (d *Daemon) bftLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-d.bftWakeCh:
+			d.bftTick()
 		case <-ticker.C:
 			d.bftTick()
 		}
@@ -313,6 +315,7 @@ func (d *Daemon) bftLoop(ctx context.Context) {
 func (d *Daemon) bftTick() {
 	curHeight := d.pool.Height()
 	nextHeight := curHeight + 1
+	hasPending := d.mempoolSize() > 0
 
 	d.bft.mu.Lock()
 	if len(d.bft.roster) == 0 || !d.bft.selfInRoster {
@@ -326,11 +329,22 @@ func (d *Daemon) bftTick() {
 		return
 	}
 	elapsed := time.Since(d.bft.heightEnteredAt)
-	if elapsed < d.cfg.BlockInterval {
+	// Event-Driven Fast-Path BFT (Phase 9.2):
+	// When transactions are waiting in mempool, the Round-0 leader proposes as soon as
+	// FastBlockDelay (default 1.5s) elapses -> ~2s POS finality! When idle, empty blocks wait
+	// full BlockInterval, and Round>=1 view changes strictly wait full BlockInterval*(round+1).
+	round0Wait := d.cfg.BlockInterval
+	if hasPending && d.cfg.FastBlockDelay > 0 && d.cfg.FastBlockDelay < round0Wait {
+		round0Wait = d.cfg.FastBlockDelay
+	}
+	if elapsed < round0Wait {
 		d.bft.mu.Unlock()
 		return
 	}
-	round := uint64(elapsed/d.cfg.BlockInterval) - 1
+	var round uint64
+	if elapsed >= d.cfg.BlockInterval {
+		round = uint64(elapsed/d.cfg.BlockInterval) - 1
+	}
 	leader := d.bft.leaderFor(nextHeight, round)
 	key := heightRoundKey{height: nextHeight, round: round}
 

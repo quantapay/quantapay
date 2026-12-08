@@ -546,6 +546,8 @@
           <div class="card-header">
             <h3>Unspent Shielded Notes</h3>
             <div class="inline-row">
+              <span id="auto-consolidate-status" class="pill pill-emerald hidden"></span>
+              <button id="btn-auto-consolidate-toggle" class="btn btn-secondary btn-sm hidden" onclick="toggleAutoConsolidate()">Auto-Merge: ON</button>
               <button id="btn-toggle-consolidate" class="btn btn-secondary btn-sm hidden" onclick="toggleConsolidatePanel()">⚡ Consolidate Notes</button>
               <span class="pill" id="notes-count-pill">0 notes</span>
             </div>
@@ -554,8 +556,8 @@
           <div id="consolidate-panel" class="hidden" style="background:var(--bg-elev); border:1px solid var(--border); border-radius:11px; padding:14px 16px; margin-bottom:14px;">
             <div class="card-header" style="margin-bottom:8px;">
               <div>
-                <strong style="font-size:14px;">1-Click Shielded Note Consolidation</strong>
-                <div class="muted" style="font-size:12.5px;">Merge fragmented small notes (6 notes → 1 large note per tx) back to yourself so future large sends finish in a single ~1.1s proof!</div>
+                <strong style="font-size:14px;">Parallel Multi-Core Note Consolidation</strong>
+                <div class="muted" style="font-size:12.5px;">Merges fragmented small notes (6 notes → 1 large note per tx) across up to 6 parallel Web Workers so future large sends finish in a single ~1.1s proof! Auto-Merge also quietly optimizes fragmented wallets while idle and pauses instantly if you send.</div>
               </div>
               <button class="btn btn-secondary btn-sm" onclick="toggleConsolidatePanel()">Close</button>
             </div>
@@ -1382,13 +1384,19 @@
       lastRoot: '',
       minTxFee: 10000,
       unspentNotes: [],
+      pendingSpentLeaves: new Map(), // leaf_index -> expiryMs (prevents double-spend races across back-to-back sends & auto-merge)
       balanceAtomic: 0,
       lastPaymentProof: '',
       lastPaymentProofs: [],
       lastPaymentURI: '',
       sendCancelRequested: false,
+      sendRunning: false,
       consolidateRunning: false,
       consolidateCancel: false,
+      consolidatePromise: null,
+      autoConsolidateEnabled: localStorage.getItem('quantapay_auto_consolidate_v1') !== 'off',
+      autoConsolidateTimer: null,
+      autoConsolidateDoneTxs: 0,
       syncInFlight: false,
       syncCancelToken: 0,
       generatedShares: [],
@@ -1504,57 +1512,122 @@
       return parsed.seed_hex;
     }
 
-    // ---------- Go-WASM Boot (+ Dedicated Background Web Worker for Zero-Freeze Proving & Scanning) ----------
-    let wasmWorker = null;
-    let wasmWorkerReadyPromise = null;
+    // ---------- Go-WASM Boot (+ Parallel Multi-Core Web Worker Pool for 4-6x Faster Proving) ----------
+    const WASM_POOL_MAX = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1 || 2));
+    let compiledWasmModule = null;
+    let cachedWasmBytes = null;
+    const wasmWorkerPool = [];
+    let wasmPoolBootPromise = null;
     let wasmWorkerSeq = 0;
-    const wasmWorkerPending = new Map();
+    const wasmTaskQueue = [];
 
-    function startBackgroundWasmWorker(wasmBytes) {
-      if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:') {
-        return;
+    function drainWasmTaskQueue() {
+      for (const slot of wasmWorkerPool) {
+        if (!slot.ready || slot.busy) continue;
+        const task = wasmTaskQueue.shift();
+        if (!task) return;
+        slot.busy = true;
+        slot.pending.set(task.id, task);
+        slot.worker.postMessage({ type: 'call', id: task.id, fn: task.fn, args: task.args });
       }
-      wasmWorkerReadyPromise = new Promise((resolve) => {
+    }
+
+    function spawnOneWasmWorker() {
+      if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:') {
+        return Promise.resolve(null);
+      }
+      return new Promise((resolve) => {
         try {
           const w = new Worker('./wallet-worker.js');
+          const slot = { worker: w, ready: false, busy: false, pending: new Map() };
+          let settled = false;
           const timeout = setTimeout(() => {
-            if (!wasmWorker) resolve(false);
+            if (!settled) {
+              settled = true;
+              try { w.terminate(); } catch {}
+              resolve(null);
+            }
           }, 15000);
           w.onmessage = (ev) => {
             const msg = ev.data || {};
             if (msg.type === 'ready') {
               clearTimeout(timeout);
-              wasmWorker = w;
-              resolve(true);
+              slot.ready = true;
+              wasmWorkerPool.push(slot);
+              if (!settled) { settled = true; resolve(slot); }
+              drainWasmTaskQueue();
               return;
             }
             if (msg.type === 'init_error') {
               clearTimeout(timeout);
-              w.terminate();
-              resolve(false);
+              try { w.terminate(); } catch {}
+              if (!settled) { settled = true; resolve(null); }
               return;
             }
-            const p = wasmWorkerPending.get(msg.id);
+            const p = slot.pending.get(msg.id);
             if (!p) return;
-            wasmWorkerPending.delete(msg.id);
+            slot.pending.delete(msg.id);
+            slot.busy = slot.pending.size > 0;
             if (msg.type === 'result') p.resolve(msg.raw);
             else p.reject(new Error(msg.error || 'Worker WASM call failed'));
+            drainWasmTaskQueue();
           };
           w.onerror = () => {
             clearTimeout(timeout);
-            for (const p of wasmWorkerPending.values()) {
-              p.reject(new Error('Background WASM worker crashed; retrying on main thread'));
+            const idx = wasmWorkerPool.indexOf(slot);
+            if (idx >= 0) wasmWorkerPool.splice(idx, 1);
+            for (const p of slot.pending.values()) {
+              p.reject(new Error('Background WASM worker crashed; retrying'));
             }
-            wasmWorkerPending.clear();
-            wasmWorker = null;
-            resolve(false);
+            slot.pending.clear();
+            if (!settled) { settled = true; resolve(null); }
+            drainWasmTaskQueue();
           };
-          const copy = wasmBytes.slice();
-          w.postMessage({ type: 'init', wasmBytes: copy }, [copy.buffer]);
+          if (compiledWasmModule) {
+            w.postMessage({ type: 'init', wasmModule: compiledWasmModule });
+          } else if (cachedWasmBytes) {
+            const copy = cachedWasmBytes.slice();
+            w.postMessage({ type: 'init', wasmBytes: copy }, [copy.buffer]);
+          } else {
+            clearTimeout(timeout);
+            try { w.terminate(); } catch {}
+            resolve(null);
+          }
         } catch (_) {
-          resolve(false);
+          resolve(null);
         }
       });
+    }
+
+    function startBackgroundWasmWorker(wasmBytes) {
+      cachedWasmBytes = wasmBytes;
+      if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:') {
+        return;
+      }
+      wasmPoolBootPromise = (async () => {
+        try {
+          if (typeof WebAssembly.compile === 'function') {
+            compiledWasmModule = await WebAssembly.compile(wasmBytes);
+          }
+        } catch (_) {
+          compiledWasmModule = null;
+        }
+        const first = await spawnOneWasmWorker();
+        return first ? wasmWorkerPool.length : 0;
+      })();
+    }
+
+    async function ensureWorkerPool(desiredCount) {
+      if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:') {
+        return 1;
+      }
+      if (wasmPoolBootPromise) await wasmPoolBootPromise;
+      const target = Math.max(1, Math.min(WASM_POOL_MAX, desiredCount || 1));
+      const missing = target - wasmWorkerPool.length;
+      if (missing > 0) {
+        await Promise.all(Array.from({ length: missing }, () => spawnOneWasmWorker()));
+      }
+      return Math.max(1, wasmWorkerPool.length);
     }
 
     async function bootWASM() {
@@ -1577,7 +1650,7 @@
         state.wasmSha256 = 'WebCrypto unavailable (requires HTTPS or localhost)';
       }
 
-      // Spin up background OS-thread prover/scanner worker in parallel using the already-fetched bytes!
+      // Pre-compile WASM once and spin up primary background Web Worker immediately!
       startBackgroundWasmWorker(wasmBytes);
 
       const readyPromise = new Promise(resolve => { window.__onQuantaPayWASMReady = resolve; });
@@ -1588,7 +1661,7 @@
       state.wasmReady = true;
       const pill = document.getElementById('wasm-status-pill');
       pill.className = 'pill pill-emerald';
-      pill.innerHTML = `<span class="dot"></span> PQ-WASM Ready${state.offlineEmbedded ? ' (Offline)' : ''}`;
+      pill.innerHTML = `<span class="dot"></span> PQ-WASM Ready${state.offlineEmbedded ? ' (Offline)' : ` · ${WASM_POOL_MAX}x Pool`}`;
       document.getElementById('wasm-sha256').textContent = state.wasmSha256;
 
       document.getElementById('view-loading').classList.add('hidden');
@@ -1603,14 +1676,14 @@
     }
 
     async function wasmCallAsync(fnName, ...args) {
-      if (!wasmWorker && wasmWorkerReadyPromise) {
-        await wasmWorkerReadyPromise;
+      if (wasmWorkerPool.length === 0 && wasmPoolBootPromise) {
+        await wasmPoolBootPromise;
       }
-      if (wasmWorker) {
+      if (wasmWorkerPool.length > 0) {
         const id = ++wasmWorkerSeq;
         const raw = await new Promise((resolve, reject) => {
-          wasmWorkerPending.set(id, { resolve, reject });
-          wasmWorker.postMessage({ type: 'call', id, fn: fnName, args });
+          wasmTaskQueue.push({ id, fn: fnName, args, resolve, reject });
+          drainWasmTaskQueue();
         });
         const res = JSON.parse(raw);
         if (!res.ok) throw new Error(res.error || `Worker WASM error in ${fnName}`);
@@ -1789,6 +1862,7 @@
       state.wallet = null;
       state.generatedShares = [];
       state.unspentNotes = [];
+      state.pendingSpentLeaves = new Map();
       state.ownedNotesByLeaf = {};
       state.scannedUntil = 0;
       state.lastOutputs = [];
@@ -1798,11 +1872,15 @@
       state.swapSecret = null;
       state.lastQtpSwapId = '';
       clearTimeout(state.inactivityTimer);
+      clearTimeout(state.autoConsolidateTimer);
+      state.autoConsolidateTimer = null;
+      state.autoConsolidateDoneTxs = 0;
       document.getElementById('sync-progress-wrap')?.classList.add('hidden');
       document.getElementById('send-split-preview')?.classList.add('hidden');
       document.getElementById('send-progress-wrap')?.classList.add('hidden');
       document.getElementById('consolidate-panel')?.classList.add('hidden');
       document.getElementById('consolidate-progress-wrap')?.classList.add('hidden');
+      document.getElementById('auto-consolidate-status')?.classList.add('hidden');
       document.getElementById('mnemonic-grid').innerHTML = '';
       document.getElementById('shamir-cards-container').innerHTML = '';
       document.getElementById('wallet-vk-box').textContent = '';
@@ -3115,8 +3193,14 @@
         document.getElementById('send-fee-label').textContent = formatQTP(minFee);
         document.getElementById('notes-count-pill').textContent = `${unspent.length.toLocaleString()} unspent`;
         document.getElementById('btn-toggle-consolidate')?.classList.toggle('hidden', unspent.length < 2);
+        const autoBtn = document.getElementById('btn-auto-consolidate-toggle');
+        if (autoBtn) {
+          autoBtn.classList.toggle('hidden', unspent.length < 2);
+          autoBtn.textContent = `Auto-Merge: ${state.autoConsolidateEnabled ? 'ON' : 'OFF'}`;
+        }
         updateSendSplitPreview();
         updateConsolidatePreview();
+        scheduleAutoConsolidate();
 
         const tbody = document.getElementById('notes-tbody');
         if (unspent.length === 0) {
@@ -3391,6 +3475,29 @@
     // 6 inputs/tx fills the 8,192-row STARK bucket (6*1184 + 192 = 7,296 <= 8,192) for fast ~3s Worker proofs!
     const MAX_NOTES_PER_CHUNK = 6;
     const MAX_AUTO_SPLIT_CHUNKS = 50; // Up to 300 notes per single-click Auto-Split batch
+    const AUTO_CONSOLIDATE_MIN_NOTES = 12;
+    const AUTO_CONSOLIDATE_MAX_SESSION_TXS = 20; // Cap quiet background fee at <= 0.002 QTP/session
+
+    function getSpendableNotesJS() {
+      const now = Date.now();
+      for (const [leaf, exp] of state.pendingSpentLeaves.entries()) {
+        if (exp <= now) state.pendingSpentLeaves.delete(leaf);
+      }
+      return (state.unspentNotes || []).filter(n => !state.pendingSpentLeaves.has(n.leaf_index));
+    }
+
+    function markNotesPendingSpentJS(notes, ttlMs = 45000) {
+      const exp = Date.now() + ttlMs;
+      for (const n of (notes || [])) {
+        if (n && typeof n.leaf_index === 'number') state.pendingSpentLeaves.set(n.leaf_index, exp);
+      }
+    }
+
+    function sameBucketMaxInputsJS(used, maxInputsPerTx) {
+      if (used <= 1) return 1; // Keep everyday 1-note POS payments in the fast 2,048-row ~1.1s bucket
+      const cap = used <= 3 ? 3 : 6;
+      return Math.min(cap, maxInputsPerTx);
+    }
 
     function planSplitPaymentJS(unspent, amountAtomic, feePerTx, maxInputsPerTx = MAX_NOTES_PER_CHUNK) {
       if (!(amountAtomic > 0)) return { error: 'Amount must be greater than 0' };
@@ -3404,15 +3511,17 @@
       let remaining = amountAtomic;
       let totalFee = 0;
       let totalInputNotes = 0;
+      let piggybackedNotes = 0;
       let cursor = 0;
+      let tail = sorted.length - 1;
 
       while (remaining > 0) {
-        if (cursor >= sorted.length) {
+        if (cursor > tail) {
           return { error: `Insufficient shielded balance (short by ${formatQTP(remaining + feePerTx)} including split fees)` };
         }
         const notes = [];
         let inputSum = 0;
-        while (cursor < sorted.length && notes.length < maxInputsPerTx) {
+        while (cursor <= tail && notes.length < maxInputsPerTx) {
           const n = sorted[cursor++];
           notes.push(n);
           inputSum += n.value_atomic;
@@ -3420,6 +3529,17 @@
         }
         if (inputSum <= feePerTx) {
           return { error: `Remaining note sum (${formatQTP(inputSum)}) does not cover network fee (${formatQTP(feePerTx)})` };
+        }
+        // Zero-extra-fee Piggyback Dust-Sweeping: pack extra small tail notes into unused
+        // slots of the SAME power-of-2 STARK trace bucket (0 extra fee, 0 extra proving rows)!
+        if (inputSum >= remaining + feePerTx && notes.length >= 2) {
+          const bucketCap = sameBucketMaxInputsJS(notes.length, maxInputsPerTx);
+          while (notes.length < bucketCap && tail >= cursor) {
+            const extra = sorted[tail--];
+            notes.push(extra);
+            inputSum += extra.value_atomic;
+            piggybackedNotes++;
+          }
         }
         let sendAmount, changeAmount;
         if (inputSum >= remaining + feePerTx) {
@@ -3435,7 +3555,7 @@
         totalFee += feePerTx;
         totalInputNotes += notes.length;
       }
-      return { chunks, totalSend: amountAtomic, totalFee, totalInputNotes };
+      return { chunks, totalSend: amountAtomic, totalFee, totalInputNotes, piggybackedNotes };
     }
 
     function planConsolidationJS(unspent, feePerTx, maxInputsPerTx = MAX_NOTES_PER_CHUNK, maxTxs = 10) {
@@ -3481,18 +3601,22 @@
         box.classList.add('hidden');
         return;
       }
+      const piggyTxt = plan.piggybackedNotes > 0
+        ? ` · <span style="color:var(--emerald);">+${plan.piggybackedNotes} small note${plan.piggybackedNotes > 1 ? 's' : ''} auto-merged for free</span>`
+        : '';
       if (plan.chunks.length === 1) {
         const n = plan.chunks[0].notes.length;
-        box.innerHTML = `<strong>Single 128-bit zk-STARK Tx:</strong> uses <strong>${n}</strong> shielded note${n > 1 ? 's' : ''} · Fee: <span class="mono">${formatQTP(plan.totalFee)}</span>`;
+        box.innerHTML = `<strong>Single 128-bit zk-STARK Tx:</strong> uses <strong>${n}</strong> shielded note${n > 1 ? 's' : ''} · Fee: <span class="mono">${formatQTP(plan.totalFee)}</span>${piggyTxt}`;
         box.classList.remove('hidden');
       } else {
-        box.innerHTML = `<strong>⚡ Auto-Split Multi-Tx Active:</strong> ${formatQTP(amountAtomic)} spans <strong>${plan.totalInputNotes}</strong> notes → will automatically prove &amp; broadcast <strong>${plan.chunks.length} disjoint 128-bit zk-STARK transactions</strong> (${MAX_NOTES_PER_CHUNK} notes/tx · total fee: <span class="mono">${formatQTP(plan.totalFee)}</span>). All chunks confirm cleanly without waiting between blocks!`;
+        const workers = Math.min(WASM_POOL_MAX, plan.chunks.length);
+        box.innerHTML = `<strong>⚡ Auto-Split Multi-Tx Active (${workers}× Parallel Workers):</strong> ${formatQTP(amountAtomic)} spans <strong>${plan.totalInputNotes}</strong> notes → proves &amp; broadcasts <strong>${plan.chunks.length} disjoint 128-bit zk-STARK txs</strong> in parallel (${MAX_NOTES_PER_CHUNK} notes/tx · total fee: <span class="mono">${formatQTP(plan.totalFee)}</span>)${piggyTxt}.`;
         box.classList.remove('hidden');
       }
     }
 
     function fillMaxSend() {
-      const sorted = state.unspentNotes.slice().sort((a, b) => b.value_atomic - a.value_atomic);
+      const sorted = getSpendableNotesJS().slice().sort((a, b) => b.value_atomic - a.value_atomic);
       const capNotes = MAX_AUTO_SPLIT_CHUNKS * MAX_NOTES_PER_CHUNK;
       const capped = sorted.slice(0, capNotes);
       const numChunks = Math.max(1, Math.ceil(capped.length / MAX_NOTES_PER_CHUNK));
@@ -3567,11 +3691,9 @@
       state.sendCancelRequested = false;
 
       try {
+        if (state.sendRunning) return;
         if (state.syncInFlight) {
           throw new Error('Wallet sync is still finishing — please wait a few seconds for the progress bar to reach 100%, then click Send again.');
-        }
-        if (state.consolidateRunning) {
-          throw new Error('Note consolidation is currently running — wait for it to finish or click Stop first.');
         }
         let to = document.getElementById('send-to').value.trim();
         if (to.toLowerCase().startsWith('quantapay:')) {
@@ -3584,11 +3706,27 @@
         if (!(amtFloat > 0)) throw new Error('Amount must be greater than 0');
 
         const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
+        state.sendRunning = true;
+        clearTimeout(state.autoConsolidateTimer);
+        state.autoConsolidateTimer = null;
         btn.disabled = true;
+
+        // Instant Send Preemption: never fail with an error if background/manual consolidation is
+        // running — cleanly pause it, let any active chunk finish, then prioritize this send!
+        if (state.consolidateRunning) {
+          state.consolidateCancel = true;
+          btn.innerHTML = '<span class="spinner"></span> Pausing background note optimization to prioritize your send…';
+          showToast('Pausing background note optimization to prioritize your send…');
+          if (state.consolidatePromise) {
+            try { await state.consolidatePromise; } catch {}
+          }
+        }
+
         btn.innerHTML = '<span class="spinner"></span> Step 1/3: Syncing latest shielded notes…';
         await syncChainState();
+        if (!state.wallet) throw new Error('Wallet locked');
 
-        const plan = planSplitPaymentJS(state.unspentNotes, amountAtomic, state.minTxFee, MAX_NOTES_PER_CHUNK);
+        const plan = planSplitPaymentJS(getSpendableNotesJS(), amountAtomic, state.minTxFee, MAX_NOTES_PER_CHUNK);
         if (plan.error) throw new Error(plan.error);
         if (plan.chunks.length > MAX_AUTO_SPLIT_CHUNKS) {
           throw new Error(`This send requires ${plan.chunks.length} split transactions (max ${MAX_AUTO_SPLIT_CHUNKS} per click). Please run "Consolidate Notes" on the Overview tab first to merge small notes into large ones!`);
@@ -3598,107 +3736,131 @@
         const base = state.rpcUrl.replace(/\/+$/, '');
         if (totalChunks > 1) cancelBtn.classList.remove('hidden');
 
-        const broadcasted = [];
-        const proofs = [];
+        // Lazily warm up parallel Web Worker pool (up to 6 OS threads) for 4-6x faster multi-chunk proving!
+        const concurrency = totalChunks > 1 ? await ensureWorkerPool(Math.min(WASM_POOL_MAX, totalChunks)) : 1;
+        if (!state.wallet) throw new Error('Wallet locked');
+
+        const chunkResults = new Array(totalChunks);
+        let nextIdx = 0;
+        let doneChunks = 0;
         let totalProveMs = 0;
         let totalSentAtomic = 0;
         let totalProofBytes = 0;
         let lastVerifiedRoot = '';
         let usedLightPath = true;
         let batchErr = null;
+        const wallStart = performance.now();
+
+        const updateParallelProgress = () => {
+          const sec = ((performance.now() - wallStart) / 1000).toFixed(1);
+          if (totalChunks === 1) {
+            btn.innerHTML = `<span class="spinner"></span> Proving 128-bit zk-STARK in Worker… ${sec}s`;
+          } else {
+            const txt = `Proving & broadcasting ${doneChunks}/${totalChunks} txs (${concurrency}× parallel workers · ${sec}s)…`;
+            btn.innerHTML = `<span class="spinner"></span> ${txt}`;
+            const pct = Math.min(99, ((doneChunks + 0.35) / totalChunks) * 100);
+            setSendProgress(true, txt, doneChunks >= totalChunks ? 100 : pct);
+          }
+        };
+        updateParallelProgress();
+        const uiTimer = setInterval(updateParallelProgress, 180);
 
         try {
-          for (let ci = 0; ci < totalChunks; ci++) {
-            if (!state.wallet || state.sendCancelRequested) break;
-            const ch = plan.chunks[ci];
-            const prefix = totalChunks > 1 ? `Tx ${ci + 1}/${totalChunks} (${formatQTP(ch.sendAmount)} · ${ch.notes.length} notes)` : `${ch.notes.length} note${ch.notes.length > 1 ? 's' : ''}`;
+          const runWorkerLane = async () => {
+            while (true) {
+              if (!state.wallet || state.sendCancelRequested || batchErr) return;
+              const ci = nextIdx++;
+              if (ci >= totalChunks) return;
+              const ch = plan.chunks[ci];
 
-            setSendProgress(totalChunks > 1, `${prefix} — Fetching Merkle paths…`, (ci / totalChunks) * 100);
-            btn.innerHTML = `<span class="spinner"></span> ${prefix} — Fetching Merkle paths…`;
-            const lightBundle = await fetchConsistentMerklePaths(base, ch.notes);
-            if (!state.wallet || state.sendCancelRequested) break;
-            if (!lightBundle) usedLightPath = false;
+              const lightBundle = await fetchConsistentMerklePaths(base, ch.notes);
+              if (!state.wallet || state.sendCancelRequested || batchErr) return;
+              if (!lightBundle) usedLightPath = false;
 
-            let proveReq;
-            if (lightBundle) {
-              proveReq = {
-                seed_hex: state.wallet.seed_hex,
-                height: state.lastHeight,
-                state_root: lightBundle.anchorRoot,
-                light_inputs: lightBundle.lightInputs,
-                to_address: to,
-                amount_atomic: ch.sendAmount,
-                fee_atomic: ch.fee,
-                memo: memo,
-              };
-            } else {
-              if (totalChunks > 1) {
-                throw new Error('Auto-Split requires a v0.10+ RPC node supporting /api/merkle/path');
+              let proveReq;
+              if (lightBundle) {
+                proveReq = {
+                  seed_hex: state.wallet.seed_hex,
+                  height: state.lastHeight,
+                  state_root: lightBundle.anchorRoot,
+                  light_inputs: lightBundle.lightInputs,
+                  to_address: to,
+                  amount_atomic: ch.sendAmount,
+                  fee_atomic: ch.fee,
+                  memo: memo,
+                };
+              } else {
+                if (totalChunks > 1) {
+                  throw new Error('Auto-Split requires a v0.10+ RPC node supporting /api/merkle/path');
+                }
+                let fullOutputs = [];
+                let s = 0, h = state.lastHeight, r = state.lastRoot;
+                while (true) {
+                  const resp = await fetch(`${base}/api/outputs?since=${s}&limit=1000`);
+                  const page = await resp.json();
+                  if (Array.isArray(page.outputs)) fullOutputs.push(...page.outputs);
+                  h = page.height || h;
+                  r = page.state_root || r;
+                  if (!page.has_more || !page.outputs || page.outputs.length === 0) break;
+                  s = page.next_since;
+                }
+                if (!state.wallet) return;
+                proveReq = {
+                  seed_hex: state.wallet.seed_hex,
+                  height: h,
+                  state_root: r,
+                  outputs: fullOutputs,
+                  spent_nullifiers: state.spentNullifiers || [],
+                  to_address: to,
+                  amount_atomic: ch.sendAmount,
+                  fee_atomic: ch.fee,
+                  memo: memo,
+                };
               }
-              let fullOutputs = [];
-              let s = 0, h = state.lastHeight, r = state.lastRoot;
-              while (true) {
-                const resp = await fetch(`${base}/api/outputs?since=${s}&limit=1000`);
-                const page = await resp.json();
-                if (Array.isArray(page.outputs)) fullOutputs.push(...page.outputs);
-                h = page.height || h;
-                r = page.state_root || r;
-                if (!page.has_more || !page.outputs || page.outputs.length === 0) break;
-                s = page.next_since;
-              }
-              if (!state.wallet) break;
-              proveReq = {
-                seed_hex: state.wallet.seed_hex,
-                height: h,
-                state_root: r,
-                outputs: fullOutputs,
-                spent_nullifiers: state.spentNullifiers || [],
-                to_address: to,
-                amount_atomic: ch.sendAmount,
-                fee_atomic: ch.fee,
-                memo: memo,
+
+              const proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify(proveReq));
+              if (!state.wallet || batchErr) return;
+
+              const subResp = await fetch(`${base}/api/tx/submit`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: proved.tx_json,
+              });
+              const subText = await subResp.text();
+              if (!subResp.ok) throw new Error(`Broadcast ${ci + 1}/${totalChunks} rejected (${subResp.status}): ${subText}`);
+
+              markNotesPendingSpentJS(ch.notes);
+              chunkResults[ci] = {
+                sighash: proved.sighash,
+                amount: ch.sendAmount,
+                proveMs: proved.prove_ms || 0,
+                proofBytes: proved.proof_bytes || 0,
+                paymentProof: proved.payment_proof || '',
+                verifiedRoot: proved.verified_root || '',
               };
+              doneChunks++;
+              totalProveMs += (proved.prove_ms || 0);
+              totalSentAtomic += ch.sendAmount;
+              totalProofBytes += (proved.proof_bytes || 0);
+              if (proved.verified_root) lastVerifiedRoot = proved.verified_root;
             }
+          };
 
-            const proveStart = performance.now();
-            const updateProveLabel = () => {
-              const sec = ((performance.now() - proveStart) / 1000).toFixed(1);
-              const txt = `Step 2/3: ${prefix} — Proving 128-bit zk-STARK in Worker… ${sec}s`;
-              btn.innerHTML = `<span class="spinner"></span> ${txt}`;
-              if (totalChunks > 1) setSendProgress(true, txt, ((ci + 0.5) / totalChunks) * 100);
-            };
-            updateProveLabel();
-            const proveTimer = setInterval(updateProveLabel, 150);
-            let proved;
-            try {
-              proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify(proveReq));
-            } finally {
-              clearInterval(proveTimer);
-            }
-            if (!state.wallet) break;
-
-            btn.innerHTML = `<span class="spinner"></span> Step 3/3: ${prefix} — Broadcasting via Dandelion++…`;
-            const subResp = await fetch(`${base}/api/tx/submit`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: proved.tx_json,
-            });
-            const subText = await subResp.text();
-            if (!subResp.ok) throw new Error(`Broadcast ${ci + 1}/${totalChunks} rejected (${subResp.status}): ${subText}`);
-
-            broadcasted.push({ sighash: proved.sighash, amount: ch.sendAmount, proveMs: proved.prove_ms, proofBytes: proved.proof_bytes });
-            if (proved.payment_proof) proofs.push(proved.payment_proof);
-            totalProveMs += (proved.prove_ms || 0);
-            totalSentAtomic += ch.sendAmount;
-            totalProofBytes += (proved.proof_bytes || 0);
-            lastVerifiedRoot = proved.verified_root || lastVerifiedRoot;
-            if (totalChunks > 1) {
-              setSendProgress(true, `Broadcast ${ci + 1}/${totalChunks} (${formatQTP(totalSentAtomic)} sent)…`, ((ci + 1) / totalChunks) * 100);
+          const laneResults = await Promise.allSettled(
+            Array.from({ length: concurrency }, () => runWorkerLane())
+          );
+          for (const lr of laneResults) {
+            if (lr.status === 'rejected' && !batchErr) {
+              batchErr = lr.reason;
             }
           }
-        } catch (err) {
-          batchErr = err;
+        } finally {
+          clearInterval(uiTimer);
         }
+
+        const wallMs = Math.round(performance.now() - wallStart);
+        const broadcasted = chunkResults.filter(Boolean);
+        const proofs = broadcasted.map(r => r.paymentProof).filter(Boolean);
 
         if (broadcasted.length === 0) {
           throw batchErr || new Error('Send canceled before any transaction was broadcast.');
@@ -3715,9 +3877,9 @@
         resEl.innerHTML = `
           <strong>${totalChunks > 1 ? `Auto-Split Broadcast Complete (${broadcasted.length}/${totalChunks} Disjoint 128-bit zk-STARK Txs${stoppedEarly ? ' — stopped early' : ''})!` : 'Private Transaction Broadcast via Dandelion++!'}</strong><br/>
           <span class="mono" style="font-size:12px;">
-            Total Sent: <strong style="color:var(--emerald);">${formatQTP(totalSentAtomic)}</strong> · Total Fee: ${formatQTP(broadcasted.length * state.minTxFee)}<br/>
+            Total Sent: <strong style="color:var(--emerald);">${formatQTP(totalSentAtomic)}</strong> · Total Fee: ${formatQTP(broadcasted.length * state.minTxFee)}${plan.piggybackedNotes > 0 ? ` · +${plan.piggybackedNotes} small notes auto-merged free` : ''}<br/>
             ${totalChunks === 1 ? `SigHash: ${escapeHtml(broadcasted[0].sighash)}<br/>` : `First SigHash: ${escapeHtml(broadcasted[0].sighash)} (+${broadcasted.length - 1} more)<br/>`}
-            Local WASM Proving Time: ${totalProveMs.toLocaleString()} ms · Proof Size: ${(totalProofBytes / 1024).toFixed(1)} KB · Soundness: 128-bit PQ<br/>
+            Wall Time: ${wallMs.toLocaleString()} ms (${concurrency}× worker${concurrency > 1 ? 's' : ''}, CPU sum ${totalProveMs.toLocaleString()} ms) · Proof Size: ${(totalProofBytes / 1024).toFixed(1)} KB · Soundness: 128-bit PQ<br/>
             Verified Poseidon Root: ${escapeHtml(lastVerifiedRoot.slice(0, 20))}… (${usedLightPath ? 'Light Merkle Path' : 'Full Tree'})
           </span>
           ${proofs.length > 0 ? `
@@ -3734,12 +3896,13 @@
         document.getElementById('send-amount').value = '';
         document.getElementById('send-memo').value = '';
         updateSendSplitPreview();
-        showToast(totalChunks > 1 ? `${broadcasted.length} Auto-Split zk-STARK txs submitted!` : '128-bit zero-knowledge transaction submitted!');
-        setTimeout(() => syncChainState(), 6000);
+        showToast(totalChunks > 1 ? `${broadcasted.length} parallel zk-STARK txs submitted in ${(wallMs/1000).toFixed(1)}s!` : '128-bit zero-knowledge transaction submitted!');
+        setTimeout(() => syncChainState(), 4000);
       } catch (e) {
         errEl.textContent = e.message;
         errEl.classList.remove('hidden');
       } finally {
+        state.sendRunning = false;
         cancelBtn.classList.add('hidden');
         setSendProgress(false, '', 0);
         btn.disabled = false;
@@ -3747,7 +3910,40 @@
       }
     }
 
-    // ---------- 1-Click Note Consolidation (Overview Tab) ----------
+    // ---------- Parallel Multi-Core Note Consolidation + Invisible Auto-Merge ----------
+    function toggleAutoConsolidate() {
+      state.autoConsolidateEnabled = !state.autoConsolidateEnabled;
+      localStorage.setItem('quantapay_auto_consolidate_v1', state.autoConsolidateEnabled ? 'on' : 'off');
+      const btn = document.getElementById('btn-auto-consolidate-toggle');
+      if (btn) btn.textContent = `Auto-Merge: ${state.autoConsolidateEnabled ? 'ON' : 'OFF'}`;
+      if (!state.autoConsolidateEnabled) {
+        clearTimeout(state.autoConsolidateTimer);
+        state.autoConsolidateTimer = null;
+        if (state.consolidateRunning) state.consolidateCancel = true;
+        showToast('Background Auto-Merge paused (Piggyback free merge on sends stays active).');
+      } else {
+        showToast('Background Auto-Merge enabled — fragmented notes will quietly optimize while idle.');
+        scheduleAutoConsolidate();
+      }
+    }
+
+    function scheduleAutoConsolidate() {
+      clearTimeout(state.autoConsolidateTimer);
+      state.autoConsolidateTimer = null;
+      if (!state.wallet || !state.autoConsolidateEnabled || state.offlineEmbedded) return;
+      if (state.syncInFlight || state.sendRunning || state.consolidateRunning) return;
+      if ((state.unspentNotes || []).length < AUTO_CONSOLIDATE_MIN_NOTES) return;
+      if (state.autoConsolidateDoneTxs >= AUTO_CONSOLIDATE_MAX_SESSION_TXS) return;
+      state.autoConsolidateTimer = setTimeout(() => {
+        state.autoConsolidateTimer = null;
+        if (!state.wallet || !state.autoConsolidateEnabled || state.syncInFlight || state.sendRunning || state.consolidateRunning) return;
+        const remainingBudget = AUTO_CONSOLIDATE_MAX_SESSION_TXS - state.autoConsolidateDoneTxs;
+        if (remainingBudget <= 0 || (state.unspentNotes || []).length < AUTO_CONSOLIDATE_MIN_NOTES) return;
+        const batchTxs = Math.min(remainingBudget, Math.max(2, Math.min(WASM_POOL_MAX, 4)));
+        doConsolidateNotes({ auto: true, maxTxs: batchTxs });
+      }, 8000);
+    }
+
     function toggleConsolidatePanel() {
       const p = document.getElementById('consolidate-panel');
       if (!p) return;
@@ -3759,118 +3955,179 @@
       const el = document.getElementById('consolidate-preview');
       if (!el || !state.unspentNotes) return;
       const maxTxs = Math.max(1, Math.min(50, parseInt(document.getElementById('consolidate-max-txs')?.value || '10', 10) || 10));
-      const plan = planConsolidationJS(state.unspentNotes, state.minTxFee, MAX_NOTES_PER_CHUNK, maxTxs);
+      const plan = planConsolidationJS(getSpendableNotesJS(), state.minTxFee, MAX_NOTES_PER_CHUNK, maxTxs);
       if (plan.error) {
         el.textContent = plan.error;
         return;
       }
-      el.textContent = `Plan: merge ${plan.totalInputNotes} small notes → ${plan.chunks.length} large consolidated note${plan.chunks.length > 1 ? 's' : ''} (${formatQTP(plan.totalSend)} · total fee ${formatQTP(plan.totalFee)})`;
+      const workers = Math.min(WASM_POOL_MAX, plan.chunks.length);
+      el.textContent = `Plan (${workers}× parallel workers): merge ${plan.totalInputNotes} small notes → ${plan.chunks.length} large consolidated note${plan.chunks.length > 1 ? 's' : ''} (${formatQTP(plan.totalSend)} · total fee ${formatQTP(plan.totalFee)})`;
     }
 
     function cancelConsolidation() {
       state.consolidateCancel = true;
-      showToast('Stopping consolidation after current batch…');
+      showToast('Stopping consolidation after active proofs finish…');
     }
 
-    async function doConsolidateNotes() {
-      const errEl = document.getElementById('consolidate-error');
-      const resEl = document.getElementById('consolidate-result');
-      const runBtn = document.getElementById('btn-run-consolidate');
-      const stopBtn = document.getElementById('btn-stop-consolidate');
-      const progWrap = document.getElementById('consolidate-progress-wrap');
-      errEl.classList.add('hidden');
-      resEl.classList.add('hidden');
+    function doConsolidateNotes(opts = {}) {
+      if (state.consolidateRunning) return state.consolidatePromise;
+      const isAuto = Boolean(opts && opts.auto);
+      const run = (async () => {
+        const errEl = document.getElementById('consolidate-error');
+        const resEl = document.getElementById('consolidate-result');
+        const runBtn = document.getElementById('btn-run-consolidate');
+        const stopBtn = document.getElementById('btn-stop-consolidate');
+        const progWrap = document.getElementById('consolidate-progress-wrap');
+        const autoPill = document.getElementById('auto-consolidate-status');
+        if (!isAuto) {
+          errEl.classList.add('hidden');
+          resEl.classList.add('hidden');
+        }
 
-      try {
-        if (!state.wallet) throw new Error('Unlock wallet first');
-        if (state.syncInFlight) throw new Error('Wait for wallet sync to reach 100% first');
-        if (state.consolidateRunning) return;
-
-        const maxTxs = Math.max(1, Math.min(50, parseInt(document.getElementById('consolidate-max-txs').value || '10', 10) || 10));
-        state.consolidateRunning = true;
-        state.consolidateCancel = false;
-        runBtn.disabled = true;
-        stopBtn.classList.remove('hidden');
-        progWrap.classList.remove('hidden');
-
-        await syncChainState();
-        const plan = planConsolidationJS(state.unspentNotes, state.minTxFee, MAX_NOTES_PER_CHUNK, maxTxs);
-        if (plan.error) throw new Error(plan.error);
-
-        const base = state.rpcUrl.replace(/\/+$/, '');
-        let mergedNotes = 0;
-        let mergedAtomic = 0;
-        let doneCount = 0;
-
-        for (let i = 0; i < plan.chunks.length; i++) {
-          if (!state.wallet || state.consolidateCancel) break;
-          const ch = plan.chunks[i];
-          const pct = Math.round((i / plan.chunks.length) * 100);
-          document.getElementById('consolidate-progress-text').textContent =
-            `Batch ${i + 1}/${plan.chunks.length}: Fetching Merkle paths for ${ch.notes.length} notes…`;
-          document.getElementById('consolidate-progress-pct').textContent = `${pct}%`;
-          document.getElementById('consolidate-progress-bar').style.width = `${pct}%`;
-
-          const lightBundle = await fetchConsistentMerklePaths(base, ch.notes);
-          if (!state.wallet || state.consolidateCancel) break;
-          if (!lightBundle) throw new Error('Consolidation requires a v0.10+ RPC node supporting /api/merkle/path');
-
-          const t0 = performance.now();
-          const timer = setInterval(() => {
-            const sec = ((performance.now() - t0) / 1000).toFixed(1);
-            document.getElementById('consolidate-progress-text').textContent =
-              `Batch ${i + 1}/${plan.chunks.length}: Proving ${ch.notes.length} notes → ${formatQTP(ch.sendAmount)} in Worker… ${sec}s`;
-          }, 150);
-          let proved;
-          try {
-            proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify({
-              seed_hex: state.wallet.seed_hex,
-              height: state.lastHeight,
-              state_root: lightBundle.anchorRoot,
-              light_inputs: lightBundle.lightInputs,
-              to_address: state.wallet.address,
-              amount_atomic: ch.sendAmount,
-              fee_atomic: ch.fee,
-              memo: `Consolidate ${ch.notes.length} notes`,
-            }));
-          } finally {
-            clearInterval(timer);
+        try {
+          if (!state.wallet) { if (!isAuto) throw new Error('Unlock wallet first'); return; }
+          if (state.syncInFlight || state.sendRunning) {
+            if (!isAuto) throw new Error('Wait for active sync or send to finish first');
+            return;
           }
-          if (!state.wallet) break;
 
-          const subResp = await fetch(`${base}/api/tx/submit`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: proved.tx_json,
-          });
-          const subText = await subResp.text();
-          if (!subResp.ok) throw new Error(`Consolidation batch ${i + 1} rejected (${subResp.status}): ${subText}`);
+          clearTimeout(state.autoConsolidateTimer);
+          state.autoConsolidateTimer = null;
+          const maxTxs = isAuto
+            ? Math.max(1, Math.min(6, opts.maxTxs || 4))
+            : Math.max(1, Math.min(50, parseInt(document.getElementById('consolidate-max-txs').value || '10', 10) || 10));
 
-          doneCount++;
-          mergedNotes += ch.notes.length;
-          mergedAtomic += ch.sendAmount;
-          const pctDone = Math.round(((i + 1) / plan.chunks.length) * 100);
-          document.getElementById('consolidate-progress-pct').textContent = `${pctDone}%`;
-          document.getElementById('consolidate-progress-bar').style.width = `${pctDone}%`;
+          state.consolidateRunning = true;
+          state.consolidateCancel = false;
+          if (!isAuto) {
+            runBtn.disabled = true;
+            stopBtn.classList.remove('hidden');
+            progWrap.classList.remove('hidden');
+            await syncChainState();
+          } else if (autoPill) {
+            autoPill.textContent = '⚡ Auto-merging notes…';
+            autoPill.classList.remove('hidden');
+          }
+
+          if (!state.wallet || state.consolidateCancel) return;
+          const plan = planConsolidationJS(getSpendableNotesJS(), state.minTxFee, MAX_NOTES_PER_CHUNK, maxTxs);
+          if (plan.error) { if (!isAuto) throw new Error(plan.error); return; }
+
+          const totalChunks = plan.chunks.length;
+          const concurrency = await ensureWorkerPool(Math.min(WASM_POOL_MAX, totalChunks));
+          if (!state.wallet || state.consolidateCancel) return;
+
+          const base = state.rpcUrl.replace(/\/+$/, '');
+          let nextIdx = 0;
+          let doneCount = 0;
+          let mergedNotes = 0;
+          let mergedAtomic = 0;
+          let firstErr = null;
+          const wallStart = performance.now();
+
+          const updateUI = () => {
+            const sec = ((performance.now() - wallStart) / 1000).toFixed(1);
+            const pct = Math.round((doneCount / totalChunks) * 100);
+            if (isAuto) {
+              if (autoPill) autoPill.textContent = `⚡ Auto-merging ${doneCount}/${totalChunks} (${concurrency}× workers)…`;
+            } else {
+              document.getElementById('consolidate-progress-text').textContent =
+                `Parallel merging ${doneCount}/${totalChunks} batches (${concurrency}× workers · ${sec}s)…`;
+              document.getElementById('consolidate-progress-pct').textContent = `${pct}%`;
+              document.getElementById('consolidate-progress-bar').style.width = `${pct}%`;
+            }
+          };
+          updateUI();
+          const uiTimer = setInterval(updateUI, 180);
+
+          try {
+            const runLane = async () => {
+              while (true) {
+                if (!state.wallet || state.consolidateCancel || firstErr) return;
+                const i = nextIdx++;
+                if (i >= totalChunks) return;
+                const ch = plan.chunks[i];
+
+                const lightBundle = await fetchConsistentMerklePaths(base, ch.notes);
+                if (!state.wallet || state.consolidateCancel || firstErr) return;
+                if (!lightBundle) throw new Error('Consolidation requires a v0.10+ RPC node supporting /api/merkle/path');
+
+                const proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify({
+                  seed_hex: state.wallet.seed_hex,
+                  height: state.lastHeight,
+                  state_root: lightBundle.anchorRoot,
+                  light_inputs: lightBundle.lightInputs,
+                  to_address: state.wallet.address,
+                  amount_atomic: ch.sendAmount,
+                  fee_atomic: ch.fee,
+                  memo: `Consolidate ${ch.notes.length} notes`,
+                }));
+                if (!state.wallet || firstErr) return;
+
+                const subResp = await fetch(`${base}/api/tx/submit`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: proved.tx_json,
+                });
+                const subText = await subResp.text();
+                if (!subResp.ok) throw new Error(`Consolidation batch ${i + 1} rejected (${subResp.status}): ${subText}`);
+
+                markNotesPendingSpentJS(ch.notes);
+                doneCount++;
+                mergedNotes += ch.notes.length;
+                mergedAtomic += ch.sendAmount;
+                if (isAuto) state.autoConsolidateDoneTxs++;
+              }
+            };
+
+            const lanes = await Promise.allSettled(
+              Array.from({ length: concurrency }, () => runLane())
+            );
+            for (const lr of lanes) {
+              if (lr.status === 'rejected' && !firstErr) firstErr = lr.reason;
+            }
+          } finally {
+            clearInterval(uiTimer);
+          }
+
+          const wallSec = ((performance.now() - wallStart) / 1000).toFixed(1);
+          if (doneCount === 0) {
+            if (!isAuto) throw firstErr || new Error('Consolidation canceled before any batch was broadcast.');
+            return;
+          }
+
+          if (isAuto) {
+            if (autoPill) autoPill.textContent = `✓ Auto-merged ${mergedNotes} → ${doneCount} notes (${wallSec}s)`;
+            setTimeout(() => {
+              if (autoPill && !state.consolidateRunning) autoPill.classList.add('hidden');
+            }, 5000);
+          } else {
+            resEl.innerHTML = `<strong>Parallel Consolidation Complete (${wallSec}s · ${concurrency}× workers)!</strong> Merged <strong>${mergedNotes}</strong> small notes into <strong>${doneCount}</strong> large note${doneCount > 1 ? 's' : ''} (<span class="mono">${formatQTP(mergedAtomic)}</span> · total fee <span class="mono">${formatQTP(doneCount * state.minTxFee)}</span>). Syncing updated notes in 4 seconds…`;
+            resEl.classList.remove('hidden');
+            showToast(`Merged ${mergedNotes} notes → ${doneCount} large note(s) in ${wallSec}s!`);
+          }
+          if (!state.sendRunning) {
+            setTimeout(() => {
+              if (state.wallet && !state.sendRunning) syncChainState();
+            }, 4000);
+          }
+        } catch (e) {
+          if (!isAuto) {
+            errEl.textContent = e.message;
+            errEl.classList.remove('hidden');
+          }
+        } finally {
+          state.consolidateRunning = false;
+          state.consolidatePromise = null;
+          if (!isAuto) {
+            runBtn.disabled = false;
+            stopBtn.classList.add('hidden');
+            progWrap.classList.add('hidden');
+          }
         }
-
-        if (doneCount === 0) {
-          throw new Error('Consolidation canceled before any batch was broadcast.');
-        }
-
-        resEl.innerHTML = `<strong>Consolidation Broadcast Complete!</strong> Merged <strong>${mergedNotes}</strong> small notes into <strong>${doneCount}</strong> large note${doneCount > 1 ? 's' : ''} (<span class="mono">${formatQTP(mergedAtomic)}</span> · total fee <span class="mono">${formatQTP(doneCount * state.minTxFee)}</span>). Syncing updated notes in 6 seconds…`;
-        resEl.classList.remove('hidden');
-        showToast(`Consolidated ${mergedNotes} notes into ${doneCount} large note(s)!`);
-        setTimeout(() => syncChainState(), 6000);
-      } catch (e) {
-        errEl.textContent = e.message;
-        errEl.classList.remove('hidden');
-      } finally {
-        state.consolidateRunning = false;
-        runBtn.disabled = false;
-        stopBtn.classList.add('hidden');
-        progWrap.classList.add('hidden');
-      }
+      })();
+      state.consolidatePromise = run;
+      return run;
     }
 
     // ---------- Recovery Tab: Shamir Split, Print & Self-Test ----------

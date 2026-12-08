@@ -37,6 +37,7 @@ type Config struct {
 	Validator        bool
 	Validators       []string // Optional multi-validator ML-DSA-65 ValidatorID hex roster for rotating-leader BFT
 	BlockInterval    time.Duration
+	FastBlockDelay   time.Duration // Event-driven Round-0 proposal delay when mempool has pending txs (default 1.5s)
 	FounderAddr      string // Optional override for Epoch-0 20% Zcash-style founder stream (defaults to zkpool.CanonicalFounderAddress)
 	RewardAddr       string // Optional cold qtpzk1... payout address for this validator's 80% block rewards (defaults to node's own wallet)
 	APIToken         string // Optional Bearer token protecting wallet & admin RPC endpoints
@@ -76,6 +77,9 @@ type Daemon struct {
 	submitMu             sync.Mutex
 	submitTimes   []time.Time
 	mempool        map[pqcrypto.Hash]*zkpool.ZKTransaction
+	recentTxs      map[pqcrypto.Hash]*zkpool.ZKTransaction
+	recentTxOrder  []pqcrypto.Hash
+	bftWakeCh      chan struct{}
 	starkVerifySem chan struct{}
 	proposalTrees  map[uint64]*stark.PoseidonTree
 	started       time.Time
@@ -94,7 +98,20 @@ func Start(cfg Config) (*Daemon, error) {
 		cfg.P2PListen = "0.0.0.0:9000"
 	}
 	if cfg.BlockInterval <= 0 {
-		cfg.BlockInterval = 5 * time.Second
+		cfg.BlockInterval = 3 * time.Second
+	}
+	if cfg.FastBlockDelay <= 0 {
+		if cfg.BlockInterval >= 2*time.Second {
+			cfg.FastBlockDelay = 1500 * time.Millisecond
+		} else {
+			cfg.FastBlockDelay = cfg.BlockInterval / 2
+		}
+	}
+	if cfg.FastBlockDelay > cfg.BlockInterval {
+		cfg.FastBlockDelay = cfg.BlockInterval
+	}
+	if cfg.FastBlockDelay < 40*time.Millisecond {
+		cfg.FastBlockDelay = 40 * time.Millisecond
 	}
 	if cfg.Policy.MaxSupply == 0 {
 		cfg.Policy = monetary.DevnetStreamingPolicy()
@@ -315,6 +332,8 @@ func Start(cfg Config) (*Daemon, error) {
 		faucet:         faucet,
 		bft:            bft,
 		mempool:        make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
+		recentTxs:      make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
+		bftWakeCh:      make(chan struct{}, 1),
 		starkVerifySem: make(chan struct{}, verifyWorkers),
 		proposalTrees:  make(map[uint64]*stark.PoseidonTree),
 		started:        time.Now(),
@@ -324,6 +343,9 @@ func Start(cfg Config) (*Daemon, error) {
 	netNode, err := p2p.NewNode(id, cfg.P2PListen, p2p.Handlers{
 		ValidateZKTx: func(tx *zkpool.ZKTransaction) (bool, int, string) {
 			return d.validateAndAdmitZKTx(tx)
+		},
+		LookupZKTx: func(sigHash pqcrypto.Hash) *zkpool.ZKTransaction {
+			return d.lookupZKTx(sigHash)
 		},
 		OnZKBlock: func(b *zkpool.ZKBlock) {
 			d.handleRemoteBlock(b)
@@ -473,7 +495,34 @@ func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, pen
 		d.mempool[id] = tx
 	}
 	d.mu.Unlock()
+	d.wakeBFT()
 	return true, 0, ""
+}
+
+const maxRecentTxCache = 512
+
+func (d *Daemon) wakeBFT() {
+	select {
+	case d.bftWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Daemon) mempoolSize() int {
+	d.mu.Lock()
+	n := len(d.mempool)
+	d.mu.Unlock()
+	return n
+}
+
+// lookupZKTx serves BIP-152 Compact Block reconstruction from active mempool or recently committed txs.
+func (d *Daemon) lookupZKTx(sigHash pqcrypto.Hash) *zkpool.ZKTransaction {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if tx, ok := d.mempool[sigHash]; ok {
+		return tx
+	}
+	return d.recentTxs[sigHash]
 }
 
 func (d *Daemon) drainMempool() []*zkpool.ZKTransaction {
@@ -490,7 +539,20 @@ func (d *Daemon) pruneMempool(b *zkpool.ZKBlock) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, tx := range b.Txs {
-		delete(d.mempool, pqcrypto.Hash(tx.SigHash()))
+		if tx == nil {
+			continue
+		}
+		id := pqcrypto.Hash(tx.SigHash())
+		delete(d.mempool, id)
+		if _, exists := d.recentTxs[id]; !exists {
+			if len(d.recentTxOrder) >= maxRecentTxCache {
+				evict := d.recentTxOrder[0]
+				d.recentTxOrder = d.recentTxOrder[1:]
+				delete(d.recentTxs, evict)
+			}
+			d.recentTxs[id] = tx
+			d.recentTxOrder = append(d.recentTxOrder, id)
+		}
 	}
 }
 
@@ -733,6 +795,7 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 	d.mempool[id] = tx
 	d.mu.Unlock()
 	_ = d.net.SubmitZKTxDandelion(tx)
+	d.wakeBFT()
 	return nil
 }
 

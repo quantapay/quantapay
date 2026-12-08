@@ -722,6 +722,16 @@ type ZKBlock struct {
 
 // HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig and QuorumCert votes.
 func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
+	hashes := make([]pqcrypto.Hash, len(b.Txs))
+	for i, tx := range b.Txs {
+		hashes[i] = pqcrypto.Hash(tx.SigHash())
+	}
+	return b.HeaderDigestWithTxHashes(hashes)
+}
+
+// HeaderDigestWithTxHashes computes the exact same canonical SHA3-256 block digest given
+// pre-extracted transaction SigHashes (used by BIP-152 Compact Blocks before tx reconstruction).
+func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Hash {
 	var buf [56]byte
 	binary.LittleEndian.PutUint64(buf[0:8], b.Height)
 	binary.LittleEndian.PutUint64(buf[8:16], uint64(b.TimestampUnix))
@@ -746,9 +756,8 @@ func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
 		c := b.FounderOutput.Commitment.Bytes()
 		parts = append(parts, c[:])
 	}
-	for _, tx := range b.Txs {
-		sh := tx.SigHash()
-		parts = append(parts, sh[:])
+	for i := range txHashes {
+		parts = append(parts, txHashes[i][:])
 	}
 	return pqcrypto.HashDomain("pqpay.zkblock.v2", parts...)
 }
