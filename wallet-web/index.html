@@ -545,8 +545,44 @@
         <div class="card">
           <div class="card-header">
             <h3>Unspent Shielded Notes</h3>
-            <span class="pill" id="notes-count-pill">0 notes</span>
+            <div class="inline-row">
+              <button id="btn-toggle-consolidate" class="btn btn-secondary btn-sm hidden" onclick="toggleConsolidatePanel()">⚡ Consolidate Notes</button>
+              <span class="pill" id="notes-count-pill">0 notes</span>
+            </div>
           </div>
+
+          <div id="consolidate-panel" class="hidden" style="background:var(--bg-elev); border:1px solid var(--border); border-radius:11px; padding:14px 16px; margin-bottom:14px;">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div>
+                <strong style="font-size:14px;">1-Click Shielded Note Consolidation</strong>
+                <div class="muted" style="font-size:12.5px;">Merge fragmented small notes (6 notes → 1 large note per tx) back to yourself so future large sends finish in a single ~1.1s proof!</div>
+              </div>
+              <button class="btn btn-secondary btn-sm" onclick="toggleConsolidatePanel()">Close</button>
+            </div>
+            <div class="grid-2" style="align-items:end;">
+              <div class="form-row" style="margin-bottom:0;">
+                <label class="field-label">Batches to merge (6 notes/tx · max 50 txs/run)</label>
+                <input id="consolidate-max-txs" type="number" min="1" max="50" value="10" oninput="updateConsolidatePreview()" />
+              </div>
+              <div class="inline-row">
+                <button id="btn-run-consolidate" class="btn btn-primary btn-sm" onclick="doConsolidateNotes()">⚡ Run Consolidation</button>
+                <button id="btn-stop-consolidate" class="btn btn-danger btn-sm hidden" onclick="cancelConsolidation()">Stop</button>
+              </div>
+            </div>
+            <div id="consolidate-preview" class="muted mono" style="font-size:12px; margin-top:8px;"></div>
+            <div id="consolidate-progress-wrap" class="hidden" style="margin-top:10px;">
+              <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
+                <span id="consolidate-progress-text" class="mono" style="color:var(--cyan);">Consolidating…</span>
+                <span id="consolidate-progress-pct" class="mono muted">0%</span>
+              </div>
+              <div style="height:6px; background:var(--card); border:1px solid var(--border); border-radius:999px; overflow:hidden;">
+                <div id="consolidate-progress-bar" style="height:100%; width:0%; background:linear-gradient(90deg, var(--cyan), var(--emerald)); transition:width 0.15s ease;"></div>
+              </div>
+            </div>
+            <div id="consolidate-error" class="banner banner-err hidden" style="margin-top:10px; margin-bottom:0;"></div>
+            <div id="consolidate-result" class="banner banner-ok hidden" style="margin-top:10px; margin-bottom:0;"></div>
+          </div>
+
           <div style="overflow-x:auto;">
             <table>
               <thead>
@@ -586,7 +622,7 @@
             <div class="form-row">
               <label class="field-label">Amount (QTP) — Available: <span id="send-avail-label" class="mono" style="color:var(--emerald);">0 QTP</span></label>
               <div class="inline-row">
-                <input id="send-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 1.5" style="flex:1;" />
+                <input id="send-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 1.5 or 1000" style="flex:1;" oninput="updateSendSplitPreview()" />
                 <button class="btn btn-secondary btn-sm" onclick="fillMaxSend()">Max</button>
               </div>
             </div>
@@ -596,14 +632,29 @@
             </div>
           </div>
 
+          <div id="send-split-preview" class="banner banner-info hidden" style="font-size:13px;"></div>
+
           <div class="banner banner-info" style="font-size:13px;">
-            Network fee: <strong class="mono" id="send-fee-label">0.0001 QTP</strong> (20% immediate validator tip / 80% Fee Smoothing Vault). After broadcast, you also receive a selective zero-leak <strong>Payment Proof (<span class="mono">qtppayproof1...</span>)</strong> receipt.
+            Network fee: <strong class="mono" id="send-fee-label">0.0001 QTP</strong> / tx (20% immediate validator tip / 80% Fee Smoothing Vault). Large amounts across many small notes automatically split into disjoint 128-bit zk-STARK transactions with selective <strong>Payment Proof (<span class="mono">qtppayproof1...</span>)</strong> receipts.
+          </div>
+
+          <div id="send-progress-wrap" class="hidden" style="margin-bottom:14px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:5px;">
+              <span id="send-progress-text" class="mono" style="color:var(--emerald);">Preparing…</span>
+              <span id="send-progress-pct" class="mono muted">0%</span>
+            </div>
+            <div style="height:7px; background:var(--bg-elev); border:1px solid var(--border); border-radius:999px; overflow:hidden;">
+              <div id="send-progress-bar" style="height:100%; width:0%; background:linear-gradient(90deg, var(--cyan), var(--emerald)); transition:width 0.15s ease;"></div>
+            </div>
           </div>
 
           <div id="send-error" class="banner banner-err hidden"></div>
           <div id="send-result" class="banner banner-ok hidden"></div>
 
-          <button id="btn-send" class="btn btn-emerald" onclick="doSendPrivateTx()">Prove 128-bit zk-STARK &amp; Broadcast Privately</button>
+          <div class="inline-row">
+            <button id="btn-send" class="btn btn-emerald" onclick="doSendPrivateTx()">Prove 128-bit zk-STARK &amp; Broadcast Privately</button>
+            <button id="btn-send-cancel" class="btn btn-danger btn-sm hidden" onclick="cancelSendBatch()">Stop Remaining Chunks</button>
+          </div>
         </div>
       </section>
 
@@ -1333,7 +1384,11 @@
       unspentNotes: [],
       balanceAtomic: 0,
       lastPaymentProof: '',
+      lastPaymentProofs: [],
       lastPaymentURI: '',
+      sendCancelRequested: false,
+      consolidateRunning: false,
+      consolidateCancel: false,
       syncInFlight: false,
       syncCancelToken: 0,
       generatedShares: [],
@@ -1729,6 +1784,8 @@
     function lockWallet() {
       state.syncCancelToken++;
       state.syncInFlight = false;
+      state.sendCancelRequested = true;
+      state.consolidateCancel = true;
       state.wallet = null;
       state.generatedShares = [];
       state.unspentNotes = [];
@@ -1736,11 +1793,16 @@
       state.scannedUntil = 0;
       state.lastOutputs = [];
       state.lastPaymentProof = '';
+      state.lastPaymentProofs = [];
       state.lastPaymentURI = '';
       state.swapSecret = null;
       state.lastQtpSwapId = '';
       clearTimeout(state.inactivityTimer);
       document.getElementById('sync-progress-wrap')?.classList.add('hidden');
+      document.getElementById('send-split-preview')?.classList.add('hidden');
+      document.getElementById('send-progress-wrap')?.classList.add('hidden');
+      document.getElementById('consolidate-panel')?.classList.add('hidden');
+      document.getElementById('consolidate-progress-wrap')?.classList.add('hidden');
       document.getElementById('mnemonic-grid').innerHTML = '';
       document.getElementById('shamir-cards-container').innerHTML = '';
       document.getElementById('wallet-vk-box').textContent = '';
@@ -3052,6 +3114,9 @@
         document.getElementById('send-avail-label').textContent = formatQTP(balAtomic);
         document.getElementById('send-fee-label').textContent = formatQTP(minFee);
         document.getElementById('notes-count-pill').textContent = `${unspent.length.toLocaleString()} unspent`;
+        document.getElementById('btn-toggle-consolidate')?.classList.toggle('hidden', unspent.length < 2);
+        updateSendSplitPreview();
+        updateConsolidatePreview();
 
         const tbody = document.getElementById('notes-tbody');
         if (unspent.length === 0) {
@@ -3307,6 +3372,7 @@
           box.value = parsed.address;
           if (parsed.amount_qtp) document.getElementById('send-amount').value = parsed.amount_qtp;
           if (parsed.memo) document.getElementById('send-memo').value = parsed.memo;
+          updateSendSplitPreview();
           status.innerHTML = `<span style="color:var(--emerald);">✓ Parsed <span class="mono">quantapay:</span> Payment Request URI${parsed.amount_qtp ? ` (${escapeHtml(parsed.amount_qtp)} QTP)` : ''}${parsed.memo ? ` · Memo: "${escapeHtml(parsed.memo)}"` : ''}</span>`;
           showToast('Payment Request URI auto-filled!');
           return;
@@ -3322,44 +3388,170 @@
       }
     }
 
-    const MAX_BROWSER_SPEND_NOTES = 16;
+    // 6 inputs/tx fills the 8,192-row STARK bucket (6*1184 + 192 = 7,296 <= 8,192) for fast ~3s Worker proofs!
+    const MAX_NOTES_PER_CHUNK = 6;
+    const MAX_AUTO_SPLIT_CHUNKS = 50; // Up to 300 notes per single-click Auto-Split batch
 
-    function fillMaxSend() {
-      const sorted = state.unspentNotes.slice().sort((a, b) => b.value_atomic - a.value_atomic);
-      const capped = sorted.slice(0, MAX_BROWSER_SPEND_NOTES);
-      const sumAtomic = capped.reduce((acc, n) => acc + n.value_atomic, 0);
-      const maxAtomic = Math.max(0, sumAtomic - state.minTxFee);
-      document.getElementById('send-amount').value = (maxAtomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
-      if (sorted.length > MAX_BROWSER_SPEND_NOTES) {
-        showToast(`Filled max single-tx amount across your ${MAX_BROWSER_SPEND_NOTES} largest shielded notes (${formatQTP(maxAtomic)}).`);
+    function planSplitPaymentJS(unspent, amountAtomic, feePerTx, maxInputsPerTx = MAX_NOTES_PER_CHUNK) {
+      if (!(amountAtomic > 0)) return { error: 'Amount must be greater than 0' };
+      const sorted = (unspent || [])
+        .filter(n => n && n.value_atomic > 0)
+        .slice()
+        .sort((a, b) => (b.value_atomic - a.value_atomic) || (a.leaf_index - b.leaf_index));
+      if (sorted.length === 0) return { error: 'No unspent shielded notes available' };
+
+      const chunks = [];
+      let remaining = amountAtomic;
+      let totalFee = 0;
+      let totalInputNotes = 0;
+      let cursor = 0;
+
+      while (remaining > 0) {
+        if (cursor >= sorted.length) {
+          return { error: `Insufficient shielded balance (short by ${formatQTP(remaining + feePerTx)} including split fees)` };
+        }
+        const notes = [];
+        let inputSum = 0;
+        while (cursor < sorted.length && notes.length < maxInputsPerTx) {
+          const n = sorted[cursor++];
+          notes.push(n);
+          inputSum += n.value_atomic;
+          if (inputSum >= remaining + feePerTx) break;
+        }
+        if (inputSum <= feePerTx) {
+          return { error: `Remaining note sum (${formatQTP(inputSum)}) does not cover network fee (${formatQTP(feePerTx)})` };
+        }
+        let sendAmount, changeAmount;
+        if (inputSum >= remaining + feePerTx) {
+          sendAmount = remaining;
+          changeAmount = inputSum - remaining - feePerTx;
+          remaining = 0;
+        } else {
+          sendAmount = inputSum - feePerTx;
+          changeAmount = 0;
+          remaining -= sendAmount;
+        }
+        chunks.push({ notes, inputSum, sendAmount, changeAmount, fee: feePerTx });
+        totalFee += feePerTx;
+        totalInputNotes += notes.length;
+      }
+      return { chunks, totalSend: amountAtomic, totalFee, totalInputNotes };
+    }
+
+    function planConsolidationJS(unspent, feePerTx, maxInputsPerTx = MAX_NOTES_PER_CHUNK, maxTxs = 10) {
+      const sorted = (unspent || [])
+        .filter(n => n && n.value_atomic > 0)
+        .slice()
+        .sort((a, b) => (b.value_atomic - a.value_atomic) || (a.leaf_index - b.leaf_index));
+      if (sorted.length < 2) return { error: 'At least 2 unspent shielded notes are required to consolidate' };
+
+      const chunks = [];
+      let totalSend = 0;
+      let totalFee = 0;
+      let totalInputNotes = 0;
+      let cursor = 0;
+
+      while (chunks.length < maxTxs && cursor + 1 < sorted.length) {
+        const notes = sorted.slice(cursor, cursor + maxInputsPerTx);
+        cursor += notes.length;
+        if (notes.length < 2) break;
+        const inputSum = notes.reduce((acc, n) => acc + n.value_atomic, 0);
+        if (inputSum <= feePerTx) continue;
+        const sendAmount = inputSum - feePerTx;
+        chunks.push({ notes, inputSum, sendAmount, changeAmount: 0, fee: feePerTx });
+        totalSend += sendAmount;
+        totalFee += feePerTx;
+        totalInputNotes += notes.length;
+      }
+      if (chunks.length === 0) return { error: 'No consolidatable note groups exceeding transaction fee' };
+      return { chunks, totalSend, totalFee, totalInputNotes };
+    }
+
+    function updateSendSplitPreview() {
+      const box = document.getElementById('send-split-preview');
+      if (!box) return;
+      const amtFloat = parseFloat(document.getElementById('send-amount')?.value || '');
+      if (!(amtFloat > 0) || !state.unspentNotes || state.unspentNotes.length === 0) {
+        box.classList.add('hidden');
+        return;
+      }
+      const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
+      const plan = planSplitPaymentJS(state.unspentNotes, amountAtomic, state.minTxFee, MAX_NOTES_PER_CHUNK);
+      if (plan.error) {
+        box.classList.add('hidden');
+        return;
+      }
+      if (plan.chunks.length === 1) {
+        const n = plan.chunks[0].notes.length;
+        box.innerHTML = `<strong>Single 128-bit zk-STARK Tx:</strong> uses <strong>${n}</strong> shielded note${n > 1 ? 's' : ''} · Fee: <span class="mono">${formatQTP(plan.totalFee)}</span>`;
+        box.classList.remove('hidden');
+      } else {
+        box.innerHTML = `<strong>⚡ Auto-Split Multi-Tx Active:</strong> ${formatQTP(amountAtomic)} spans <strong>${plan.totalInputNotes}</strong> notes → will automatically prove &amp; broadcast <strong>${plan.chunks.length} disjoint 128-bit zk-STARK transactions</strong> (${MAX_NOTES_PER_CHUNK} notes/tx · total fee: <span class="mono">${formatQTP(plan.totalFee)}</span>). All chunks confirm cleanly without waiting between blocks!`;
+        box.classList.remove('hidden');
       }
     }
 
+    function fillMaxSend() {
+      const sorted = state.unspentNotes.slice().sort((a, b) => b.value_atomic - a.value_atomic);
+      const capNotes = MAX_AUTO_SPLIT_CHUNKS * MAX_NOTES_PER_CHUNK;
+      const capped = sorted.slice(0, capNotes);
+      const numChunks = Math.max(1, Math.ceil(capped.length / MAX_NOTES_PER_CHUNK));
+      const sumAtomic = capped.reduce((acc, n) => acc + n.value_atomic, 0);
+      const maxAtomic = Math.max(0, sumAtomic - numChunks * state.minTxFee);
+      document.getElementById('send-amount').value = (maxAtomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+      updateSendSplitPreview();
+      if (sorted.length > capNotes) {
+        showToast(`Filled max Auto-Split batch (${capNotes} notes / ${numChunks} txs = ${formatQTP(maxAtomic)}). Use Consolidate to merge more!`);
+      }
+    }
+
+    function setSendProgress(visible, text, pct) {
+      const wrap = document.getElementById('send-progress-wrap');
+      if (!wrap) return;
+      wrap.classList.toggle('hidden', !visible);
+      if (visible) {
+        const c = Math.max(0, Math.min(100, Math.round(pct)));
+        document.getElementById('send-progress-text').textContent = text;
+        document.getElementById('send-progress-pct').textContent = `${c}%`;
+        document.getElementById('send-progress-bar').style.width = `${c}%`;
+      }
+    }
+
+    function cancelSendBatch() {
+      state.sendCancelRequested = true;
+      showToast('Stopping after the current proof finishes…');
+    }
+
+    function copyAllPaymentProofs() {
+      const all = (state.lastPaymentProofs && state.lastPaymentProofs.length > 0)
+        ? state.lastPaymentProofs.join('\n')
+        : state.lastPaymentProof;
+      copyText(all, `Copied ${state.lastPaymentProofs?.length || 1} Payment Proof receipt(s)!`);
+    }
+
     async function fetchConsistentMerklePaths(base, notes) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const lightInputs = [];
-        let anchorRoot = '';
-        let consistent = true;
-        for (const n of notes) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const results = await Promise.all(notes.map(async (n) => {
           const resp = await fetch(`${base}/api/merkle/path?leaf=${n.leaf_index}`);
-          if (resp.status === 404) return null; // Legacy v0.9.x node fallback
+          if (resp.status === 404) return { legacy: true };
           if (!resp.ok) throw new Error(`RPC /api/merkle/path?leaf=${n.leaf_index} returned HTTP ${resp.status}`);
           const data = await resp.json();
-          if (!anchorRoot) anchorRoot = data.state_root;
-          if (data.state_root !== anchorRoot) {
-            consistent = false;
-            break;
-          }
-          lightInputs.push({
-            leaf_index: n.leaf_index,
-            commitment: n.commitment,
-            value_atomic: n.value_atomic,
-            blinding_hex: n.blinding_hex,
-            path: data.path,
-          });
-        }
-        if (consistent && lightInputs.length === notes.length) {
-          return { anchorRoot, lightInputs };
+          return { note: n, data };
+        }));
+        if (results.some(r => r.legacy)) return null; // Legacy v0.9.x node fallback
+        const anchorRoot = results[0]?.data?.state_root || '';
+        const consistent = anchorRoot && results.every(r => r.data.state_root === anchorRoot);
+        if (consistent) {
+          return {
+            anchorRoot,
+            lightInputs: results.map(({ note: n, data }) => ({
+              leaf_index: n.leaf_index,
+              commitment: n.commitment,
+              value_atomic: n.value_atomic,
+              blinding_hex: n.blinding_hex,
+              path: data.path,
+            })),
+          };
         }
       }
       throw new Error('Chain tip advanced while fetching Merkle paths; please retry send');
@@ -3369,12 +3561,17 @@
       const errEl = document.getElementById('send-error');
       const resEl = document.getElementById('send-result');
       const btn = document.getElementById('btn-send');
+      const cancelBtn = document.getElementById('btn-send-cancel');
       errEl.classList.add('hidden');
       resEl.classList.add('hidden');
+      state.sendCancelRequested = false;
 
       try {
         if (state.syncInFlight) {
           throw new Error('Wallet sync is still finishing — please wait a few seconds for the progress bar to reach 100%, then click Send again.');
+        }
+        if (state.consolidateRunning) {
+          throw new Error('Note consolidation is currently running — wait for it to finish or click Stop first.');
         }
         let to = document.getElementById('send-to').value.trim();
         if (to.toLowerCase().startsWith('quantapay:')) {
@@ -3388,122 +3585,291 @@
 
         const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
         btn.disabled = true;
-        btn.innerHTML = '<span class="spinner"></span> Step 1/3: Syncing shielded notes &amp; Merkle paths…';
+        btn.innerHTML = '<span class="spinner"></span> Step 1/3: Syncing latest shielded notes…';
         await syncChainState();
 
-        const needed = amountAtomic + state.minTxFee;
-        if (needed > state.balanceAtomic) {
-          throw new Error(`Insufficient shielded balance (need ${formatQTP(needed)}, have ${formatQTP(state.balanceAtomic)})`);
+        const plan = planSplitPaymentJS(state.unspentNotes, amountAtomic, state.minTxFee, MAX_NOTES_PER_CHUNK);
+        if (plan.error) throw new Error(plan.error);
+        if (plan.chunks.length > MAX_AUTO_SPLIT_CHUNKS) {
+          throw new Error(`This send requires ${plan.chunks.length} split transactions (max ${MAX_AUTO_SPLIT_CHUNKS} per click). Please run "Consolidate Notes" on the Overview tab first to merge small notes into large ones!`);
         }
 
-        // Select minimal unspent notes (largest-first) to minimize proof size & Merkle path fetches.
-        const sorted = state.unspentNotes.slice().sort((a, b) => b.value_atomic - a.value_atomic);
-        const selected = [];
-        let sum = 0;
-        for (const n of sorted) {
-          selected.push(n);
-          sum += n.value_atomic;
-          if (sum >= needed) break;
-        }
-        if (selected.length > MAX_BROWSER_SPEND_NOTES) {
-          const maxCapSum = sorted.slice(0, MAX_BROWSER_SPEND_NOTES).reduce((a, n) => a + n.value_atomic, 0);
-          throw new Error(`This send requires ${selected.length} separate shielded notes (browser single-tx max is ${MAX_BROWSER_SPEND_NOTES} notes = ${formatQTP(Math.max(0, maxCapSum - state.minTxFee))}). Please send a smaller amount per transaction.`);
-        }
-
+        const totalChunks = plan.chunks.length;
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const lightBundle = await fetchConsistentMerklePaths(base, selected);
+        if (totalChunks > 1) cancelBtn.classList.remove('hidden');
 
-        let proveReq;
-        if (lightBundle) {
-          proveReq = {
-            seed_hex: state.wallet.seed_hex,
-            height: state.lastHeight,
-            state_root: lightBundle.anchorRoot,
-            light_inputs: lightBundle.lightInputs,
-            to_address: to,
-            amount_atomic: amountAtomic,
-            fee_atomic: state.minTxFee,
-            memo: memo,
-          };
-        } else {
-          // Legacy full-tree fallback for older v0.9.x nodes without /api/merkle/path.
-          let fullOutputs = [];
-          let s = 0, h = state.lastHeight, r = state.lastRoot;
-          while (true) {
-            const resp = await fetch(`${base}/api/outputs?since=${s}&limit=1000`);
-            const page = await resp.json();
-            if (Array.isArray(page.outputs)) fullOutputs.push(...page.outputs);
-            h = page.height || h;
-            r = page.state_root || r;
-            if (!page.has_more || !page.outputs || page.outputs.length === 0) break;
-            s = page.next_since;
-          }
-          proveReq = {
-            seed_hex: state.wallet.seed_hex,
-            height: h,
-            state_root: r,
-            outputs: fullOutputs,
-            spent_nullifiers: state.spentNullifiers || [],
-            to_address: to,
-            amount_atomic: amountAtomic,
-            fee_atomic: state.minTxFee,
-            memo: memo,
-          };
-        }
+        const broadcasted = [];
+        const proofs = [];
+        let totalProveMs = 0;
+        let totalSentAtomic = 0;
+        let totalProofBytes = 0;
+        let lastVerifiedRoot = '';
+        let usedLightPath = true;
+        let batchErr = null;
 
-        const proveStart = performance.now();
-        const noteLabel = `${selected.length} note${selected.length > 1 ? 's' : ''}`;
-        const updateProveLabel = () => {
-          const sec = ((performance.now() - proveStart) / 1000).toFixed(1);
-          btn.innerHTML = `<span class="spinner"></span> Step 2/3: Proving 128-bit zk-STARK (${noteLabel}) in background thread… ${sec}s`;
-        };
-        updateProveLabel();
-        const proveTimer = setInterval(updateProveLabel, 150);
-        let proved;
         try {
-          proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify(proveReq));
-        } finally {
-          clearInterval(proveTimer);
-        }
-        state.lastPaymentProof = proved.payment_proof || '';
+          for (let ci = 0; ci < totalChunks; ci++) {
+            if (!state.wallet || state.sendCancelRequested) break;
+            const ch = plan.chunks[ci];
+            const prefix = totalChunks > 1 ? `Tx ${ci + 1}/${totalChunks} (${formatQTP(ch.sendAmount)} · ${ch.notes.length} notes)` : `${ch.notes.length} note${ch.notes.length > 1 ? 's' : ''}`;
 
-        btn.innerHTML = '<span class="spinner"></span> Step 3/3: Broadcasting via Dandelion++…';
-        const subResp = await fetch(`${base}/api/tx/submit`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: proved.tx_json,
-        });
-        const subText = await subResp.text();
-        if (!subResp.ok) throw new Error(`Broadcast rejected (${subResp.status}): ${subText}`);
+            setSendProgress(totalChunks > 1, `${prefix} — Fetching Merkle paths…`, (ci / totalChunks) * 100);
+            btn.innerHTML = `<span class="spinner"></span> ${prefix} — Fetching Merkle paths…`;
+            const lightBundle = await fetchConsistentMerklePaths(base, ch.notes);
+            if (!state.wallet || state.sendCancelRequested) break;
+            if (!lightBundle) usedLightPath = false;
+
+            let proveReq;
+            if (lightBundle) {
+              proveReq = {
+                seed_hex: state.wallet.seed_hex,
+                height: state.lastHeight,
+                state_root: lightBundle.anchorRoot,
+                light_inputs: lightBundle.lightInputs,
+                to_address: to,
+                amount_atomic: ch.sendAmount,
+                fee_atomic: ch.fee,
+                memo: memo,
+              };
+            } else {
+              if (totalChunks > 1) {
+                throw new Error('Auto-Split requires a v0.10+ RPC node supporting /api/merkle/path');
+              }
+              let fullOutputs = [];
+              let s = 0, h = state.lastHeight, r = state.lastRoot;
+              while (true) {
+                const resp = await fetch(`${base}/api/outputs?since=${s}&limit=1000`);
+                const page = await resp.json();
+                if (Array.isArray(page.outputs)) fullOutputs.push(...page.outputs);
+                h = page.height || h;
+                r = page.state_root || r;
+                if (!page.has_more || !page.outputs || page.outputs.length === 0) break;
+                s = page.next_since;
+              }
+              if (!state.wallet) break;
+              proveReq = {
+                seed_hex: state.wallet.seed_hex,
+                height: h,
+                state_root: r,
+                outputs: fullOutputs,
+                spent_nullifiers: state.spentNullifiers || [],
+                to_address: to,
+                amount_atomic: ch.sendAmount,
+                fee_atomic: ch.fee,
+                memo: memo,
+              };
+            }
+
+            const proveStart = performance.now();
+            const updateProveLabel = () => {
+              const sec = ((performance.now() - proveStart) / 1000).toFixed(1);
+              const txt = `Step 2/3: ${prefix} — Proving 128-bit zk-STARK in Worker… ${sec}s`;
+              btn.innerHTML = `<span class="spinner"></span> ${txt}`;
+              if (totalChunks > 1) setSendProgress(true, txt, ((ci + 0.5) / totalChunks) * 100);
+            };
+            updateProveLabel();
+            const proveTimer = setInterval(updateProveLabel, 150);
+            let proved;
+            try {
+              proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify(proveReq));
+            } finally {
+              clearInterval(proveTimer);
+            }
+            if (!state.wallet) break;
+
+            btn.innerHTML = `<span class="spinner"></span> Step 3/3: ${prefix} — Broadcasting via Dandelion++…`;
+            const subResp = await fetch(`${base}/api/tx/submit`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: proved.tx_json,
+            });
+            const subText = await subResp.text();
+            if (!subResp.ok) throw new Error(`Broadcast ${ci + 1}/${totalChunks} rejected (${subResp.status}): ${subText}`);
+
+            broadcasted.push({ sighash: proved.sighash, amount: ch.sendAmount, proveMs: proved.prove_ms, proofBytes: proved.proof_bytes });
+            if (proved.payment_proof) proofs.push(proved.payment_proof);
+            totalProveMs += (proved.prove_ms || 0);
+            totalSentAtomic += ch.sendAmount;
+            totalProofBytes += (proved.proof_bytes || 0);
+            lastVerifiedRoot = proved.verified_root || lastVerifiedRoot;
+            if (totalChunks > 1) {
+              setSendProgress(true, `Broadcast ${ci + 1}/${totalChunks} (${formatQTP(totalSentAtomic)} sent)…`, ((ci + 1) / totalChunks) * 100);
+            }
+          }
+        } catch (err) {
+          batchErr = err;
+        }
+
+        if (broadcasted.length === 0) {
+          throw batchErr || new Error('Send canceled before any transaction was broadcast.');
+        }
+
+        state.lastPaymentProofs = proofs;
+        state.lastPaymentProof = proofs[0] || '';
+        const stoppedEarly = state.sendCancelRequested && broadcasted.length < totalChunks;
+        if (batchErr) {
+          errEl.textContent = `Stopped after ${broadcasted.length}/${totalChunks} chunks (${formatQTP(totalSentAtomic)} already broadcast): ${batchErr.message}`;
+          errEl.classList.remove('hidden');
+        }
 
         resEl.innerHTML = `
-          <strong>Private Transaction Broadcast via Dandelion++!</strong><br/>
+          <strong>${totalChunks > 1 ? `Auto-Split Broadcast Complete (${broadcasted.length}/${totalChunks} Disjoint 128-bit zk-STARK Txs${stoppedEarly ? ' — stopped early' : ''})!` : 'Private Transaction Broadcast via Dandelion++!'}</strong><br/>
           <span class="mono" style="font-size:12px;">
-            SigHash: ${escapeHtml(proved.sighash)}<br/>
-            Local WASM Proving Time: ${proved.prove_ms} ms · Proof Size: ${(proved.proof_bytes / 1024).toFixed(1)} KB · Soundness: ${proved.soundness_bits || 128}-bit PQ<br/>
-            Verified Poseidon Root: ${escapeHtml(proved.verified_root.slice(0, 20))}… (${lightBundle ? 'Light Merkle Path' : 'Full Tree'})
+            Total Sent: <strong style="color:var(--emerald);">${formatQTP(totalSentAtomic)}</strong> · Total Fee: ${formatQTP(broadcasted.length * state.minTxFee)}<br/>
+            ${totalChunks === 1 ? `SigHash: ${escapeHtml(broadcasted[0].sighash)}<br/>` : `First SigHash: ${escapeHtml(broadcasted[0].sighash)} (+${broadcasted.length - 1} more)<br/>`}
+            Local WASM Proving Time: ${totalProveMs.toLocaleString()} ms · Proof Size: ${(totalProofBytes / 1024).toFixed(1)} KB · Soundness: 128-bit PQ<br/>
+            Verified Poseidon Root: ${escapeHtml(lastVerifiedRoot.slice(0, 20))}… (${usedLightPath ? 'Light Merkle Path' : 'Full Tree'})
           </span>
-          ${state.lastPaymentProof ? `
+          ${proofs.length > 0 ? `
             <div style="margin-top:10px; padding-top:10px; border-top:1px solid rgba(52,211,153,0.28);">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
-                <strong style="font-size:12.5px;">Selective Zero-Leak Payment Proof Receipt (<span class="mono">qtppayproof1...</span>)</strong>
-                <button class="btn btn-secondary btn-sm" onclick="copyText(state.lastPaymentProof, 'Payment Proof receipt copied!')">Copy Payment Proof</button>
+                <strong style="font-size:12.5px;">Selective Zero-Leak Payment Proof Receipt${proofs.length > 1 ? `s (${proofs.length})` : ''} (<span class="mono">qtppayproof1...</span>)</strong>
+                <button class="btn btn-secondary btn-sm" onclick="copyAllPaymentProofs()">Copy Payment Proof${proofs.length > 1 ? 's' : ''}</button>
               </div>
-              <div class="code-box" style="max-height:70px; overflow:auto; font-size:11px;">${escapeHtml(state.lastPaymentProof)}</div>
+              <div class="code-box" style="max-height:86px; overflow:auto; font-size:11px;">${escapeHtml(proofs.join('\n'))}</div>
             </div>
           ` : ''}
         `;
         resEl.classList.remove('hidden');
         document.getElementById('send-amount').value = '';
         document.getElementById('send-memo').value = '';
-        showToast('128-bit zero-knowledge transaction submitted!');
+        updateSendSplitPreview();
+        showToast(totalChunks > 1 ? `${broadcasted.length} Auto-Split zk-STARK txs submitted!` : '128-bit zero-knowledge transaction submitted!');
         setTimeout(() => syncChainState(), 6000);
       } catch (e) {
         errEl.textContent = e.message;
         errEl.classList.remove('hidden');
       } finally {
+        cancelBtn.classList.add('hidden');
+        setSendProgress(false, '', 0);
         btn.disabled = false;
         btn.textContent = 'Prove 128-bit zk-STARK & Broadcast Privately';
+      }
+    }
+
+    // ---------- 1-Click Note Consolidation (Overview Tab) ----------
+    function toggleConsolidatePanel() {
+      const p = document.getElementById('consolidate-panel');
+      if (!p) return;
+      p.classList.toggle('hidden');
+      if (!p.classList.contains('hidden')) updateConsolidatePreview();
+    }
+
+    function updateConsolidatePreview() {
+      const el = document.getElementById('consolidate-preview');
+      if (!el || !state.unspentNotes) return;
+      const maxTxs = Math.max(1, Math.min(50, parseInt(document.getElementById('consolidate-max-txs')?.value || '10', 10) || 10));
+      const plan = planConsolidationJS(state.unspentNotes, state.minTxFee, MAX_NOTES_PER_CHUNK, maxTxs);
+      if (plan.error) {
+        el.textContent = plan.error;
+        return;
+      }
+      el.textContent = `Plan: merge ${plan.totalInputNotes} small notes → ${plan.chunks.length} large consolidated note${plan.chunks.length > 1 ? 's' : ''} (${formatQTP(plan.totalSend)} · total fee ${formatQTP(plan.totalFee)})`;
+    }
+
+    function cancelConsolidation() {
+      state.consolidateCancel = true;
+      showToast('Stopping consolidation after current batch…');
+    }
+
+    async function doConsolidateNotes() {
+      const errEl = document.getElementById('consolidate-error');
+      const resEl = document.getElementById('consolidate-result');
+      const runBtn = document.getElementById('btn-run-consolidate');
+      const stopBtn = document.getElementById('btn-stop-consolidate');
+      const progWrap = document.getElementById('consolidate-progress-wrap');
+      errEl.classList.add('hidden');
+      resEl.classList.add('hidden');
+
+      try {
+        if (!state.wallet) throw new Error('Unlock wallet first');
+        if (state.syncInFlight) throw new Error('Wait for wallet sync to reach 100% first');
+        if (state.consolidateRunning) return;
+
+        const maxTxs = Math.max(1, Math.min(50, parseInt(document.getElementById('consolidate-max-txs').value || '10', 10) || 10));
+        state.consolidateRunning = true;
+        state.consolidateCancel = false;
+        runBtn.disabled = true;
+        stopBtn.classList.remove('hidden');
+        progWrap.classList.remove('hidden');
+
+        await syncChainState();
+        const plan = planConsolidationJS(state.unspentNotes, state.minTxFee, MAX_NOTES_PER_CHUNK, maxTxs);
+        if (plan.error) throw new Error(plan.error);
+
+        const base = state.rpcUrl.replace(/\/+$/, '');
+        let mergedNotes = 0;
+        let mergedAtomic = 0;
+        let doneCount = 0;
+
+        for (let i = 0; i < plan.chunks.length; i++) {
+          if (!state.wallet || state.consolidateCancel) break;
+          const ch = plan.chunks[i];
+          const pct = Math.round((i / plan.chunks.length) * 100);
+          document.getElementById('consolidate-progress-text').textContent =
+            `Batch ${i + 1}/${plan.chunks.length}: Fetching Merkle paths for ${ch.notes.length} notes…`;
+          document.getElementById('consolidate-progress-pct').textContent = `${pct}%`;
+          document.getElementById('consolidate-progress-bar').style.width = `${pct}%`;
+
+          const lightBundle = await fetchConsistentMerklePaths(base, ch.notes);
+          if (!state.wallet || state.consolidateCancel) break;
+          if (!lightBundle) throw new Error('Consolidation requires a v0.10+ RPC node supporting /api/merkle/path');
+
+          const t0 = performance.now();
+          const timer = setInterval(() => {
+            const sec = ((performance.now() - t0) / 1000).toFixed(1);
+            document.getElementById('consolidate-progress-text').textContent =
+              `Batch ${i + 1}/${plan.chunks.length}: Proving ${ch.notes.length} notes → ${formatQTP(ch.sendAmount)} in Worker… ${sec}s`;
+          }, 150);
+          let proved;
+          try {
+            proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify({
+              seed_hex: state.wallet.seed_hex,
+              height: state.lastHeight,
+              state_root: lightBundle.anchorRoot,
+              light_inputs: lightBundle.lightInputs,
+              to_address: state.wallet.address,
+              amount_atomic: ch.sendAmount,
+              fee_atomic: ch.fee,
+              memo: `Consolidate ${ch.notes.length} notes`,
+            }));
+          } finally {
+            clearInterval(timer);
+          }
+          if (!state.wallet) break;
+
+          const subResp = await fetch(`${base}/api/tx/submit`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: proved.tx_json,
+          });
+          const subText = await subResp.text();
+          if (!subResp.ok) throw new Error(`Consolidation batch ${i + 1} rejected (${subResp.status}): ${subText}`);
+
+          doneCount++;
+          mergedNotes += ch.notes.length;
+          mergedAtomic += ch.sendAmount;
+          const pctDone = Math.round(((i + 1) / plan.chunks.length) * 100);
+          document.getElementById('consolidate-progress-pct').textContent = `${pctDone}%`;
+          document.getElementById('consolidate-progress-bar').style.width = `${pctDone}%`;
+        }
+
+        if (doneCount === 0) {
+          throw new Error('Consolidation canceled before any batch was broadcast.');
+        }
+
+        resEl.innerHTML = `<strong>Consolidation Broadcast Complete!</strong> Merged <strong>${mergedNotes}</strong> small notes into <strong>${doneCount}</strong> large note${doneCount > 1 ? 's' : ''} (<span class="mono">${formatQTP(mergedAtomic)}</span> · total fee <span class="mono">${formatQTP(doneCount * state.minTxFee)}</span>). Syncing updated notes in 6 seconds…`;
+        resEl.classList.remove('hidden');
+        showToast(`Consolidated ${mergedNotes} notes into ${doneCount} large note(s)!`);
+        setTimeout(() => syncChainState(), 6000);
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        state.consolidateRunning = false;
+        runBtn.disabled = false;
+        stopBtn.classList.add('hidden');
+        progWrap.classList.add('hidden');
       }
     }
 
