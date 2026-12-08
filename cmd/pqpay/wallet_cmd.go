@@ -50,6 +50,8 @@ func runWalletCmd(args []string) {
 		runWalletBalance(args[1:])
 	case "send":
 		runWalletSend(args[1:])
+	case "consolidate":
+		runWalletConsolidate(args[1:])
 	case "viewkey":
 		runWalletViewKey(args[1:])
 	case "audit":
@@ -63,15 +65,16 @@ func runWalletCmd(args []string) {
 func walletUsage() {
 	fmt.Println("QuantaPay (QTP) Standalone Cold Wallet CLI (keys & zk-STARK proofs stay 100% local)")
 	fmt.Println("Usage:")
-	fmt.Println("  pqpay wallet init     [--file=wallet.json] [--seed=<64-hex>] [--mnemonic=\"24 words...\"] [--force]")
-	fmt.Println("  pqpay wallet address  [--file=wallet.json]")
-	fmt.Println("  pqpay wallet mnemonic [--file=wallet.json]")
-	fmt.Println("  pqpay wallet split    [--file=wallet.json] [--threshold=2] [--shares=3]")
-	fmt.Println("  pqpay wallet recover  [--file=wallet.json] [--force] <qtpshare1-...> <qtpshare1-...> [...]")
-	fmt.Println("  pqpay wallet balance  [--file=wallet.json] [--rpc=https://explorer.quantapay.org]")
-	fmt.Println("  pqpay wallet send     [--file=wallet.json] --to=<qtpzk1...|quantapay:URI> --amount=1.0 [--memo=...] [--rpc=...]")
-	fmt.Println("  pqpay wallet viewkey  [--file=wallet.json]                                 Export read-only qtpvk1... audit key")
-	fmt.Println("  pqpay wallet audit    --viewkey=qtpvk1... [--rpc=https://explorer.quantapay.org]")
+	fmt.Println("  pqpay wallet init        [--file=wallet.json] [--seed=<64-hex>] [--mnemonic=\"24 words...\"] [--force]")
+	fmt.Println("  pqpay wallet address     [--file=wallet.json]")
+	fmt.Println("  pqpay wallet mnemonic    [--file=wallet.json]")
+	fmt.Println("  pqpay wallet split       [--file=wallet.json] [--threshold=2] [--shares=3]")
+	fmt.Println("  pqpay wallet recover     [--file=wallet.json] [--force] <qtpshare1-...> <qtpshare1-...> [...]")
+	fmt.Println("  pqpay wallet balance     [--file=wallet.json] [--rpc=https://explorer.quantapay.org]")
+	fmt.Println("  pqpay wallet send        [--file=wallet.json] --to=<qtpzk1...|quantapay:URI> --amount=1.0 [--memo=...] [--max-inputs=13] [--rpc=...]")
+	fmt.Println("  pqpay wallet consolidate [--file=wallet.json] [--max-inputs=13] [--max-txs=20] [--rpc=https://explorer.quantapay.org]")
+	fmt.Println("  pqpay wallet viewkey     [--file=wallet.json]                              Export read-only qtpvk1... audit key")
+	fmt.Println("  pqpay wallet audit       --viewkey=qtpvk1... [--rpc=https://explorer.quantapay.org]")
 }
 
 func runWalletInit(args []string) {
@@ -376,9 +379,10 @@ func runWalletSend(args []string) {
 	fs := flag.NewFlagSet("wallet send", flag.ExitOnError)
 	path := fs.String("file", "quantapay-wallet.json", "wallet file path")
 	rpc := fs.String("rpc", defaultWalletRPC, "node RPC / Explorer base URL")
-	toStr := fs.String("to", "", "recipient qtpzk1... stealth address")
+	toStr := fs.String("to", "", "recipient qtpzk1... stealth address or quantapay: URI")
 	amtQTP := fs.Float64("amount", 0, "amount in QTP to send")
 	memo := fs.String("memo", "", "optional encrypted ML-KEM-1024 memo")
+	maxInputs := fs.Int("max-inputs", zkpool.NativeMaxInputsPerTx, "max shielded input notes per auto-split tx")
 	_ = fs.Parse(args)
 
 	target := strings.TrimSpace(*toStr)
@@ -415,36 +419,105 @@ func runWalletSend(args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("Verified Poseidon Root=%s @ Height #%d | Balance=%s\n",
-		localPool.Root().Short(), height, monetary.FormatQTP(zw.Balance()))
+	fmt.Printf("Verified Poseidon Root=%s @ Height #%d | Balance=%s (%d notes)\n",
+		localPool.Root().Short(), height, monetary.FormatQTP(zw.Balance()), len(zw.UnspentNotes()))
 
 	t0 := time.Now()
-	fmt.Println("Generating 128-bit Goldilocks zk-STARK proof locally (SpendKey never leaves this device)...")
-	tx, receipt, err := zw.CreateZKPaymentWithReceipt(localPool, recipient, amountAtomic, minFee, []byte(effectiveMemo))
+	fmt.Println("Planning & proving 128-bit Goldilocks zk-STARK transaction(s) locally (SpendKey never leaves this device)...")
+	txs, receipts, plan, err := zw.CreateAutoSplitZKPayments(localPool, recipient, amountAtomic, minFee, []byte(effectiveMemo), *maxInputs)
 	if err != nil {
 		fatal(fmt.Errorf("build local ZK tx: %w", err))
 	}
-	proveDur := time.Since(t0)
-	fmt.Printf("Proved locally in %v (proof=%d bytes) -> broadcasting via Dandelion++...\n", proveDur, len(tx.ProofBytes))
+	if len(txs) > 1 {
+		fmt.Printf("Auto-Split: %s across %d notes -> %d disjoint 128-bit zk-STARK txs (total fee=%s, proved in %v)\n",
+			monetary.FormatQTP(plan.TotalSend), plan.TotalInputNotes, len(txs), monetary.FormatQTP(plan.TotalFee), time.Since(t0).Round(time.Millisecond))
+	} else {
+		fmt.Printf("Proved locally in %v (proof=%d bytes) -> broadcasting via Dandelion++...\n",
+			time.Since(t0).Round(time.Millisecond), len(txs[0].ProofBytes))
+	}
 
-	rawBody, err := json.Marshal(tx)
+	client := &http.Client{Timeout: 20 * time.Second}
+	endpoint := strings.TrimRight(*rpc, "/") + "/api/tx/submit"
+	for i, tx := range txs {
+		rawBody, err := json.Marshal(tx)
+		if err != nil {
+			fatal(err)
+		}
+		resp, err := client.Post(endpoint, "application/json", bytes.NewReader(rawBody))
+		if err != nil {
+			fatal(fmt.Errorf("broadcast tx %d/%d: %w", i+1, len(txs), err))
+		}
+		respBytes, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fatal(fmt.Errorf("broadcast tx %d/%d rejected (%d): %s", i+1, len(txs), resp.StatusCode, strings.TrimSpace(string(respBytes))))
+		}
+		fmt.Printf("SUCCESS [%d/%d] (%s): %s\n", i+1, len(txs), monetary.FormatQTP(plan.Chunks[i].SendAmount), strings.TrimSpace(string(respBytes)))
+		if i < len(receipts) && receipts[i] != nil {
+			if encodedProof, perr := receipts[i].Encode(); perr == nil {
+				fmt.Printf("  Payment Proof [%d/%d]: %s\n", i+1, len(txs), encodedProof)
+			}
+		}
+	}
+}
+
+func runWalletConsolidate(args []string) {
+	fs := flag.NewFlagSet("wallet consolidate", flag.ExitOnError)
+	path := fs.String("file", "quantapay-wallet.json", "wallet file path")
+	rpc := fs.String("rpc", defaultWalletRPC, "node RPC / Explorer base URL")
+	maxInputs := fs.Int("max-inputs", zkpool.NativeMaxInputsPerTx, "notes merged per consolidation tx (2..13)")
+	maxTxs := fs.Int("max-txs", 20, "maximum consolidation transactions to broadcast in one run")
+	_ = fs.Parse(args)
+
+	_, zw := loadColdWallet(*path)
+	fmt.Printf("Syncing shielded outputs from %s...\n", *rpc)
+	localPool, height, minFee, err := syncColdWalletFromRPC(*rpc, zw)
 	if err != nil {
 		fatal(err)
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Post(strings.TrimRight(*rpc, "/")+"/api/tx/submit", "application/json", bytes.NewReader(rawBody))
+	unspent := zw.UnspentNotes()
+	fmt.Printf("Verified Height #%d | Balance=%s | Unspent Notes=%d\n",
+		height, monetary.FormatQTP(zw.Balance()), len(unspent))
+
+	plan, err := zkpool.PlanConsolidation(unspent, minFee, *maxInputs, *maxTxs)
 	if err != nil {
-		fatal(fmt.Errorf("broadcast raw tx: %w", err))
+		fatal(err)
 	}
-	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		fatal(fmt.Errorf("broadcast rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBytes))))
-	}
-	fmt.Printf("SUCCESS: %s\n", strings.TrimSpace(string(respBytes)))
-	if receipt != nil {
-		if encodedProof, perr := receipt.Encode(); perr == nil {
-			fmt.Printf("Selective Payment Proof (share to prove payment without revealing wallet):\n%s\n", encodedProof)
+	fmt.Printf("Consolidating %d notes -> %d large notes across %d txs (total fee=%s)...\n",
+		plan.TotalInputNotes, len(plan.Chunks), len(plan.Chunks), monetary.FormatQTP(plan.TotalFee))
+
+	selfAddr := zw.Address()
+	root := localPool.Root()
+	client := &http.Client{Timeout: 20 * time.Second}
+	endpoint := strings.TrimRight(*rpc, "/") + "/api/tx/submit"
+
+	for idx, ch := range plan.Chunks {
+		t0 := time.Now()
+		inputs := make([]zkpool.LightSpendInput, len(ch.Notes))
+		for i, n := range ch.Notes {
+			p, err := localPool.PathForLeaf(n.LeafIndex)
+			if err != nil {
+				fatal(fmt.Errorf("merkle path leaf %d: %w", n.LeafIndex, err))
+			}
+			inputs[i] = zkpool.LightSpendInput{Note: n, Path: p}
 		}
+		memo := fmt.Sprintf("Consolidate %d notes", len(ch.Notes))
+		tx, _, err := zw.CreateLightZKPayment(inputs, root, selfAddr, ch.SendAmount, ch.Fee, []byte(memo))
+		if err != nil {
+			fatal(fmt.Errorf("prove batch %d/%d: %w", idx+1, len(plan.Chunks), err))
+		}
+		rawBody, _ := json.Marshal(tx)
+		resp, err := client.Post(endpoint, "application/json", bytes.NewReader(rawBody))
+		if err != nil {
+			fatal(fmt.Errorf("broadcast batch %d/%d: %w", idx+1, len(plan.Chunks), err))
+		}
+		respBytes, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			fatal(fmt.Errorf("batch %d/%d rejected (%d): %s", idx+1, len(plan.Chunks), resp.StatusCode, strings.TrimSpace(string(respBytes))))
+		}
+		fmt.Printf("  [%d/%d] Merged %d notes -> %s (proved in %v) OK\n",
+			idx+1, len(plan.Chunks), len(ch.Notes), monetary.FormatQTP(ch.SendAmount), time.Since(t0).Round(time.Millisecond))
 	}
+	fmt.Printf("Consolidation complete! Merged %d small notes into %d large notes.\n", plan.TotalInputNotes, len(plan.Chunks))
 }
