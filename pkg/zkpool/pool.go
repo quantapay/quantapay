@@ -92,6 +92,7 @@ func ParseZKAddress(encoded string) (*ZKAddress, error) {
 
 // ZKWallet holds post-quantum secret keys (SpendKey for zk-STARK proofs + ML-KEM-1024 ViewKey).
 type ZKWallet struct {
+	scanMu      sync.Mutex // serializes concurrent Scan() calls without blocking Balance/UnspentNotes reads
 	mu          sync.Mutex
 	identity    *pqcrypto.Identity
 	spendKey    stark.Digest
@@ -348,21 +349,76 @@ func (w *ZKWallet) OpenZKNote(rec ZKOutputRecord) (*ZKNote, bool, error) {
 	}, true, nil
 }
 
-// Scan syncs this wallet against the ZKPool using ViewTag-accelerated ML-KEM-1024 scanning.
+// Scan syncs this wallet against the ZKPool using ViewTag-accelerated, multi-core ML-KEM-1024 scanning.
 func (w *ZKWallet) Scan(pool *ZKPool) (int, error) {
+	w.scanMu.Lock()
+	defer w.scanMu.Unlock()
+
 	w.mu.Lock()
 	start := w.scannedLeaf
 	w.mu.Unlock()
 
 	recs := pool.OutputsSince(start)
 	found := make([]*ZKNote, 0)
-	for _, rec := range recs {
-		note, ok, err := w.OpenZKNote(rec)
-		if err != nil {
-			return 0, err
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers == 1 || len(recs) < 256 {
+		for _, rec := range recs {
+			note, ok, err := w.OpenZKNote(rec)
+			if err != nil {
+				return 0, err
+			}
+			if ok {
+				found = append(found, note)
+			}
 		}
-		if ok {
-			found = append(found, note)
+	} else {
+		if workers > len(recs)/64 {
+			workers = len(recs) / 64
+		}
+		if workers < 2 {
+			workers = 2
+		}
+		perWorker := make([][]*ZKNote, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		chunk := (len(recs) + workers - 1) / workers
+		for wi := 0; wi < workers; wi++ {
+			lo := wi * chunk
+			if lo >= len(recs) {
+				break
+			}
+			hi := lo + chunk
+			if hi > len(recs) {
+				hi = len(recs)
+			}
+			wg.Add(1)
+			go func(idx, from, to int) {
+				defer wg.Done()
+				local := make([]*ZKNote, 0)
+				for i := from; i < to; i++ {
+					note, ok, err := w.OpenZKNote(recs[i])
+					if err != nil {
+						errs[idx] = err
+						return
+					}
+					if ok {
+						local = append(local, note)
+					}
+				}
+				perWorker[idx] = local
+			}(wi, lo, hi)
+		}
+		wg.Wait()
+		for _, e := range errs {
+			if e != nil {
+				return 0, e
+			}
+		}
+		for _, part := range perWorker {
+			found = append(found, part...)
 		}
 	}
 
