@@ -26,6 +26,9 @@ const (
 
 	DefaultMinStakeQTP        uint64 = 100    // 100 QTP minimum testnet validator bond
 	MainnetMinStakeQTP        uint64 = 10_000 // 10,000 QTP minimum mainnet validator bond
+	DefaultMinDelegationQTP   uint64 = 10     // 10 QTP minimum delegation so everyday holders can stake under a validator
+	DefaultCommissionBps      uint16 = 500    // 5.00% default validator commission on delegated block rewards
+	MaxCommissionBps          uint16 = 5000   // 50.00% hard cap on validator commission
 	DefaultEpochBlocks        uint64 = 20     // Dynamic BFT roster updates every 20 blocks (testnet)
 	MainnetEpochBlocks        uint64 = 200    // Epoch boundary every 200 blocks (mainnet)
 	DefaultUnbondBlocks       uint64 = 40     // 40-block unbonding cooldown (testnet)
@@ -39,6 +42,9 @@ const (
 
 	CtxStakeRegister = "pqpay.stake.register.v1"
 	CtxStakeUnbond   = "pqpay.stake.unbond.v1"
+	CtxStakeDelegate = "pqpay.stake.delegate.v1"
+	CtxStakeUndeleg  = "pqpay.stake.undelegate.v1"
+	CtxStakeClaim    = "pqpay.stake.claim.v1"
 )
 
 // Policy configures validator staking thresholds, Sybil churn limits, and epoch timings.
@@ -77,22 +83,50 @@ func DefaultMainnetPolicy() Policy {
 	}
 }
 
-// ValidatorRecord tracks a bonded post-quantum ML-DSA-65 BFT validator.
+// ValidatorRecord tracks a bonded post-quantum ML-DSA-65 BFT validator and its delegated pool.
 type ValidatorRecord struct {
-	ValidatorID          pqcrypto.Hash `json:"validator_id"`
-	Moniker              string        `json:"moniker"`
-	P2PAddr              string        `json:"p2p_addr,omitempty"`
-	RewardAddress        string        `json:"reward_address,omitempty"`
-	StakeAtomic          uint64        `json:"stake_atomic"`
-	StakeQTP             string        `json:"stake_qtp"`
-	BondTxHash           pqcrypto.Hash `json:"bond_tx_hash,omitempty"`
-	BondVerified         bool          `json:"bond_verified"`
-	Status               string        `json:"status"`
-	Genesis              bool          `json:"genesis"`
-	RegisteredHeight     uint64        `json:"registered_height"`
-	ActivationHeight     uint64        `json:"activation_height"`
-	UnbondCompleteHeight uint64        `json:"unbond_complete_height,omitempty"`
-	SlashedCount         uint64        `json:"slashed_count"`
+	ValidatorID            pqcrypto.Hash `json:"validator_id"`
+	Moniker                string        `json:"moniker"`
+	P2PAddr                string        `json:"p2p_addr,omitempty"`
+	RewardAddress          string        `json:"reward_address,omitempty"`
+	StakeAtomic            uint64        `json:"stake_atomic"`
+	StakeQTP               string        `json:"stake_qtp"`
+	DelegatedStakeAtomic   uint64        `json:"delegated_stake_atomic,omitempty"`
+	DelegatedStakeQTP      string        `json:"delegated_stake_qtp,omitempty"`
+	TotalStakeAtomic       uint64        `json:"total_stake_atomic,omitempty"`
+	TotalStakeQTP          string        `json:"total_stake_qtp,omitempty"`
+	DelegatorCount         int           `json:"delegator_count,omitempty"`
+	CommissionBps          uint16        `json:"commission_bps,omitempty"` // 0..5000 (default 500 = 5%)
+	AccRewardPerStakeE12   uint64        `json:"acc_reward_per_stake_e12,omitempty"`
+	CommissionEarnedAtomic uint64        `json:"commission_earned_atomic,omitempty"`
+	CommissionEarnedQTP    string        `json:"commission_earned_qtp,omitempty"`
+	BondTxHash             pqcrypto.Hash `json:"bond_tx_hash,omitempty"`
+	BondVerified           bool          `json:"bond_verified"`
+	Status                 string        `json:"status"`
+	Genesis                bool          `json:"genesis"`
+	RegisteredHeight       uint64        `json:"registered_height"`
+	ActivationHeight       uint64        `json:"activation_height"`
+	UnbondCompleteHeight   uint64        `json:"unbond_complete_height,omitempty"`
+	SlashedCount           uint64        `json:"slashed_count"`
+}
+
+// EffectiveStake returns the validator's combined self-bond + delegated stake (atomic units).
+func (v *ValidatorRecord) EffectiveStake() uint64 {
+	if v == nil {
+		return 0
+	}
+	if v.StakeAtomic+v.DelegatedStakeAtomic < v.StakeAtomic {
+		return ^uint64(0)
+	}
+	return v.StakeAtomic + v.DelegatedStakeAtomic
+}
+
+func (v *ValidatorRecord) refreshFormatted() {
+	v.StakeQTP = monetary.FormatQTP(v.StakeAtomic)
+	v.DelegatedStakeQTP = monetary.FormatQTP(v.DelegatedStakeAtomic)
+	v.TotalStakeAtomic = v.EffectiveStake()
+	v.TotalStakeQTP = monetary.FormatQTP(v.TotalStakeAtomic)
+	v.CommissionEarnedQTP = monetary.FormatQTP(v.CommissionEarnedAtomic)
 }
 
 // RegisterRequest carries an ML-DSA-65 proof-of-possession signature proving control
@@ -116,17 +150,19 @@ type UnbondRequest struct {
 
 // Snapshot serializes the full staking registry for crash-safe disk persistence.
 type Snapshot struct {
-	Policy     Policy             `json:"policy"`
-	Validators []*ValidatorRecord `json:"validators,omitempty"`
-	UsedBonds  []pqcrypto.Hash    `json:"used_bonds,omitempty"`
+	Policy      Policy              `json:"policy"`
+	Validators  []*ValidatorRecord  `json:"validators,omitempty"`
+	UsedBonds   []pqcrypto.Hash     `json:"used_bonds,omitempty"`
+	Delegations []*DelegationRecord `json:"delegations,omitempty"`
 }
 
-// Registry maintains the canonical validator staking set and computes stake-weighted BFT rosters.
+// Registry maintains the canonical validator staking set, delegators, and stake-weighted BFT rosters.
 type Registry struct {
-	mu         sync.RWMutex
-	policy     Policy
-	validators map[pqcrypto.Hash]*ValidatorRecord
-	usedBonds  map[pqcrypto.Hash]bool
+	mu          sync.RWMutex
+	policy      Policy
+	validators  map[pqcrypto.Hash]*ValidatorRecord
+	usedBonds   map[pqcrypto.Hash]bool
+	delegations map[pqcrypto.Hash]*DelegationRecord
 }
 
 // NewRegistry creates a staking registry pre-seeded with optional genesis BFT validator IDs.
@@ -144,9 +180,10 @@ func NewRegistry(pol Policy, genesisIDs []pqcrypto.Hash) *Registry {
 		pol.MaxActivationsPerEpoch = DefaultMaxActivations
 	}
 	r := &Registry{
-		policy:     pol,
-		validators: make(map[pqcrypto.Hash]*ValidatorRecord, len(genesisIDs)),
-		usedBonds:  make(map[pqcrypto.Hash]bool),
+		policy:      pol,
+		validators:  make(map[pqcrypto.Hash]*ValidatorRecord, len(genesisIDs)),
+		usedBonds:   make(map[pqcrypto.Hash]bool),
+		delegations: make(map[pqcrypto.Hash]*DelegationRecord),
 	}
 	r.SeedGenesis(genesisIDs)
 	return r
@@ -163,16 +200,18 @@ func (r *Registry) SeedGenesis(genesisIDs []pqcrypto.Hash) {
 		if _, exists := r.validators[id]; exists {
 			continue
 		}
-		r.validators[id] = &ValidatorRecord{
+		rec := &ValidatorRecord{
 			ValidatorID:      id,
 			Moniker:          fmt.Sprintf("genesis-validator-%d", i+1),
 			StakeAtomic:      r.policy.MinStakeAtomic * 10,
-			StakeQTP:         monetary.FormatQTP(r.policy.MinStakeAtomic * 10),
+			CommissionBps:    DefaultCommissionBps,
 			Status:           StatusActive,
 			Genesis:          true,
 			RegisteredHeight: 0,
 			ActivationHeight: 0,
 		}
+		rec.refreshFormatted()
+		r.validators[id] = rec
 	}
 }
 
@@ -189,7 +228,10 @@ func Restore(pol Policy, genesisIDs []pqcrypto.Hash, snap *Snapshot) *Registry {
 		for _, rec := range snap.Validators {
 			if rec != nil && !rec.ValidatorID.IsZero() {
 				cp := *rec
-				cp.StakeQTP = monetary.FormatQTP(cp.StakeAtomic)
+				if cp.CommissionBps == 0 {
+					cp.CommissionBps = DefaultCommissionBps
+				}
+				cp.refreshFormatted()
 				r.validators[cp.ValidatorID] = &cp
 			}
 		}
@@ -198,6 +240,14 @@ func Restore(pol Policy, genesisIDs []pqcrypto.Hash, snap *Snapshot) *Registry {
 				r.usedBonds[h] = true
 			}
 		}
+		for _, d := range snap.Delegations {
+			if d != nil && !d.ID.IsZero() {
+				cp := *d
+				cp.refreshFormatted()
+				r.delegations[cp.ID] = &cp
+			}
+		}
+		r.recomputeValidatorDelegationTotalsLocked()
 	}
 	r.SeedGenesis(genesisIDs)
 	return r
@@ -210,6 +260,7 @@ func (r *Registry) Snapshot() *Snapshot {
 	list := make([]*ValidatorRecord, 0, len(r.validators))
 	for _, v := range r.validators {
 		cp := *v
+		cp.refreshFormatted()
 		list = append(list, &cp)
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -222,10 +273,20 @@ func (r *Registry) Snapshot() *Snapshot {
 	sort.Slice(used, func(i, j int) bool {
 		return used[i].Hex() < used[j].Hex()
 	})
+	dels := make([]*DelegationRecord, 0, len(r.delegations))
+	for _, d := range r.delegations {
+		cp := *d
+		cp.refreshFormatted()
+		dels = append(dels, &cp)
+	}
+	sort.Slice(dels, func(i, j int) bool {
+		return dels[i].ID.Hex() < dels[j].ID.Hex()
+	})
 	return &Snapshot{
-		Policy:     r.policy,
-		Validators: list,
-		UsedBonds:  used,
+		Policy:      r.policy,
+		Validators:  list,
+		UsedBonds:   used,
+		Delegations: dels,
 	}
 }
 
@@ -243,7 +304,7 @@ func (r *Registry) List() []*ValidatorRecord {
 	out := make([]*ValidatorRecord, 0, len(r.validators))
 	for _, v := range r.validators {
 		cp := *v
-		cp.StakeQTP = monetary.FormatQTP(cp.StakeAtomic)
+		cp.refreshFormatted()
 		out = append(out, &cp)
 	}
 	rank := func(s string) int {
@@ -277,21 +338,21 @@ func (r *Registry) ActiveWeights() map[pqcrypto.Hash]uint64 {
 func (r *Registry) activeWeightsLocked() map[pqcrypto.Hash]uint64 {
 	weights := make(map[pqcrypto.Hash]uint64, len(r.validators))
 	for _, v := range r.validators {
-		if v.Status == StatusActive && v.StakeAtomic > 0 {
-			weights[v.ValidatorID] = v.StakeAtomic
+		if eff := v.EffectiveStake(); v.Status == StatusActive && eff > 0 {
+			weights[v.ValidatorID] = eff
 		}
 	}
 	return weights
 }
 
-// TotalActiveStake returns the sum of bonded QTP (atomic units) across all ACTIVE validators.
+// TotalActiveStake returns the sum of effective QTP stake (self-bond + delegated) across all ACTIVE validators.
 func (r *Registry) TotalActiveStake() uint64 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var total uint64
 	for _, v := range r.validators {
 		if v.Status == StatusActive {
-			total += v.StakeAtomic
+			total += v.EffectiveStake()
 		}
 	}
 	return total
@@ -494,13 +555,14 @@ func (r *Registry) RegisterWithPool(req *RegisterRequest, currentHeight uint64, 
 		P2PAddr:          p2pAddr,
 		RewardAddress:    rewardAddr,
 		StakeAtomic:      effectiveStake,
-		StakeQTP:         monetary.FormatQTP(effectiveStake),
+		CommissionBps:    DefaultCommissionBps,
 		BondTxHash:       bondHash,
 		BondVerified:     bondVerified,
 		Status:           StatusPending,
 		RegisteredHeight: currentHeight,
 		ActivationHeight: actHeight,
 	}
+	rec.refreshFormatted()
 	r.validators[valID] = rec
 	cp := *rec
 	return &cp, nil
@@ -534,8 +596,9 @@ func (r *Registry) Unbond(req *UnbondRequest, currentHeight uint64) (*ValidatorR
 	return &cp, nil
 }
 
-// SlashEquivocation slashes 50% of a Byzantine validator's bonded stake upon double-vote detection
-// and jails the validator out of the active set (preserving liveness if > 1 validator active).
+// SlashEquivocation slashes 50% of a Byzantine validator's bonded stake AND 50% of all active
+// delegations under that validator upon double-vote detection, aligning delegator incentives
+// with validator honesty, and jails the validator out of the active set.
 func (r *Registry) SlashEquivocation(validatorID pqcrypto.Hash, currentHeight uint64) (slashedAtomic uint64, rec *ValidatorRecord, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -545,11 +608,23 @@ func (r *Registry) SlashEquivocation(validatorID pqcrypto.Hash, currentHeight ui
 	}
 	penalty := v.StakeAtomic / 2
 	v.StakeAtomic -= penalty
-	v.StakeQTP = monetary.FormatQTP(v.StakeAtomic)
+	// Shared slashing: active delegations under the cheating validator are also slashed 50%.
+	for _, d := range r.delegations {
+		if d.ValidatorID == validatorID && d.Status == StatusActive && d.AmountAtomic > 0 {
+			r.settleDelegationLocked(d, v)
+			delPen := d.AmountAtomic / 2
+			d.AmountAtomic -= delPen
+			penalty += delPen
+			d.SlashedCount++
+			d.refreshFormatted()
+		}
+	}
+	r.recomputeValidatorDelegationTotalsLocked()
 	v.SlashedCount++
 	if len(r.activeRosterLocked()) > 1 {
 		v.Status = StatusSlashed
 	}
+	v.refreshFormatted()
 	cp := *v
 	return penalty, &cp, true
 }

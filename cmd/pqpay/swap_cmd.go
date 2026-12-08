@@ -28,6 +28,11 @@ func runSwapCmd(args []string) {
 		fmt.Println("  pqpay swap xmr-address --pub-spend-a=<32B> --pub-spend-b=<32B> --priv-view-a=<32B> --priv-view-b=<32B>")
 		fmt.Println("  pqpay swap xmr-combine --priv-spend-a=<32B> --priv-spend-b=<32B> --priv-view-a=<32B> --priv-view-b=<32B>")
 		fmt.Println("  pqpay swap list        [--rpc=https://explorer.quantapay.org]")
+		fmt.Println("  pqpay swap offers      [--asset=XMR|ZEC|ETH|LUSD|USDC|BTC] [--side=SELL_QTP|BUY_QTP] [--rpc=...]")
+		fmt.Println("  pqpay swap post        --file=maker.json --side=SELL_QTP --asset=XMR --price=0.0025 --min=10 --max=500 --available=5000 [--counter-addr=...] [--label=...]")
+		fmt.Println("  pqpay swap take        --file=taker.json --offer=<id> --qtp=50 [--hashlock=0x...] [--counter-addr=...] [--rpc=...]")
+		fmt.Println("  pqpay swap cancel      --file=maker.json --offer=<id> [--rpc=...]")
+		fmt.Println("  pqpay swap maker       --file=maker.json --asset=XMR --price=0.0025 --min=10 --max=500 --available=5000 [--poll=5s] [--once] [--rpc=...]")
 		fmt.Println("  pqpay swap create      --file=wallet.json --recipient-pk=<hex> --qtp=25 --hashlock=0x... --token=LUSD|ZEC|XMR [--xmr-refund-pub=0x...] [--punish-blocks=240]")
 		fmt.Println("  pqpay swap claim       --file=wallet.json --swap=<id> --preimage=0x... [--rpc=...]")
 		fmt.Println("  pqpay swap refund      --file=wallet.json --swap=<id> --refund-height=<h> [--refund-secret=0x...] [--rpc=...]")
@@ -271,7 +276,295 @@ func runSwapCmd(args []string) {
 			fatal(err)
 		}
 		fmt.Println(string(out))
+	case "offers":
+		fs := flag.NewFlagSet("swap offers", flag.ExitOnError)
+		asset := fs.String("asset", "", "optional asset filter (XMR, ZEC, ETH, LUSD, DAI, USDC, USDT, BTC)")
+		side := fs.String("side", "", "optional side filter (SELL_QTP or BUY_QTP)")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+		url := strings.TrimRight(*rpc, "/") + "/api/swaps/offers"
+		var qp []string
+		if strings.TrimSpace(*asset) != "" {
+			qp = append(qp, "asset="+strings.TrimSpace(*asset))
+		}
+		if strings.TrimSpace(*side) != "" {
+			qp = append(qp, "side="+strings.TrimSpace(*side))
+		}
+		if len(qp) > 0 {
+			url += "?" + strings.Join(qp, "&")
+		}
+		resp, err := http.Get(url)
+		if err != nil {
+			fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		fmt.Println(string(raw))
+	case "post":
+		fs := flag.NewFlagSet("swap post", flag.ExitOnError)
+		file := fs.String("file", "quantapay-wallet.json", "maker cold wallet JSON file")
+		side := fs.String("side", swap.OfferSideSellQTP, "SELL_QTP (supply QTP) or BUY_QTP")
+		asset := fs.String("asset", "XMR", "counter asset (XMR, ZEC, ETH, LUSD, DAI, USDC, USDT, BTC)")
+		chain := fs.String("chain", "", "counter chain (auto-defaulted from asset if blank)")
+		price := fs.String("price", "0.0025", "price per 1 QTP in counter asset units")
+		minQTP := fs.Float64("min", 10, "minimum QTP per fill")
+		maxQTP := fs.Float64("max", 500, "maximum QTP per fill")
+		availQTP := fs.Float64("available", 5000, "total available QTP liquidity")
+		ttl := fs.Uint64("ttl", swap.DefaultOfferTTLBlks, "offer lifetime in blocks")
+		counterAddr := fs.String("counter-addr", "", "maker counterparty address/pubkey on target chain")
+		label := fs.String("label", "QuantaPay-Maker", "optional maker display label")
+		nonce := fs.Uint64("nonce", uint64(time.Now().Unix()), "unique offer nonce")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+
+		id, zw := loadColdWallet(*file)
+		req, err := swap.SignPostOffer(id, &swap.PostOfferRequest{
+			Side:                  *side,
+			MakerAddress:          zw.Address().Encode(),
+			MakerCounterpartyAddr: *counterAddr,
+			MakerLabel:            *label,
+			CounterAsset:          *asset,
+			CounterChain:          *chain,
+			PricePerQTP:           *price,
+			MinQTPAtomic:          uint64(math.Round(*minQTP * float64(monetary.AtomicUnitsPerCoin))),
+			MaxQTPAtomic:          uint64(math.Round(*maxQTP * float64(monetary.AtomicUnitsPerCoin))),
+			AvailableQTPAtomic:    uint64(math.Round(*availQTP * float64(monetary.AtomicUnitsPerCoin))),
+			TTLBlocks:             *ttl,
+			Nonce:                 *nonce,
+		})
+		if err != nil {
+			fatal(err)
+		}
+		b, _ := json.Marshal(req)
+		out, err := postJSON(strings.TrimRight(*rpc, "/")+"/api/swaps/offers/post", b)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Println(string(out))
+	case "take":
+		fs := flag.NewFlagSet("swap take", flag.ExitOnError)
+		file := fs.String("file", "quantapay-wallet.json", "taker cold wallet JSON file")
+		offerHex := fs.String("offer", "", "64-hex offer_id to fill")
+		qtpAmt := fs.Float64("qtp", 10, "QTP amount to buy/sell")
+		hlHex := fs.String("hashlock", "", "optional 64-hex SHA-256 hashlock or XMR claim pub (auto-generated if blank)")
+		xmrRefHex := fs.String("xmr-refund-pub", "", "optional XMR refund pubkey P_B")
+		counterAddr := fs.String("counter-addr", "", "optional taker address on counterparty chain")
+		nonce := fs.Uint64("nonce", uint64(time.Now().Unix()), "unique fill nonce")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+
+		id, zw := loadColdWallet(*file)
+		offerID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(*offerHex), "0x"))
+		if err != nil {
+			fatal(fmt.Errorf("invalid --offer: %w", err))
+		}
+		var hashLock pqcrypto.Hash
+		if s := strings.TrimPrefix(strings.TrimSpace(*hlHex), "0x"); s != "" {
+			hashLock, err = pqcrypto.ParseHash(s)
+			if err != nil {
+				fatal(fmt.Errorf("invalid --hashlock: %w", err))
+			}
+		} else {
+			pre, hl, gerr := swap.GenerateSecret()
+			if gerr != nil {
+				fatal(gerr)
+			}
+			hashLock = hl
+			fmt.Printf("Generated HTLC Preimage (KEEP SECRET!): 0x%s\n", hex.EncodeToString(pre[:]))
+			fmt.Printf("Generated HTLC HashLock               : 0x%s\n", hl.Hex())
+		}
+		var xmrRef pqcrypto.Hash
+		if s := strings.TrimPrefix(strings.TrimSpace(*xmrRefHex), "0x"); s != "" {
+			xmrRef, err = pqcrypto.ParseHash(s)
+			if err != nil {
+				fatal(fmt.Errorf("invalid --xmr-refund-pub: %w", err))
+			}
+		}
+		req, err := swap.SignTakeOffer(id, &swap.TakeOfferRequest{
+			OfferID:               offerID,
+			TakerAddress:          zw.Address().Encode(),
+			TakerCounterpartyAddr: *counterAddr,
+			QTPAmountAtomic:       uint64(math.Round(*qtpAmt * float64(monetary.AtomicUnitsPerCoin))),
+			HashLock:              hashLock,
+			XMRRefundPub:          xmrRef,
+			Nonce:                 *nonce,
+		})
+		if err != nil {
+			fatal(err)
+		}
+		b, _ := json.Marshal(req)
+		out, err := postJSON(strings.TrimRight(*rpc, "/")+"/api/swaps/offers/take", b)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Println(string(out))
+	case "cancel":
+		fs := flag.NewFlagSet("swap cancel", flag.ExitOnError)
+		file := fs.String("file", "quantapay-wallet.json", "maker cold wallet JSON file")
+		offerHex := fs.String("offer", "", "64-hex offer_id to cancel")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+		id, _ := loadColdWallet(*file)
+		offerID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(*offerHex), "0x"))
+		if err != nil {
+			fatal(fmt.Errorf("invalid --offer: %w", err))
+		}
+		req, err := swap.SignCancelOffer(id, offerID)
+		if err != nil {
+			fatal(err)
+		}
+		b, _ := json.Marshal(req)
+		out, err := postJSON(strings.TrimRight(*rpc, "/")+"/api/swaps/offers/cancel", b)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Println(string(out))
+	case "maker":
+		runSwapMakerBot(args[1:])
 	default:
 		fatal(fmt.Errorf("unknown swap subcommand %q", args[0]))
+	}
+}
+
+// runSwapMakerBot runs an automated 24/7 peer-to-peer QuantaPay Liquidity Provider bot:
+// posts a signed ML-DSA-87 SELL_QTP offer, polls for incoming Taker fills, automatically locks
+// matching QTP HTLC / XMR swaps, and links each SwapID back onto the orderbook fill.
+func runSwapMakerBot(args []string) {
+	fs := flag.NewFlagSet("swap maker", flag.ExitOnError)
+	file := fs.String("file", "quantapay-wallet.json", "maker cold wallet JSON file")
+	asset := fs.String("asset", "XMR", "counter asset to accept (XMR, ZEC, ETH, LUSD, DAI, USDC, USDT, BTC)")
+	chain := fs.String("chain", "", "counter chain (auto-defaulted from asset)")
+	price := fs.String("price", "0.0025", "price per 1 QTP in counter asset units")
+	minQTP := fs.Float64("min", 10, "minimum QTP per fill")
+	maxQTP := fs.Float64("max", 500, "maximum QTP per fill")
+	availQTP := fs.Float64("available", 5000, "total QTP liquidity to offer")
+	ttl := fs.Uint64("ttl", swap.DefaultOfferTTLBlks, "offer TTL in blocks")
+	refundBlks := fs.Uint64("refund-blocks", 120, "HTLC refund window in blocks")
+	counterAddr := fs.String("counter-addr", "", "maker receiving address on counterparty chain")
+	label := fs.String("label", "AutoMaker-QTP", "maker display label")
+	pollInt := fs.Duration("poll", 5*time.Second, "poll interval for incoming fills")
+	once := fs.Bool("once", false, "run one post + fill-matching cycle and exit")
+	rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+	_ = fs.Parse(args)
+
+	baseURL := strings.TrimRight(*rpc, "/")
+	id, zw := loadColdWallet(*file)
+
+	postReq, err := swap.SignPostOffer(id, &swap.PostOfferRequest{
+		Side:                  swap.OfferSideSellQTP,
+		MakerAddress:          zw.Address().Encode(),
+		MakerCounterpartyAddr: *counterAddr,
+		MakerLabel:            *label,
+		CounterAsset:          *asset,
+		CounterChain:          *chain,
+		PricePerQTP:           *price,
+		MinQTPAtomic:          uint64(math.Round(*minQTP * float64(monetary.AtomicUnitsPerCoin))),
+		MaxQTPAtomic:          uint64(math.Round(*maxQTP * float64(monetary.AtomicUnitsPerCoin))),
+		AvailableQTPAtomic:    uint64(math.Round(*availQTP * float64(monetary.AtomicUnitsPerCoin))),
+		TTLBlocks:             *ttl,
+		Nonce:                 uint64(time.Now().UnixNano()),
+	})
+	if err != nil {
+		fatal(err)
+	}
+	pb, _ := json.Marshal(postReq)
+	respRaw, err := postJSON(baseURL+"/api/swaps/offers/post", pb)
+	if err != nil {
+		fatal(fmt.Errorf("post maker offer: %w", err))
+	}
+	var posted struct {
+		Offer *swap.SwapOffer `json:"offer"`
+	}
+	if err := json.Unmarshal(respRaw, &posted); err != nil || posted.Offer == nil {
+		fatal(fmt.Errorf("decode posted offer: %s", string(respRaw)))
+	}
+	offer := posted.Offer
+	fmt.Printf("[maker-bot] LIVE Offer %s | %s %s @ %s %s/QTP | avail=%s | expires=#%d\n",
+		offer.ID.Short(), offer.Side, offer.CounterAsset, offer.PricePerQTP, offer.CounterAsset, offer.AvailableQTP, offer.ExpiresHeight)
+
+	lockedFills := make(map[pqcrypto.Hash]bool)
+	var swapNonce uint64 = uint64(time.Now().Unix())
+
+	processOnce := func() {
+		resp, err := http.Get(fmt.Sprintf("%s/api/swaps/offers?offer_id=%s", baseURL, offer.ID.Hex()))
+		if err != nil {
+			fmt.Printf("[maker-bot] WARN poll failed: %v\n", err)
+			return
+		}
+		defer resp.Body.Close()
+		var book struct {
+			Height uint64                `json:"height"`
+			Fills  []*swap.SwapOrderFill `json:"fills"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&book); err != nil {
+			return
+		}
+		for _, f := range book.Fills {
+			if f == nil || f.Status != swap.FillStatusRequested || lockedFills[f.ID] {
+				continue
+			}
+			swapNonce++
+			mode := "STANDARD_HTLC"
+			dir := "QTP_TO_" + f.CounterAsset
+			if f.CounterAsset == "XMR" && !f.XMRRefundPub.IsZero() {
+				mode = "XMR_ED25519"
+			} else if f.CounterAsset == "ZEC" {
+				mode = "ZEC_P2SH"
+			} else if f.CounterAsset == "BTC" {
+				mode = "BTC_HTLC"
+			}
+			cReq, err := swap.SignCreateSwap(id, &swap.CreateSwapRequest{
+				Direction:        dir,
+				RecipientPKHash:  f.TakerPKHash,
+				RecipientAddress: f.TakerAddress,
+				QTPAmountAtomic:  f.QTPAmountAtomic,
+				HashLock:         f.HashLock,
+				XMRRefundPub:     f.XMRRefundPub,
+				EVMChain:         f.CounterChain,
+				EVMToken:         f.CounterAsset,
+				EVMAmount:        f.CounterAmount,
+				EVMMode:          mode,
+				RefundBlocks:     *refundBlks,
+				Nonce:            swapNonce,
+			})
+			if err != nil {
+				fmt.Printf("[maker-bot] WARN sign swap for fill %s: %v\n", f.ID.Short(), err)
+				continue
+			}
+			cb, _ := json.Marshal(cReq)
+			cRaw, err := postJSON(baseURL+"/api/swaps/create", cb)
+			if err != nil {
+				fmt.Printf("[maker-bot] WARN create swap for fill %s: %v\n", f.ID.Short(), err)
+				continue
+			}
+			var created struct {
+				Swap *swap.Swap `json:"swap"`
+			}
+			if err := json.Unmarshal(cRaw, &created); err != nil || created.Swap == nil {
+				continue
+			}
+			lReq, err := swap.SignLinkFill(id, f.ID, created.Swap.ID)
+			if err != nil {
+				continue
+			}
+			lb, _ := json.Marshal(lReq)
+			if _, err := postJSON(baseURL+"/api/swaps/offers/link", lb); err != nil {
+				fmt.Printf("[maker-bot] WARN link fill %s -> swap %s: %v\n", f.ID.Short(), created.Swap.ID.Short(), err)
+				continue
+			}
+			lockedFills[f.ID] = true
+			fmt.Printf("[maker-bot] AUTO-LOCKED Swap %s for Fill %s | %s <-> %s %s | Taker=%s\n",
+				created.Swap.ID.Short(), f.ID.Short(), f.QTPAmount, f.CounterAmount, f.CounterAsset, f.TakerPKHash.Short())
+		}
+	}
+
+	processOnce()
+	if *once {
+		return
+	}
+	ticker := time.NewTicker(*pollInt)
+	defer ticker.Stop()
+	for range ticker.C {
+		processOnce()
 	}
 }

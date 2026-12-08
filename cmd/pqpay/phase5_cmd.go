@@ -47,9 +47,13 @@ func runFaucetCmd(args []string) {
 func runValidatorCmd(args []string) {
 	if len(args) < 1 {
 		fmt.Println("Usage:")
-		fmt.Println("  pqpay validator list     [--rpc=https://explorer.quantapay.org]")
-		fmt.Println("  pqpay validator register --key=/var/lib/pqpay/node.key --moniker=my-node --stake=100 [--p2p=host:9000] [--reward=qtpzk1...] [--rpc=...]")
-		fmt.Println("  pqpay validator unbond   --key=/var/lib/pqpay/node.key [--rpc=...]")
+		fmt.Println("  pqpay validator list        [--rpc=https://explorer.quantapay.org]")
+		fmt.Println("  pqpay validator register    --key=/var/lib/pqpay/node.key --moniker=my-node --stake=100 [--p2p=host:9000] [--reward=qtpzk1...] [--rpc=...]")
+		fmt.Println("  pqpay validator unbond      --key=/var/lib/pqpay/node.key [--rpc=...]")
+		fmt.Println("  pqpay validator delegations [--delegator=<pk_hash>] [--rpc=...]")
+		fmt.Println("  pqpay validator delegate    --file=wallet.json --validator=<val_id_hex> --amount=50 [--rpc=...]")
+		fmt.Println("  pqpay validator undelegate  --file=wallet.json --validator=<val_id_hex> [--rpc=...]")
+		fmt.Println("  pqpay validator claim       --file=wallet.json --validator=<val_id_hex> [--rpc=...]")
 		os.Exit(2)
 	}
 	switch args[0] {
@@ -98,6 +102,90 @@ func runValidatorCmd(args []string) {
 		}
 		b, _ := json.Marshal(req)
 		out, err := postJSON(strings.TrimRight(*rpc, "/")+"/api/validators/unbond", b)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Println(string(out))
+	case "delegations":
+		fs := flag.NewFlagSet("validator delegations", flag.ExitOnError)
+		delHex := fs.String("delegator", "", "optional 64-hex delegator SpendPKHash filter")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+		url := strings.TrimRight(*rpc, "/") + "/api/staking/delegations"
+		if strings.TrimSpace(*delHex) != "" {
+			url += "?delegator=" + strings.TrimSpace(*delHex)
+		}
+		resp, err := http.Get(url)
+		if err != nil {
+			fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		fmt.Println(string(raw))
+	case "delegate":
+		fs := flag.NewFlagSet("validator delegate", flag.ExitOnError)
+		file := fs.String("file", "quantapay-wallet.json", "delegator cold wallet JSON file")
+		valHex := fs.String("validator", "", "target ACTIVE validator_id (64-hex)")
+		amtQTP := fs.Float64("amount", 10, "QTP amount to delegate (min 10 QTP)")
+		nonce := fs.Uint64("nonce", uint64(time.Now().Unix()), "unique delegation nonce")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+		id, zw := loadColdWallet(*file)
+		valID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(*valHex), "0x"))
+		if err != nil {
+			fatal(fmt.Errorf("invalid --validator: %w", err))
+		}
+		amtAtomic := uint64(math.Round(*amtQTP * float64(monetary.AtomicUnitsPerCoin)))
+		req, err := staking.SignDelegate(id, valID, zw.Address().Encode(), amtAtomic, *nonce)
+		if err != nil {
+			fatal(err)
+		}
+		b, _ := json.Marshal(req)
+		out, err := postJSON(strings.TrimRight(*rpc, "/")+"/api/staking/delegate", b)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Println(string(out))
+	case "undelegate":
+		fs := flag.NewFlagSet("validator undelegate", flag.ExitOnError)
+		file := fs.String("file", "quantapay-wallet.json", "delegator cold wallet JSON file")
+		valHex := fs.String("validator", "", "target validator_id (64-hex)")
+		height := fs.Uint64("height", 0, "optional current block height")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+		id, _ := loadColdWallet(*file)
+		valID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(*valHex), "0x"))
+		if err != nil {
+			fatal(fmt.Errorf("invalid --validator: %w", err))
+		}
+		req, err := staking.SignUndelegate(id, valID, *height)
+		if err != nil {
+			fatal(err)
+		}
+		b, _ := json.Marshal(req)
+		out, err := postJSON(strings.TrimRight(*rpc, "/")+"/api/staking/undelegate", b)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Println(string(out))
+	case "claim":
+		fs := flag.NewFlagSet("validator claim", flag.ExitOnError)
+		file := fs.String("file", "quantapay-wallet.json", "delegator cold wallet JSON file")
+		valHex := fs.String("validator", "", "target validator_id (64-hex)")
+		nonce := fs.Uint64("nonce", uint64(time.Now().Unix()), "unique claim nonce")
+		rpc := fs.String("rpc", defaultWalletRPC, "RPC base URL")
+		_ = fs.Parse(args[1:])
+		id, _ := loadColdWallet(*file)
+		valID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(*valHex), "0x"))
+		if err != nil {
+			fatal(fmt.Errorf("invalid --validator: %w", err))
+		}
+		req, err := staking.SignClaimRewards(id, valID, *nonce)
+		if err != nil {
+			fatal(err)
+		}
+		b, _ := json.Marshal(req)
+		out, err := postJSON(strings.TrimRight(*rpc, "/")+"/api/staking/claim", b)
 		if err != nil {
 			fatal(err)
 		}

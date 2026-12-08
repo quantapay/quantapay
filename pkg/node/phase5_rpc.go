@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
@@ -127,6 +128,8 @@ func (d *Daemon) handleListValidators(w http.ResponseWriter, r *http.Request) {
 		"next_epoch_height":         d.staking.NextEpochBoundary(h),
 		"min_stake_atomic":          pol.MinStakeAtomic,
 		"min_stake_qtp":             monetary.FormatQTP(pol.MinStakeAtomic),
+		"min_delegation_atomic":     staking.MinDelegationAtomic(),
+		"min_delegation_qtp":        monetary.FormatQTP(staking.MinDelegationAtomic()),
 		"unbond_delay_blocks":       pol.UnbondDelayBlocks,
 		"max_activations_per_epoch": pol.MaxActivationsPerEpoch,
 		"bootstrap_guard_blocks":    pol.BootstrapGuardBlocks,
@@ -195,5 +198,109 @@ func (d *Daemon) handleUnbondValidator(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "validator_unbonding",
 		"validator": rec,
+	})
+}
+
+func (d *Daemon) handleListDelegations(w http.ResponseWriter, r *http.Request) {
+	var filter pqcrypto.Hash
+	if q := strings.TrimSpace(r.URL.Query().Get("delegator")); q != "" {
+		h, err := pqcrypto.ParseHash(strings.TrimPrefix(q, "0x"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid delegator pk hash"})
+			return
+		}
+		filter = h
+	}
+	list := d.staking.ListDelegations(filter)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"height":                d.pool.Height(),
+		"min_delegation_atomic": staking.MinDelegationAtomic(),
+		"min_delegation_qtp":    monetary.FormatQTP(staking.MinDelegationAtomic()),
+		"require_on_chain_bond": d.staking.Policy().RequireOnChainBond,
+		"count":                 len(list),
+		"delegations":           list,
+	})
+}
+
+func (d *Daemon) handleDelegate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
+	var req staking.DelegateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid DelegateRequest JSON"})
+		return
+	}
+	rec, err := d.staking.DelegateWithPool(&req, d.pool.Height(), d.pool)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.BondTx != nil {
+		if err := d.SubmitRawZKTransaction(req.BondTx); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "delegation bond_tx admission failed: " + err.Error()})
+			return
+		}
+	}
+	if d.bft.enabled() {
+		d.bft.UpdateWeightedRoster(d.staking.ActiveWeights())
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "delegated",
+		"delegation": rec,
+	})
+}
+
+func (d *Daemon) handleUndelegate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	var req staking.UndelegateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid UndelegateRequest JSON"})
+		return
+	}
+	rec, err := d.staking.Undelegate(&req, d.pool.Height())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if d.bft.enabled() {
+		d.bft.UpdateWeightedRoster(d.staking.ActiveWeights())
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "delegation_unbonding",
+		"delegation": rec,
+	})
+}
+
+func (d *Daemon) handleClaimStakingRewards(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	var req staking.ClaimRewardsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ClaimRewardsRequest JSON"})
+		return
+	}
+	claimed, rec, err := d.staking.ClaimRewards(&req, d.pool.Height())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "rewards_claimed",
+		"claimed_atomic": claimed,
+		"claimed_qtp":    monetary.FormatQTP(claimed),
+		"delegation":     rec,
 	})
 }
