@@ -137,6 +137,7 @@ func Start(cfg Config) (*Daemon, error) {
 	}
 
 	// Restore persisted binary checkpoint + crash-safe WAL (auto-migrating legacy state.json).
+	bootT0 := time.Now()
 	loaded, err := store.LoadStateWithWAL()
 	if err != nil {
 		return nil, fmt.Errorf("load disk state: %w", err)
@@ -157,11 +158,15 @@ func Start(cfg Config) (*Daemon, error) {
 	var pool *zkpool.ZKPool
 	var rtBundle *pqruntime.RuntimeBundle
 	if diskState != nil && diskState.Pool != nil {
+		poolT0 := time.Now()
 		pool, err = zkpool.RestoreFromSnapshot(cfg.Policy, founderAddr, diskState.Pool)
 		if err != nil {
 			return nil, fmt.Errorf("restore ZKPool snapshot: %w", err)
 		}
 		baseCheckpointHeight = pool.Height()
+		log.Printf("[pqpayd] Restored checkpoint Height=#%d (%d outputs, root=%s) in %v (tree=%v)",
+			pool.Height(), len(diskState.Pool.Outputs), pool.Root().Short(),
+			time.Since(bootT0).Round(time.Millisecond), time.Since(poolT0).Round(time.Millisecond))
 		if pool.Root() != diskState.Pool.StateRoot {
 			log.Printf("[pqpayd] Seamlessly migrated verified legacy depth-%d snapshot -> depth-%d (4.29B note capacity) | Height=%d | Outputs=%d | LegacyRoot=%s -> NewRoot=%s",
 				stark.LegacyZKTreeDepth, stark.ZKTreeDepth, pool.Height(), len(diskState.Pool.Outputs),

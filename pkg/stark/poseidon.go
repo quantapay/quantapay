@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
+	"sync"
 )
 
 const (
@@ -279,6 +281,80 @@ func NewPoseidonTree() *PoseidonTree {
 	for i := range t.levels {
 		t.levels[i] = make(map[uint64]Digest)
 	}
+	return t
+}
+
+// NewPoseidonTreeFromLeaves builds a depth-32 PoseidonTree bottom-up in O(N) total Poseidon
+// compressions (~32x faster than N sequential Append calls, plus multi-core parallel level
+// hashing for large snapshots), producing bit-for-bit identical internal nodes, paths, and roots.
+func NewPoseidonTreeFromLeaves(leaves []Digest) *PoseidonTree {
+	if len(leaves) == 0 {
+		return NewPoseidonTree()
+	}
+	t := &PoseidonTree{size: uint64(len(leaves))}
+	cur := leaves
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+
+	for lvl := 0; lvl < ZKTreeDepth; lvl++ {
+		m := make(map[uint64]Digest, len(cur))
+		for i, d := range cur {
+			m[uint64(i)] = d
+		}
+		t.levels[lvl] = m
+
+		parentCount := (len(cur) + 1) / 2
+		next := make([]Digest, parentCount)
+		zero := poseidonZeroHashes[lvl]
+
+		if workers == 1 || parentCount < 512 {
+			for p := 0; p < parentCount; p++ {
+				left := cur[2*p]
+				right := zero
+				if 2*p+1 < len(cur) {
+					right = cur[2*p+1]
+				}
+				next[p] = PoseidonCompress(left, right)
+			}
+		} else {
+			w := workers
+			if w > parentCount/128 {
+				w = parentCount / 128
+			}
+			if w < 2 {
+				w = 2
+			}
+			var wg sync.WaitGroup
+			chunk := (parentCount + w - 1) / w
+			for wi := 0; wi < w; wi++ {
+				lo := wi * chunk
+				if lo >= parentCount {
+					break
+				}
+				hi := lo + chunk
+				if hi > parentCount {
+					hi = parentCount
+				}
+				wg.Add(1)
+				go func(from, to int) {
+					defer wg.Done()
+					for p := from; p < to; p++ {
+						left := cur[2*p]
+						right := zero
+						if 2*p+1 < len(cur) {
+							right = cur[2*p+1]
+						}
+						next[p] = PoseidonCompress(left, right)
+					}
+				}(lo, hi)
+			}
+			wg.Wait()
+		}
+		cur = next
+	}
+	t.levels[ZKTreeDepth] = map[uint64]Digest{0: cur[0]}
 	return t
 }
 

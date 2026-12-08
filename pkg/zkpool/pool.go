@@ -1689,13 +1689,13 @@ func RestoreFromSnapshot(policy monetary.Policy, founderAddr *ZKAddress, snap *P
 	p.anchorQueue = make([]stark.Digest, 0, AnchorWindow)
 	p.anchorSet = make(map[stark.Digest]struct{}, AnchorWindow)
 
+	leaves := make([]stark.Digest, len(snap.Outputs))
+	p.outputs = make([]ZKOutputRecord, len(snap.Outputs))
 	for i, rec := range snap.Outputs {
-		idx, _ := p.tree.Append(rec.Commitment)
-		if idx != uint64(i) {
-			return nil, fmt.Errorf("snapshot leaf index mismatch at %d", i)
-		}
-		p.outputs = append(p.outputs, rec)
+		leaves[i] = rec.Commitment
+		p.outputs[i] = rec
 	}
+	p.tree = stark.NewPoseidonTreeFromLeaves(leaves)
 	migratedFromLegacyDepth := false
 	if p.tree.Root() != snap.StateRoot {
 		if p.tree.Size() <= (uint64(1)<<stark.LegacyZKTreeDepth) &&
