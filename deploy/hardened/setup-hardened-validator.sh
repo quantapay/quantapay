@@ -26,8 +26,12 @@ if [[ ! -f "$BIN_SRC" ]]; then
   exit 1
 fi
 
-echo "==> 1. Setting UTC clock and installing Tor + UFW..."
+echo "==> 1. Setting UTC clock, safety swap, and installing Tor + UFW..."
 timedatectl set-timezone UTC || true
+if [[ ! -f /swapfile ]] && [[ "$(swapon --show | wc -l)" -eq 0 ]]; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq tor ufw ca-certificates curl
@@ -49,7 +53,10 @@ EOF
 fi
 systemctl enable --now tor
 systemctl restart tor
-sleep 3
+for _ in $(seq 1 20); do
+  [[ -f /var/lib/tor/ssh_hidden_service/hostname ]] && [[ -f /var/lib/tor/pqpay_p2p_service/hostname ]] && break
+  sleep 1
+done
 
 SSH_ONION="$(cat /var/lib/tor/ssh_hidden_service/hostname)"
 P2P_ONION="$(cat /var/lib/tor/pqpay_p2p_service/hostname)"
@@ -131,19 +138,30 @@ ufw default allow outgoing >/dev/null
 ufw allow 9000/tcp comment 'QuantaPay PQ TLS 1.3 P2P' >/dev/null
 
 if [[ "$LOCK_SSH" == "--lock-ssh" ]]; then
-  echo "==> LOCKING SSH TO TOR ONION ONLY (closing public port 22)..."
-  sed -i 's/^#*PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config
-  sed -i '/^ListenAddress /d' /etc/ssh/sshd_config
-  echo "ListenAddress 127.0.0.1" >> /etc/ssh/sshd_config
+  echo "==> LOCKING SSH TO TOR ONION ONLY (closing public port 22 & disabling ssh.socket)..."
+  mkdir -p /etc/ssh/sshd_config.d
+  cat <<'EOF' > /etc/ssh/sshd_config.d/01-qtp-onion-only.conf
+ListenAddress 127.0.0.1
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
+  sshd -t
+  # Ubuntu 24.04 uses ssh.socket (systemd socket activation) which ignores ListenAddress unless disabled.
+  systemctl stop ssh.socket >/dev/null 2>&1 || true
+  systemctl disable ssh.socket >/dev/null 2>&1 || true
+  systemctl enable --now ssh.service >/dev/null 2>&1 || systemctl enable --now ssh >/dev/null 2>&1
+  systemctl restart ssh.service >/dev/null 2>&1 || systemctl restart ssh
   ufw delete allow 22/tcp >/dev/null 2>&1 || true
   ufw --force enable >/dev/null
-  systemctl restart ssh
+  ufw reload >/dev/null
 else
   echo "==> Leaving public port 22 temporarily open until you TEST Tor Onion SSH!"
   ufw allow 22/tcp comment 'Temporary SSH bootstrap (remove with --lock-ssh)' >/dev/null
   ufw --force enable >/dev/null
 fi
 
+LOGIN_USER="${SUDO_USER:-root}"
 echo ""
 echo "================================================================="
 echo "  QuantaPay Hardened Node Ready!"
@@ -154,7 +172,7 @@ echo ""
 if [[ "$LOCK_SSH" != "--lock-ssh" ]]; then
   echo "  NEXT STEP (DO NOT SKIP):"
   echo "    1. Test Tor Onion SSH from your local machine first:"
-  echo "       ssh -i ~/.ssh/qtp_mainnet_ed25519 -o IdentitiesOnly=yes -o 'ProxyCommand=nc -X 5 -x 127.0.0.1:9050 %h %p' ubuntu@${SSH_ONION}"
+  echo "       ssh -i ~/.ssh/qtp_mainnet_ed25519 -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o 'ProxyCommand=nc -X 5 -x 127.0.0.1:9050 %h %p' ${LOGIN_USER}@${SSH_ONION}"
   echo "    2. Once connected over .onion, re-run with --lock-ssh to close public port 22 forever:"
   echo "       sudo bash $0 $BIN_SRC --lock-ssh"
 fi

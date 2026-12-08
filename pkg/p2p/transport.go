@@ -54,10 +54,11 @@ const (
 	MsgZKTxStem      MsgType = 6
 	MsgZKTxFluff     MsgType = 7
 	MsgZKBlock         MsgType = 8
-	MsgZKSyncReq       MsgType = 9
-	MsgZKSyncResp      MsgType = 10
-	MsgZKBlockProposal MsgType = 11
-	MsgZKBlockVote     MsgType = 12
+	MsgZKSyncReq           MsgType = 9
+	MsgZKSyncResp          MsgType = 10
+	MsgZKBlockProposal     MsgType = 11
+	MsgZKBlockVote         MsgType = 12
+	MsgZKSyncSnapshotChunk MsgType = 13
 )
 
 // ZKSyncRequest asks a peer for finalized ZKBlocks strictly above AfterHeight.
@@ -165,6 +166,7 @@ type Node struct {
 	listener     net.Listener
 	handlers     Handlers
 	guard        *peerGuard
+	snapSync     *snapshotSyncState
 
 	mu          sync.RWMutex
 	peers       map[pqcrypto.Hash]*peerConn
@@ -222,6 +224,7 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		listener:      ln,
 		handlers:      handlers,
 		guard:         newPeerGuard(DefaultRateLimitConfig()),
+		snapSync:      newSnapshotSyncState(),
 		peers:         make(map[pqcrypto.Hash]*peerConn),
 		seenStem:      make(map[pqcrypto.Hash]struct{}),
 		seenFluff:     make(map[pqcrypto.Hash]struct{}),
@@ -648,30 +651,35 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		if len(blocks) == 0 {
 			return
 		}
+		// If earliest retained block is ahead of the requester's next needed height (pruned history),
+		// stream a gzip-compressed, bounded-chunk state snapshot so arbitrarily large chains fast-sync
+		// cleanly over PQ TLS 1.3 and Tor without ever hitting MaxFrameBytes.
+		if blocks[0].Height > req.AfterHeight+1 && n.handlers.OnZKSyncSnapshotReq != nil {
+			n.mu.RLock()
+			pc := n.peers[from]
+			n.mu.RUnlock()
+			if pc != nil {
+				if snap := n.handlers.OnZKSyncSnapshotReq(); snap != nil {
+					n.startChunkedSnapshotSend(pc, snap)
+				}
+			}
+			return
+		}
 		var respPayload []byte
 		var err error
-		// If earliest retained block is ahead of the requester's next needed height (pruned history),
-		// send a cryptographically verifiable state snapshot instead so new peers can fast-sync.
-		if blocks[0].Height > req.AfterHeight+1 && n.handlers.OnZKSyncSnapshotReq != nil {
-			snap := n.handlers.OnZKSyncSnapshotReq()
-			if snap != nil {
-				respPayload, err = json.Marshal(&ZKSyncResponse{Snapshot: snap})
+		limit := len(blocks)
+		if limit > MaxSyncBatchBlocks {
+			limit = MaxSyncBatchBlocks
+		}
+		for limit >= 1 {
+			respPayload, err = json.Marshal(&ZKSyncResponse{
+				Blocks:  blocks[:limit],
+				HasMore: limit < len(blocks),
+			})
+			if err == nil && (len(respPayload) <= MaxSyncBatchBytes || limit == 1) {
+				break
 			}
-		} else {
-			limit := len(blocks)
-			if limit > MaxSyncBatchBlocks {
-				limit = MaxSyncBatchBlocks
-			}
-			for limit >= 1 {
-				respPayload, err = json.Marshal(&ZKSyncResponse{
-					Blocks:  blocks[:limit],
-					HasMore: limit < len(blocks),
-				})
-				if err == nil && (len(respPayload) <= MaxSyncBatchBytes || limit == 1) {
-					break
-				}
-				limit /= 2
-			}
+			limit /= 2
 		}
 		if err != nil || len(respPayload) == 0 {
 			return
@@ -680,8 +688,13 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		pc := n.peers[from]
 		n.mu.RUnlock()
 		if pc != nil {
-			_ = pc.send(&Envelope{Type: MsgZKSyncResp, Payload: respPayload})
+			if err := pc.send(&Envelope{Type: MsgZKSyncResp, Payload: respPayload}); err != nil {
+				log.Printf("[p2p] Failed to send sync batch to peer %s: %v", pc.id.Short(), err)
+			}
 		}
+
+	case MsgZKSyncSnapshotChunk:
+		n.handleSnapshotChunk(from, env.Payload)
 
 	case MsgZKSyncResp:
 		var resp ZKSyncResponse
@@ -803,7 +816,11 @@ func (n *Node) BroadcastZKVote(v *zkpool.ZKVote) error {
 }
 
 // RequestZKSync asks connected peers for any finalized ZKBlocks above afterHeight.
+// It suppresses redundant broadcasts while a chunked snapshot transfer or rebuild is actively underway.
 func (n *Node) RequestZKSync(afterHeight uint64) error {
+	if n.snapshotSyncBusy() {
+		return nil
+	}
 	payload, err := json.Marshal(&ZKSyncRequest{AfterHeight: afterHeight})
 	if err != nil {
 		return err

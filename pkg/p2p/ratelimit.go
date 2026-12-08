@@ -59,8 +59,8 @@ func DefaultRateLimitConfig() RateLimitConfig {
 		ZKTxBurst:         30.0,
 		ConsensusRate:     200.0,
 		ConsensusBurst:    400.0,
-		SyncRate:          50.0,
-		SyncBurst:         100.0,
+		SyncRate:          100.0,
+		SyncBurst:         256.0,
 		BanThreshold:      DefaultBanThreshold,
 		BanDuration:       DefaultBanDuration,
 		StrikeDecayPerSec: DefaultStrikeDecayPerSec,
@@ -180,6 +180,8 @@ func payloadLimitFor(msgType MsgType) int {
 		return MaxVotePayloadBytes
 	case MsgZKSyncReq:
 		return MaxSyncReqPayloadBytes
+	case MsgZKSyncSnapshotChunk:
+		return MaxSnapshotChunkPayloadBytes
 	default:
 		return MaxFrameBytes
 	}
@@ -251,7 +253,7 @@ func (g *peerGuard) allowFrame(peerID pqcrypto.Hash, remoteAddr string, msgType 
 	switch msgType {
 	case MsgZKTxStem, MsgZKTxFluff, MsgTxStem, MsgTxFluff:
 		ok = pt.zktx.allow(g.cfg.ZKTxRate, g.cfg.ZKTxBurst, now)
-	case MsgZKSyncReq, MsgZKSyncResp:
+	case MsgZKSyncReq, MsgZKSyncResp, MsgZKSyncSnapshotChunk:
 		ok = pt.sync.allow(g.cfg.SyncRate, g.cfg.SyncBurst, now)
 	default:
 		ok = pt.consensus.allow(g.cfg.ConsensusRate, g.cfg.ConsensusBurst, now)
