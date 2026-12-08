@@ -33,10 +33,33 @@ type PlannedTxChunk struct {
 
 // SplitPlan summarizes a multi-transaction auto-split payment or consolidation schedule.
 type SplitPlan struct {
-	Chunks          []PlannedTxChunk
-	TotalSend       uint64
-	TotalFee        uint64
-	TotalInputNotes int
+	Chunks           []PlannedTxChunk
+	TotalSend        uint64
+	TotalFee         uint64
+	TotalInputNotes  int
+	PiggybackedNotes int // Extra small notes swept into unused same-bucket STARK slots for 0 extra fee
+}
+
+// sameBucketMaxInputs returns the maximum number of Depth-32 spends that fit inside the
+// SAME power-of-2 STARK trace bucket as usedInputs (zero extra proving time, zero extra fee).
+// Single-note spends (usedInputs <= 1) stay strictly at 1 so everyday POS payments stay ~1.1s.
+func sameBucketMaxInputs(usedInputs, maxInputsPerTx int) int {
+	if usedInputs <= 1 {
+		return 1
+	}
+	var capIn int
+	switch {
+	case usedInputs <= 3:
+		capIn = 3 // 3*1184 + 192 = 3,744 <= 4,096 rows
+	case usedInputs <= 6:
+		capIn = 6 // 6*1184 + 192 = 7,296 <= 8,192 rows
+	default:
+		capIn = 13 // 13*1184 + 192 = 15,584 <= 16,384 rows
+	}
+	if capIn > maxInputsPerTx {
+		capIn = maxInputsPerTx
+	}
+	return capIn
 }
 
 // PlanSplitPayment deterministically partitions unspent notes (largest-first) into 1 or more
@@ -67,21 +90,23 @@ func PlanSplitPayment(unspent []*ZKNote, amountAtomic, feePerTx uint64, maxInput
 	})
 
 	var (
-		chunks     []PlannedTxChunk
-		remaining  = amountAtomic
-		totalFee   uint64
-		totalNotes int
-		cursor     = 0
+		chunks      []PlannedTxChunk
+		remaining   = amountAtomic
+		totalFee    uint64
+		totalNotes  int
+		piggybacked int
+		cursor      = 0
+		tail        = len(sorted) - 1
 	)
 
 	for remaining > 0 {
-		if cursor >= len(sorted) {
+		if cursor > tail {
 			return nil, fmt.Errorf("insufficient shielded balance for split send (short by %s plus fees)",
 				monetary.FormatQTP(remaining+feePerTx))
 		}
 		batch := make([]*ZKNote, 0, maxInputsPerTx)
 		var batchSum uint64
-		for cursor < len(sorted) && len(batch) < maxInputsPerTx {
+		for cursor <= tail && len(batch) < maxInputsPerTx {
 			n := sorted[cursor]
 			cursor++
 			batch = append(batch, n)
@@ -94,6 +119,20 @@ func PlanSplitPayment(unspent []*ZKNote, amountAtomic, feePerTx uint64, maxInput
 		if batchSum <= feePerTx {
 			return nil, fmt.Errorf("remaining notes sum (%s) does not cover transaction fee (%s)",
 				monetary.FormatQTP(batchSum), monetary.FormatQTP(feePerTx))
+		}
+
+		// Zero-extra-fee Piggyback Dust-Sweeping: when the final chunk already uses >=2 notes
+		// and has unused input slots inside the SAME power-of-2 STARK trace bucket, sweep small
+		// tail notes straight into the change output at 0 extra fee and 0 extra STARK rows!
+		if batchSum >= remaining+feePerTx && len(batch) >= 2 {
+			bucketCap := sameBucketMaxInputs(len(batch), maxInputsPerTx)
+			for len(batch) < bucketCap && tail >= cursor {
+				extra := sorted[tail]
+				tail--
+				batch = append(batch, extra)
+				batchSum += extra.Value
+				piggybacked++
+			}
 		}
 
 		var sendAmt, changeAmt uint64
@@ -119,10 +158,11 @@ func PlanSplitPayment(unspent []*ZKNote, amountAtomic, feePerTx uint64, maxInput
 	}
 
 	return &SplitPlan{
-		Chunks:          chunks,
-		TotalSend:       amountAtomic,
-		TotalFee:        totalFee,
-		TotalInputNotes: totalNotes,
+		Chunks:           chunks,
+		TotalSend:        amountAtomic,
+		TotalFee:         totalFee,
+		TotalInputNotes:  totalNotes,
+		PiggybackedNotes: piggybacked,
 	}, nil
 }
 

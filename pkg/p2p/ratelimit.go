@@ -55,10 +55,10 @@ type RateLimitConfig struct {
 // DefaultRateLimitConfig returns production-safe DoS limits that never throttle honest BFT consensus.
 func DefaultRateLimitConfig() RateLimitConfig {
 	return RateLimitConfig{
-		ZKTxRate:          12.0,
-		ZKTxBurst:         30.0,
-		ConsensusRate:     200.0,
-		ConsensusBurst:    400.0,
+		ZKTxRate:          50.0,
+		ZKTxBurst:         120.0,
+		ConsensusRate:     300.0,
+		ConsensusBurst:    600.0,
 		SyncRate:          100.0,
 		SyncBurst:         256.0,
 		BanThreshold:      DefaultBanThreshold,
@@ -180,6 +180,8 @@ func payloadLimitFor(msgType MsgType) int {
 		return MaxVotePayloadBytes
 	case MsgZKSyncReq:
 		return MaxSyncReqPayloadBytes
+	case MsgZKBlockTxReq:
+		return MaxCompactTxReqBytes
 	case MsgZKSyncSnapshotChunk:
 		return MaxSnapshotChunkPayloadBytes
 	default:

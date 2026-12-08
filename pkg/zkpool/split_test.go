@@ -75,6 +75,35 @@ func TestPlanSplitPaymentAndConsolidationMath(t *testing.T) {
 	if _, err := PlanSplitPayment(notes, 1050*monetary.AtomicUnitsPerCoin, fee, DefaultMaxInputsPerTx); err == nil {
 		t.Fatalf("expected insufficient balance error")
 	}
+
+	// 4. Zero-extra-fee Piggyback Dust-Sweeping:
+	//    - Sending 5 QTP from [10, 10, 1, 1] needs 1 note -> stays strictly 1 note (0 piggyback, fast 2,048-row bucket).
+	//    - Sending 15 QTP from [10, 10, 1, 1] needs 2 notes (4,096-row bucket, capacity 3) -> sweeps 1 small tail note
+	//      into the SAME tx for 0 extra fee and 0 extra STARK rows!
+	mixed := []*ZKNote{
+		{LeafIndex: 1, Value: 10 * monetary.AtomicUnitsPerCoin},
+		{LeafIndex: 2, Value: 10 * monetary.AtomicUnitsPerCoin},
+		{LeafIndex: 3, Value: 1 * monetary.AtomicUnitsPerCoin},
+		{LeafIndex: 4, Value: 1 * monetary.AtomicUnitsPerCoin},
+	}
+	p1, err := PlanSplitPayment(mixed, 5*monetary.AtomicUnitsPerCoin, fee, DefaultMaxInputsPerTx)
+	if err != nil {
+		t.Fatalf("PlanSplitPayment(5 QTP): %v", err)
+	}
+	if len(p1.Chunks) != 1 || len(p1.Chunks[0].Notes) != 1 || p1.PiggybackedNotes != 0 {
+		t.Fatalf("expected 1-note fast path without piggyback, got inputs=%d piggy=%d", len(p1.Chunks[0].Notes), p1.PiggybackedNotes)
+	}
+	p2, err := PlanSplitPayment(mixed, 15*monetary.AtomicUnitsPerCoin, fee, DefaultMaxInputsPerTx)
+	if err != nil {
+		t.Fatalf("PlanSplitPayment(15 QTP): %v", err)
+	}
+	if len(p2.Chunks) != 1 || len(p2.Chunks[0].Notes) != 3 || p2.PiggybackedNotes != 1 {
+		t.Fatalf("expected 2-note send to piggyback 1 small tail note into 3-note 4096-row bucket, got inputs=%d piggy=%d",
+			len(p2.Chunks[0].Notes), p2.PiggybackedNotes)
+	}
+	if p2.TotalFee != fee || p2.Chunks[0].ChangeAmount != 6*monetary.AtomicUnitsPerCoin-fee {
+		t.Fatalf("unexpected piggyback accounting: fee=%d change=%d", p2.TotalFee, p2.Chunks[0].ChangeAmount)
+	}
 }
 
 func TestAutoSplitZKPaymentsEndToEndInSingleBlock(t *testing.T) {

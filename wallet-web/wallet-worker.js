@@ -1,6 +1,8 @@
-// QuantaPay Background Prover & Scanner Web Worker
+// QuantaPay Background Prover & Scanner Web Worker (Parallel Pool Member)
 // Runs heavy 128-bit Goldilocks zk-STARK proving and ML-KEM-1024 scanning completely off
 // the browser's main UI thread so the wallet stays 60fps responsive with zero freezes.
+// Accepts a pre-compiled WebAssembly.Module (instant instantiation across N worker threads)
+// or raw wasmBytes as fallback.
 importScripts('./wasm_exec.js');
 
 let ready = false;
@@ -11,7 +13,14 @@ self.onmessage = async (ev) => {
     try {
       const go = new Go();
       const readyPromise = new Promise(resolve => { self.__onQuantaPayWASMReady = resolve; });
-      const { instance } = await WebAssembly.instantiate(msg.wasmBytes, go.importObject);
+      let instance;
+      if (msg.wasmModule) {
+        const res = await WebAssembly.instantiate(msg.wasmModule, go.importObject);
+        instance = res.instance || res;
+      } else {
+        const res = await WebAssembly.instantiate(msg.wasmBytes, go.importObject);
+        instance = res.instance || res;
+      }
       go.run(instance);
       await readyPromise;
       ready = true;

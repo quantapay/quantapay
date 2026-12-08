@@ -300,3 +300,138 @@ func TestBFTDualPolkaHigherRoundUnlockPreventsDeadlock(t *testing.T) {
 		t.Fatalf("finalized unlocked block failed VerifyWeightedQuorumCert: %v", err)
 	}
 }
+
+// TestEventDrivenFastPathBFTAndCompactBlocks verifies Phase 9.2 end-to-end across a live 3-validator
+// PQ TLS 1.3 BFT cluster: when a 128-bit zk-STARK payment enters the mempool, Round-0 triggers at
+// FastBlockDelay (well below idle BlockInterval) and propagates via binary Compact Blocks!
+func TestEventDrivenFastPathBFTAndCompactBlocks(t *testing.T) {
+	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	valIDs := make([]string, 3)
+	for i, dir := range dirs {
+		st, err := storage.Open(dir)
+		if err != nil {
+			t.Fatalf("storage.Open %d: %v", i, err)
+		}
+		id, _, err := st.LoadOrCreateIdentity()
+		if err != nil {
+			t.Fatalf("LoadOrCreateIdentity %d: %v", i, err)
+		}
+		valIDs[i] = consensus.ValidatorID(id).Hex()
+	}
+
+	founder, _ := zkpool.GenerateZKWallet()
+	bob, _ := zkpool.GenerateZKWallet()
+	founderAddr := founder.Address().Encode()
+	pol := monetary.DevnetFullEconomicsPolicy()
+
+	// Idle interval is 3.5s, but event-driven FastBlockDelay is 250ms when mempool is non-empty!
+	const idleInterval = 3500 * time.Millisecond
+	const fastDelay = 250 * time.Millisecond
+
+	n1, err := Start(Config{
+		DataDir:        dirs[0],
+		P2PListen:      "127.0.0.1:0",
+		RPCListen:      "127.0.0.1:0",
+		Validators:     valIDs,
+		BlockInterval:  idleInterval,
+		FastBlockDelay: fastDelay,
+		FounderAddr:    founderAddr,
+		Policy:         pol,
+	})
+	if err != nil {
+		t.Fatalf("Start n1: %v", err)
+	}
+	defer n1.Stop()
+
+	n2, err := Start(Config{
+		DataDir:        dirs[1],
+		P2PListen:      "127.0.0.1:0",
+		RPCListen:      "127.0.0.1:0",
+		Peers:          []string{n1.P2PAddr()},
+		Validators:     valIDs,
+		BlockInterval:  idleInterval,
+		FastBlockDelay: fastDelay,
+		FounderAddr:    founderAddr,
+		Policy:         pol,
+	})
+	if err != nil {
+		t.Fatalf("Start n2: %v", err)
+	}
+	defer n2.Stop()
+
+	n3, err := Start(Config{
+		DataDir:        dirs[2],
+		P2PListen:      "127.0.0.1:0",
+		RPCListen:      "127.0.0.1:0",
+		Peers:          []string{n1.P2PAddr(), n2.P2PAddr()},
+		Validators:     valIDs,
+		BlockInterval:  idleInterval,
+		FastBlockDelay: fastDelay,
+		FounderAddr:    founderAddr,
+		Policy:         pol,
+	})
+	if err != nil {
+		t.Fatalf("Start n3: %v", err)
+	}
+	defer n3.Stop()
+
+	// Wait for Block #1 (idle block) to mint Founder's first spendable note.
+	waitH1 := time.Now().Add(12 * time.Second)
+	for time.Now().Before(waitH1) {
+		if n1.Pool().Height() >= 1 && n2.Pool().Height() >= 1 && n3.Pool().Height() >= 1 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if n1.Pool().Height() < 1 || n2.Pool().Height() < 1 || n3.Pool().Height() < 1 {
+		t.Fatalf("did not finalize initial Block #1: h1=%d h2=%d h3=%d",
+			n1.Pool().Height(), n2.Pool().Height(), n3.Pool().Height())
+	}
+
+	if _, err := founder.Scan(n1.Pool()); err != nil {
+		t.Fatalf("founder scan: %v", err)
+	}
+	tx, err := founder.CreateZKPayment(n1.Pool(), bob.Address(), 2*monetary.AtomicUnitsPerCoin, 10_000, []byte("fast-pos"))
+	if err != nil {
+		t.Fatalf("CreateZKPayment: %v", err)
+	}
+
+	baseH := n1.Pool().Height()
+	submitAt := time.Now()
+	// Submit to n1 -> diffuses via binary Dandelion++ -> triggers event-driven Fast-Path BFT + Compact Blocks!
+	if err := n1.SubmitRawZKTransaction(tx); err != nil {
+		t.Fatalf("SubmitRawZKTransaction: %v", err)
+	}
+
+	confirmDeadline := time.Now().Add(10 * time.Second)
+	var confirmedAt time.Time
+	for time.Now().Before(confirmDeadline) {
+		if n1.Pool().Height() > baseH && n2.Pool().Height() > baseH && n3.Pool().Height() > baseH {
+			if _, err := bob.Scan(n3.Pool()); err == nil && bob.Balance() == 2*monetary.AtomicUnitsPerCoin {
+				confirmedAt = time.Now()
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if confirmedAt.IsZero() {
+		t.Fatalf("payment did not finalize across all 3 validators (baseH=%d h1=%d h2=%d h3=%d bobBal=%d)",
+			baseH, n1.Pool().Height(), n2.Pool().Height(), n3.Pool().Height(), bob.Balance())
+	}
+	latency := confirmedAt.Sub(submitAt)
+	if latency >= idleInterval {
+		t.Fatalf("expected event-driven fast-path finality (< %v), took %v", idleInterval, latency)
+	}
+
+	s1, s2, s3 := n1.net.WireStats(), n2.net.WireStats(), n3.net.WireStats()
+	totalCompactSent := s1.CompactBlocksSent + s2.CompactBlocksSent + s3.CompactBlocksSent
+	totalBinaryRecv := s1.BinaryFramesRecv + s2.BinaryFramesRecv + s3.BinaryFramesRecv
+	if totalBinaryRecv == 0 {
+		t.Fatalf("expected binary P2P frames received > 0, got 0")
+	}
+	if totalCompactSent == 0 {
+		t.Fatalf("expected Compact Blocks sent >= 1 for tx block, got 0")
+	}
+	t.Logf("Event-driven Fast-Path BFT confirmed 128-bit zk-STARK payment in %v (idle=%v) | compact_sent=%d | binary_recv=%d",
+		latency.Round(time.Millisecond), idleInterval, totalCompactSent, totalBinaryRecv)
+}
