@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha3"
 	"encoding/binary"
 	"encoding/gob"
 	"encoding/json"
@@ -48,15 +50,58 @@ type LoadedState struct {
 	WALBytes         int64
 }
 
-// SaveCheckpoint writes st atomically as a gzipped gob binary file with a SHA3-256 trailer
+// streamHashDomain computes the exact byte-identical digest as pqcrypto.HashDomain(domain, payload)
+// by streaming payloadLen bytes from r without loading the full file into memory.
+func streamHashDomain(domain string, r io.Reader, payloadLen int64) (pqcrypto.Hash, error) {
+	var out pqcrypto.Hash
+	if payloadLen < 0 || payloadLen > int64(^uint32(0)) {
+		return out, fmt.Errorf("payload length out of uint32 range: %d", payloadLen)
+	}
+	h := sha3.New256()
+	var lenBuf [4]byte
+	binary.LittleEndian.PutUint16(lenBuf[:2], uint16(len(domain)))
+	h.Write(lenBuf[:2])
+	h.Write([]byte(domain))
+	binary.LittleEndian.PutUint32(lenBuf[:], uint32(payloadLen))
+	h.Write(lenBuf[:])
+	if _, err := io.CopyN(h, r, payloadLen); err != nil {
+		return out, err
+	}
+	h.Sum(out[:0])
+	return out, nil
+}
+
+// SaveCheckpoint writes st atomically as a streaming gzipped gob binary file with a SHA3-256
+// trailer (using ~64 KB I/O buffers instead of duplicating multi-hundred-MB slices in RAM)
 // and truncates blocks.wal so subsequent blocks append cleanly from an empty WAL.
 func (s *Store) SaveCheckpoint(st *DiskState) error {
 	if st == nil {
 		return errors.New("nil DiskState")
 	}
 
-	var body bytes.Buffer
-	gz, err := gzip.NewWriterLevel(&body, gzip.BestSpeed)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	chkPath := filepath.Join(s.dir, checkpointFileName)
+	tmpPath := chkPath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create checkpoint tmp: %w", err)
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	// Stream Frame: [8B magic "QTPCHK01"][gzipped gob body][32B SHA3-256(magic || body)]
+	bw := bufio.NewWriterSize(f, 64<<10)
+	if _, err := bw.WriteString(checkpointMagic); err != nil {
+		return fmt.Errorf("write checkpoint magic: %w", err)
+	}
+	gz, err := gzip.NewWriterLevel(bw, gzip.BestSpeed)
 	if err != nil {
 		return fmt.Errorf("checkpoint gzip init: %w", err)
 	}
@@ -67,22 +112,38 @@ func (s *Store) SaveCheckpoint(st *DiskState) error {
 	if err := gz.Close(); err != nil {
 		return fmt.Errorf("checkpoint gzip close: %w", err)
 	}
-
-	// Frame: [8B magic "QTPCHK01"][gzipped gob body][32B SHA3-256(magic || body)]
-	framed := make([]byte, 0, len(checkpointMagic)+body.Len()+32)
-	framed = append(framed, checkpointMagic...)
-	framed = append(framed, body.Bytes()...)
-	sum := pqcrypto.HashDomain("pqpay.storage.checkpoint.v1", framed)
-	framed = append(framed, sum[:]...)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	chkPath := filepath.Join(s.dir, checkpointFileName)
-	if err := atomicWriteFile(chkPath, framed, 0o600); err != nil {
-		return fmt.Errorf("write checkpoint: %w", err)
+	if err := bw.Flush(); err != nil {
+		return fmt.Errorf("checkpoint flush: %w", err)
 	}
-	s.checkpointBytes = int64(len(framed))
+
+	dataLen, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return fmt.Errorf("checkpoint tell: %w", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("checkpoint rewind: %w", err)
+	}
+	sum, err := streamHashDomain("pqpay.storage.checkpoint.v1", bufio.NewReaderSize(f, 64<<10), dataLen)
+	if err != nil {
+		return fmt.Errorf("checkpoint hash: %w", err)
+	}
+	if _, err := f.Seek(dataLen, io.SeekStart); err != nil {
+		return fmt.Errorf("checkpoint seek trailer: %w", err)
+	}
+	if _, err := f.Write(sum[:]); err != nil {
+		return fmt.Errorf("checkpoint write trailer: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("checkpoint fsync: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("checkpoint close: %w", err)
+	}
+	if err := os.Rename(tmpPath, chkPath); err != nil {
+		return fmt.Errorf("rename checkpoint: %w", err)
+	}
+	cleanup = false
+	s.checkpointBytes = dataLen + 32
 
 	// Atomically reset blocks.wal after checkpoint is safely fsynced & renamed.
 	if err := s.resetWALLocked(); err != nil {
@@ -214,15 +275,11 @@ func (s *Store) LoadStateWithWAL() (*LoadedState, error) {
 	var migrated bool
 	var chkBytes int64
 
-	if raw, err := os.ReadFile(chkPath); err == nil {
-		st, err := decodeCheckpoint(raw)
-		if err != nil {
-			return nil, fmt.Errorf("decode checkpoint %s: %w", chkPath, err)
-		}
+	if st, size, err := decodeCheckpointFile(chkPath); err == nil {
 		base = st
-		chkBytes = int64(len(raw))
+		chkBytes = size
 	} else if !os.IsNotExist(err) {
-		return nil, err
+		return nil, fmt.Errorf("decode checkpoint %s: %w", chkPath, err)
 	} else {
 		// Fall back to legacy state.json and migrate seamlessly in place.
 		legacyRaw, lerr := os.ReadFile(legacyPath)
@@ -268,39 +325,67 @@ func (s *Store) LoadStateWithWAL() (*LoadedState, error) {
 	}, nil
 }
 
-func decodeCheckpoint(raw []byte) (*DiskState, error) {
-	if len(raw) < len(checkpointMagic)+32 {
-		return nil, errors.New("checkpoint truncated")
+func decodeCheckpointFile(path string) (*DiskState, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
 	}
-	if string(raw[:len(checkpointMagic)]) != checkpointMagic {
-		return nil, errors.New("invalid checkpoint magic header")
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
 	}
-	dataPart := raw[:len(raw)-32]
-	gotSum := raw[len(raw)-32:]
-	wantSum := pqcrypto.HashDomain("pqpay.storage.checkpoint.v1", dataPart)
-	if !bytes.Equal(gotSum, wantSum[:]) {
-		return nil, errors.New("checkpoint SHA3-256 checksum mismatch (corrupted file)")
+	size := fi.Size()
+	if size < int64(len(checkpointMagic)+32) {
+		return nil, 0, errors.New("checkpoint truncated")
 	}
 
-	gz, err := gzip.NewReader(bytes.NewReader(dataPart[len(checkpointMagic):]))
+	var magic [len(checkpointMagic)]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		return nil, 0, fmt.Errorf("checkpoint magic read: %w", err)
+	}
+	if string(magic[:]) != checkpointMagic {
+		return nil, 0, errors.New("invalid checkpoint magic header")
+	}
+
+	// Pass 1: streaming SHA3-256 verification over [magic || gzipped gob body] (~64 KB RAM).
+	dataLen := size - 32
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, err
+	}
+	wantSum, err := streamHashDomain("pqpay.storage.checkpoint.v1", bufio.NewReaderSize(f, 64<<10), dataLen)
 	if err != nil {
-		return nil, fmt.Errorf("checkpoint gzip open: %w", err)
+		return nil, 0, fmt.Errorf("checkpoint stream hash: %w", err)
+	}
+	var gotSum [32]byte
+	if _, err := f.Seek(dataLen, io.SeekStart); err != nil {
+		return nil, 0, err
+	}
+	if _, err := io.ReadFull(f, gotSum[:]); err != nil {
+		return nil, 0, fmt.Errorf("checkpoint trailer read: %w", err)
+	}
+	if !bytes.Equal(gotSum[:], wantSum[:]) {
+		return nil, 0, errors.New("checkpoint SHA3-256 checksum mismatch (corrupted file)")
+	}
+
+	// Pass 2: streaming gzip -> gob decode directly into DiskState (zero full-file RAM buffer).
+	if _, err := f.Seek(int64(len(checkpointMagic)), io.SeekStart); err != nil {
+		return nil, 0, err
+	}
+	gzLimit := io.LimitReader(bufio.NewReaderSize(f, 64<<10), dataLen-int64(len(checkpointMagic)))
+	gz, err := gzip.NewReader(gzLimit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("checkpoint gzip open: %w", err)
 	}
 	defer gz.Close()
 
 	limited := io.LimitReader(gz, maxCheckpointBytes+1)
-	decoded, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("checkpoint gzip read: %w", err)
-	}
-	if int64(len(decoded)) > maxCheckpointBytes {
-		return nil, errors.New("checkpoint exceeds max uncompressed limit")
-	}
 	var st DiskState
-	if err := gob.NewDecoder(bytes.NewReader(decoded)).Decode(&st); err != nil {
-		return nil, fmt.Errorf("checkpoint gob decode: %w", err)
+	if err := gob.NewDecoder(limited).Decode(&st); err != nil {
+		return nil, 0, fmt.Errorf("checkpoint gob decode: %w", err)
 	}
-	return &st, nil
+	return &st, size, nil
 }
 
 func (s *Store) readAndRecoverWAL() (entries []WALEntry, validOffset int64, truncated bool, err error) {

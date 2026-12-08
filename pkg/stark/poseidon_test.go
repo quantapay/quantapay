@@ -70,4 +70,42 @@ func TestPoseidonSBoxInvertibilityAndMerkleTree(t *testing.T) {
 	if tree.SubtreeRootAt(LegacyZKTreeDepth) == tree.Root() {
 		t.Fatalf("depth-16 subtree root unexpectedly collided with depth-32 root")
 	}
+
+	// Verify 32x faster bottom-up NewPoseidonTreeFromLeaves is bit-for-bit identical to
+	// sequential Append across odd/non-power-of-two sizes, Path(), SubtreeRootAt(), and
+	// subsequent Append() calls.
+	const bulkN = 1029 // > 512 so parallel level hashing executes too!
+	leaves := make([]Digest, bulkN)
+	seq := NewPoseidonTree()
+	for i := 0; i < bulkN; i++ {
+		leaves[i] = DigestFromBytes("bulk.leaf", []byte{byte(i), byte(i >> 8)})
+		seq.Append(leaves[i])
+	}
+	bulk := NewPoseidonTreeFromLeaves(leaves)
+	if bulk.Size() != seq.Size() || bulk.Root() != seq.Root() {
+		t.Fatalf("bulk tree mismatch: size %d vs %d, root %s vs %s",
+			bulk.Size(), seq.Size(), bulk.Root().Short(), seq.Root().Short())
+	}
+	if bulk.SubtreeRootAt(LegacyZKTreeDepth) != seq.SubtreeRootAt(LegacyZKTreeDepth) {
+		t.Fatalf("bulk SubtreeRootAt(%d) mismatch", LegacyZKTreeDepth)
+	}
+	for _, checkIdx := range []uint64{0, 1, 511, 512, 1027, 1028} {
+		pSeq, err := seq.Path(checkIdx)
+		if err != nil {
+			t.Fatalf("seq.Path(%d): %v", checkIdx, err)
+		}
+		pBulk, err := bulk.Path(checkIdx)
+		if err != nil {
+			t.Fatalf("bulk.Path(%d): %v", checkIdx, err)
+		}
+		if *pSeq != *pBulk || !pBulk.Verify() {
+			t.Fatalf("bulk Merkle path mismatch at leaf %d", checkIdx)
+		}
+	}
+	extra := DigestFromBytes("bulk.extra", []byte("after"))
+	_, seqRootAfter := seq.Append(extra)
+	_, bulkRootAfter := bulk.Append(extra)
+	if seqRootAfter != bulkRootAfter {
+		t.Fatalf("post-bulk Append root mismatch: %s vs %s", bulkRootAfter.Short(), seqRootAfter.Short())
+	}
 }
