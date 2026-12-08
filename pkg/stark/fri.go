@@ -23,10 +23,11 @@ type FRIQueryProof struct {
 	Layers []FRILayerOpening `json:"layers"`
 }
 
-// FRIProof is a complete transparent low-degree proof over F_{p^2}.
+// FRIProof is a complete transparent low-degree proof over F_{p^2} with SHA3-256 PoW grinding.
 type FRIProof struct {
 	LayerRoots    [][32]byte      `json:"layer_roots"`
 	RemainderPoly []ExtElem       `json:"remainder_poly"`
+	PoWNonce      uint64          `json:"pow_nonce"`
 	Queries       []FRIQueryProof `json:"queries"`
 }
 
@@ -109,6 +110,9 @@ func ProveFRI(
 	remainder := remCoeffs[:FRIFinalPolyLen]
 	tr.AbsorbExt("fri.remainder", remainder)
 
+	// Perform Fiat-Shamir PoW grinding before squeezing query indices (adds DefaultFRIPoWBits soundness).
+	powNonce := tr.GrindPoW(DefaultFRIPoWBits)
+
 	// Sample query indices in [0, domainSize).
 	queryIndices := tr.SqueezeQueryIndices("fri.queries", numQueries, domainSize)
 	queries := make([]FRIQueryProof, numQueries)
@@ -134,6 +138,7 @@ func ProveFRI(
 	return &FRIProof{
 		LayerRoots:    layerRoots,
 		RemainderPoly: remainder,
+		PoWNonce:      powNonce,
 		Queries:       queries,
 	}, queryIndices, nil
 }
@@ -175,6 +180,9 @@ func VerifyFRI(
 		alphas[r] = tr.SqueezeExt("fri.fold.alpha")
 	}
 	tr.AbsorbExt("fri.remainder", proof.RemainderPoly)
+	if err := tr.VerifyPoW(proof.PoWNonce, DefaultFRIPoWBits); err != nil {
+		return nil, nil, err
+	}
 
 	queryIndices = tr.SqueezeQueryIndices("fri.queries", numQueries, domainSize)
 	if len(proof.Queries) != numQueries {

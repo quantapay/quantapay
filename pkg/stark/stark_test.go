@@ -96,6 +96,31 @@ func TestSTARKProveVerifyAndSoundness(t *testing.T) {
 		t.Fatalf("expected STARK verifier to reject tampered OodQuot")
 	}
 
+	// Soundness check 2b: 128-bit FRI+PoW soundness verification & tampered PoW nonce rejection!
+	if bits := SoundnessBits(); bits < 128 {
+		t.Fatalf("expected >= 128-bit FRI+PoW soundness, got %d", bits)
+	}
+	badPoW := *proof
+	badFRI := *proof.FRI
+	badFRI.PoWNonce ^= 1
+	badPoW.FRI = &badFRI
+	if err := Verify(air, &badPoW); err == nil {
+		t.Fatalf("expected STARK verifier to reject tampered FRI PoWNonce")
+	}
+
+	// Binary round-trip check (including PoWNonce).
+	bin, err := proof.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	var decoded Proof
+	if err := decoded.UnmarshalBinary(bin); err != nil {
+		t.Fatalf("UnmarshalBinary: %v", err)
+	}
+	if err := Verify(air, &decoded); err != nil {
+		t.Fatalf("Verify after binary round-trip failed: %v", err)
+	}
+
 	// Soundness check 3: prover with invalid witness must fail divisibility check.
 	badCol1 := append([]Elem(nil), col1...)
 	badCol1[10] = badCol1[10].Add(One)

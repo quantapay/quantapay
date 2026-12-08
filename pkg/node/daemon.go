@@ -68,9 +68,12 @@ type Daemon struct {
 	httpSrv    *http.Server
 	bft        *bftState
 
-	mu            sync.Mutex
-	syncMu        sync.Mutex
-	submitMu      sync.Mutex
+	mu                   sync.Mutex
+	syncMu               sync.Mutex
+	persistMu            sync.Mutex
+	hasCheckpoint        bool
+	lastCheckpointHeight uint64
+	submitMu             sync.Mutex
 	submitTimes   []time.Time
 	mempool        map[pqcrypto.Hash]*zkpool.ZKTransaction
 	starkVerifySem chan struct{}
@@ -133,10 +136,22 @@ func Start(cfg Config) (*Daemon, error) {
 		}
 	}
 
-	// Restore persisted state from disk if present.
-	diskState, err := store.LoadState()
+	// Restore persisted binary checkpoint + crash-safe WAL (auto-migrating legacy state.json).
+	loaded, err := store.LoadStateWithWAL()
 	if err != nil {
 		return nil, fmt.Errorf("load disk state: %w", err)
+	}
+	var diskState *storage.DiskState
+	var baseCheckpointHeight uint64
+	if loaded != nil && loaded.Base != nil {
+		diskState = loaded.Base
+		if loaded.MigratedFromJSON {
+			log.Printf("[pqpayd] Seamlessly migrated legacy state.json -> binary checkpoint.qtp (%.2f MiB) + O(1) blocks.wal",
+				float64(loaded.CheckpointBytes)/(1024*1024))
+		}
+		if loaded.TruncatedTornWAL {
+			log.Printf("[pqpayd] Crash recovery: truncated partial power-cut tail of blocks.wal cleanly")
+		}
 	}
 
 	var pool *zkpool.ZKPool
@@ -146,6 +161,7 @@ func Start(cfg Config) (*Daemon, error) {
 		if err != nil {
 			return nil, fmt.Errorf("restore ZKPool snapshot: %w", err)
 		}
+		baseCheckpointHeight = pool.Height()
 		if pool.Root() != diskState.Pool.StateRoot {
 			log.Printf("[pqpayd] Seamlessly migrated verified legacy depth-%d snapshot -> depth-%d (4.29B note capacity) | Height=%d | Outputs=%d | LegacyRoot=%s -> NewRoot=%s",
 				stark.LegacyZKTreeDepth, stark.ZKTreeDepth, pool.Height(), len(diskState.Pool.Outputs),
@@ -166,6 +182,10 @@ func Start(cfg Config) (*Daemon, error) {
 			Policy:            cfg.Policy,
 			Crypto:            pqruntime.DefaultCryptoRegistry(),
 		}
+	} else if rtBundle.Crypto.ActiveSTARKVersion < 3 {
+		// Seamlessly lift persisted v2 runtime metadata to 128-bit STARK v3 on binary upgrade.
+		rtBundle = rtBundle.Clone()
+		rtBundle.Crypto.ActiveSTARKVersion = 3
 	}
 	host, err := pqruntime.NewHost(pqruntime.DefaultConstitution(cfg.TimelockBlks), rtBundle)
 	if err != nil {
@@ -176,13 +196,10 @@ func Start(cfg Config) (*Daemon, error) {
 	govCfg.VotingPeriodBlocks = 6
 	gov := governance.NewEngine(govCfg, host, []pqcrypto.Hash{id.SpendPKHash})
 
-	_, _ = w.Scan(pool)
-
 	bft, err := parseValidatorRoster(cfg.Validators, id)
 	if err != nil {
 		return nil, err
 	}
-	bft.trackedHeight = pool.Height()
 
 	var vaultSnap *vault.Snapshot
 	var stakeSnap *staking.Snapshot
@@ -199,6 +216,68 @@ func Start(cfg Config) (*Daemon, error) {
 		stakePol = staking.DefaultTestnetPolicy()
 	}
 	stakeReg := staking.Restore(stakePol, bft.roster, stakeSnap)
+
+	// Replay any trailing WAL blocks and metadata deltas in exact chronological order.
+	if loaded != nil && len(loaded.WAL) > 0 {
+		replayedBlocks, replayedMeta := 0, 0
+		for _, entry := range loaded.WAL {
+			switch entry.Type {
+			case storage.WALRecordBlock:
+				b := entry.Block
+				if b == nil || b.Height <= pool.Height() {
+					continue
+				}
+				if err := pool.ApplyReplicatedBlock(b); err != nil {
+					return nil, fmt.Errorf("replay wal block #%d: %w", b.Height, err)
+				}
+				if act, gerr := gov.OnBlockFinalized(b.Height); gerr == nil && act != nil {
+					pool.SetPolicy(act.Policy)
+				}
+				if b.ValidatorPay > 0 {
+					signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
+					for _, v := range b.QuorumCert {
+						if v != nil && !v.VoterID.IsZero() {
+							signers = append(signers, v.VoterID)
+						}
+					}
+					stakeReg.AccrueBlockReward(signers, b.ValidatorPay)
+				}
+				_, _ = stakeReg.AdvanceEpochWeights(b.Height)
+				replayedBlocks++
+			case storage.WALRecordMeta:
+				m := entry.Meta
+				if m == nil {
+					continue
+				}
+				if m.Runtime != nil {
+					mr := m.Runtime.Clone()
+					if mr.Crypto.ActiveSTARKVersion < 3 {
+						mr.Crypto.ActiveSTARKVersion = 3
+					}
+					if newHost, herr := pqruntime.NewHost(pqruntime.DefaultConstitution(cfg.TimelockBlks), mr); herr == nil {
+						host = newHost
+						gov = governance.NewEngine(govCfg, host, []pqcrypto.Hash{id.SpendPKHash})
+						pool.SetPolicy(mr.Policy)
+					}
+				}
+				if m.Vaults != nil {
+					vaultReg = vault.Restore(m.Vaults)
+				}
+				if m.Staking != nil {
+					stakeReg = staking.Restore(stakePol, bft.roster, m.Staking)
+				}
+				if m.Swaps != nil {
+					swapReg = swap.Restore(m.Swaps)
+				}
+				replayedMeta++
+			}
+		}
+		log.Printf("[pqpayd] Replayed blocks.wal -> +%d blocks, +%d metadata deltas (Height #%d)",
+			replayedBlocks, replayedMeta, pool.Height())
+	}
+
+	_, _ = w.Scan(pool)
+	bft.trackedHeight = pool.Height()
 	if bft.enabled() {
 		if activeWeights := stakeReg.ActiveWeights(); len(activeWeights) > 0 {
 			bft.UpdateWeightedRoster(activeWeights)
@@ -212,17 +291,19 @@ func Start(cfg Config) (*Daemon, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
-		cfg:            cfg,
-		store:          store,
-		identity:       id,
-		wallet:         w,
-		rewardAddr:     rewardAddr,
-		pool:           pool,
-		host:           host,
-		gov:            gov,
-		vaults:         vaultReg,
-		staking:        stakeReg,
-		swaps:          swapReg,
+		cfg:                  cfg,
+		store:                store,
+		identity:             id,
+		wallet:               w,
+		rewardAddr:           rewardAddr,
+		pool:                 pool,
+		host:                 host,
+		gov:                  gov,
+		vaults:               vaultReg,
+		staking:              stakeReg,
+		swaps:                swapReg,
+		hasCheckpoint:        diskState != nil,
+		lastCheckpointHeight: baseCheckpointHeight,
 		faucet:         faucet,
 		bft:            bft,
 		mempool:        make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
@@ -405,7 +486,9 @@ func (d *Daemon) pruneMempool(b *zkpool.ZKBlock) {
 	}
 }
 
-func (d *Daemon) persistLocked() {
+func (d *Daemon) saveCheckpointLocked() {
+	d.persistMu.Lock()
+	defer d.persistMu.Unlock()
 	st := &storage.DiskState{
 		Pool:    d.pool.Snapshot(),
 		Runtime: d.host.ActiveRuntime(),
@@ -413,8 +496,72 @@ func (d *Daemon) persistLocked() {
 		Staking: d.staking.Snapshot(),
 		Swaps:   d.swaps.Snapshot(),
 	}
-	if err := d.store.SaveState(st); err != nil {
-		log.Printf("[pqpayd] WARN: failed to save state to disk: %v", err)
+	if err := d.store.SaveCheckpoint(st); err != nil {
+		log.Printf("[pqpayd] WARN: failed to save binary checkpoint: %v", err)
+		return
+	}
+	d.hasCheckpoint = true
+	d.lastCheckpointHeight = st.Pool.Height
+}
+
+// persistLocked persists non-pool metadata mutations (vaults, staking, swaps, runtime)
+// as an O(1) ~3 KB SHA3-framed WAL record instead of rewriting the full shielded output tree.
+func (d *Daemon) persistLocked() {
+	d.persistMu.Lock()
+	defer d.persistMu.Unlock()
+	if !d.hasCheckpoint {
+		st := &storage.DiskState{
+			Pool:    d.pool.Snapshot(),
+			Runtime: d.host.ActiveRuntime(),
+			Vaults:  d.vaults.Snapshot(),
+			Staking: d.staking.Snapshot(),
+			Swaps:   d.swaps.Snapshot(),
+		}
+		if err := d.store.SaveCheckpoint(st); err != nil {
+			log.Printf("[pqpayd] WARN: failed to write initial checkpoint: %v", err)
+			return
+		}
+		d.hasCheckpoint = true
+		d.lastCheckpointHeight = st.Pool.Height
+		return
+	}
+	meta := &storage.MetaState{
+		Runtime: d.host.ActiveRuntime(),
+		Vaults:  d.vaults.Snapshot(),
+		Staking: d.staking.Snapshot(),
+		Swaps:   d.swaps.Snapshot(),
+	}
+	if err := d.store.AppendMeta(meta); err != nil {
+		log.Printf("[pqpayd] WARN: failed to append metadata WAL record: %v", err)
+	}
+}
+
+// persistBlock appends a single finalized block to blocks.wal in O(1) disk I/O (~3 KB),
+// compacting into a fresh binary checkpoint every DefaultCheckpointInterval blocks.
+func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
+	if b == nil {
+		return
+	}
+	d.persistMu.Lock()
+	defer d.persistMu.Unlock()
+	if !d.hasCheckpoint || b.Height >= d.lastCheckpointHeight+storage.DefaultCheckpointInterval {
+		st := &storage.DiskState{
+			Pool:    d.pool.Snapshot(),
+			Runtime: d.host.ActiveRuntime(),
+			Vaults:  d.vaults.Snapshot(),
+			Staking: d.staking.Snapshot(),
+			Swaps:   d.swaps.Snapshot(),
+		}
+		if err := d.store.SaveCheckpoint(st); err != nil {
+			log.Printf("[pqpayd] WARN: failed to compact binary checkpoint at #%d: %v", b.Height, err)
+			return
+		}
+		d.hasCheckpoint = true
+		d.lastCheckpointHeight = st.Pool.Height
+		return
+	}
+	if err := d.store.AppendBlock(b); err != nil {
+		log.Printf("[pqpayd] WARN: failed to append block #%d to WAL: %v", b.Height, err)
 	}
 }
 
@@ -442,7 +589,7 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 		}
 	}
 	_, _ = d.wallet.Scan(d.pool)
-	d.persistLocked()
+	d.persistBlock(b)
 }
 
 func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
@@ -485,7 +632,7 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 		return
 	}
 	d.syncMu.Lock()
-	applied := 0
+	appliedBlocks := make([]*zkpool.ZKBlock, 0, len(blocks))
 	for _, b := range blocks {
 		if b == nil || b.Height <= d.pool.Height() {
 			continue
@@ -503,13 +650,30 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 			log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
 				b.Height, act.Version, act.Name, act.MinTxFee)
 		}
-		applied++
+		if d.staking != nil {
+			if b.ValidatorPay > 0 {
+				signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
+				for _, v := range b.QuorumCert {
+					if v != nil && !v.VoterID.IsZero() {
+						signers = append(signers, v.VoterID)
+					}
+				}
+				d.staking.AccrueBlockReward(signers, b.ValidatorPay)
+			}
+			if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
+				d.bft.UpdateWeightedRoster(activeWeights)
+			}
+		}
+		appliedBlocks = append(appliedBlocks, b)
 	}
+	applied := len(appliedBlocks)
 	newHeight := d.pool.Height()
 	newRoot := d.pool.Root()
 	if applied > 0 {
 		_, _ = d.wallet.Scan(d.pool)
-		d.persistLocked()
+		for _, ab := range appliedBlocks {
+			d.persistBlock(ab)
+		}
 		d.bft.mu.Lock()
 		d.bft.resetForHeightLocked(newHeight)
 		d.bft.mu.Unlock()
@@ -538,7 +702,7 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 		return
 	}
 	_, _ = d.wallet.Scan(d.pool)
-	d.persistLocked()
+	d.saveCheckpointLocked()
 	d.bft.mu.Lock()
 	d.bft.resetForHeightLocked(d.pool.Height())
 	d.bft.mu.Unlock()
@@ -745,6 +909,7 @@ func (d *Daemon) Stop() {
 		if d.net != nil {
 			_ = d.net.Close()
 		}
-		d.persistLocked()
+		d.saveCheckpointLocked()
+		_ = d.store.Close()
 	})
 }

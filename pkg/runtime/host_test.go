@@ -41,6 +41,50 @@ func TestConstitutionalGuardrailsAndForklessSwap(t *testing.T) {
 		t.Fatalf("expected Constitution to reject non-post-quantum signature algorithm")
 	}
 
+	// Adversarial 4: Emission acceleration exploit (keep 21M cap, drain 100% of supply in 1 block!) MUST be rejected!
+	drain := host.ActiveRuntime()
+	drain.Version = 2
+	drain.Name = "evil-emission-drain"
+	drain.Policy.InitialReward = monetary.DefaultMaxSupply
+	drain.Policy.HalvingInterval = 1
+	if err := host.ValidateUpgradeBundle(drain); err == nil {
+		t.Fatalf("expected immutable monetary schedule lock to reject emission acceleration exploit")
+	}
+
+	// Adversarial 5: Founder share spike (>20% bps) MUST be rejected!
+	founderSpike := host.ActiveRuntime()
+	founderSpike.Version = 2
+	founderSpike.Name = "evil-founder-share-spike"
+	founderSpike.Policy.FounderShareBps = 5_000
+	if err := host.ValidateUpgradeBundle(founderSpike); err == nil {
+		t.Fatalf("expected Constitution to reject FounderShareBps > 2000")
+	}
+
+	// Adversarial 6: STARK soundness downgrade (v3 -> v2) MUST be rejected!
+	downgradeSTARK := host.ActiveRuntime()
+	downgradeSTARK.Version = 2
+	downgradeSTARK.Name = "evil-stark-downgrade"
+	downgradeSTARK.Crypto.ActiveSTARKVersion = 2
+	if err := host.ValidateUpgradeBundle(downgradeSTARK); err == nil {
+		t.Fatalf("expected Constitution to reject STARK soundness downgrade 3 -> 2")
+	}
+
+	// Adversarial 7: Fee basis point overflow (>10000 bps) MUST be rejected!
+	feeOverflow := host.ActiveRuntime()
+	feeOverflow.Version = 2
+	feeOverflow.Name = "evil-fee-bps"
+	feeOverflow.Policy.FeeImmediateBps = 12_000
+	if err := host.ValidateUpgradeBundle(feeOverflow); err == nil {
+		t.Fatalf("expected Constitution to reject FeeImmediateBps > 10000")
+	}
+
+	// Constitution digest must be non-zero and deterministic.
+	d1 := host.Constitution().Digest()
+	d2 := DefaultConstitution(5).Digest()
+	if d1.IsZero() || d1 != d2 {
+		t.Fatalf("constitution digest mismatch: %s vs %s", d1.Hex(), d2.Hex())
+	}
+
 	// Valid forkless upgrade: add NIST FN-DSA-512 (Falcon) + SLH-DSA-256 + lower min fee!
 	v2 := host.ActiveRuntime()
 	v2.Version = 2

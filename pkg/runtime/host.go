@@ -17,12 +17,14 @@ import (
 // Constitution defines immutable protocol invariants enforced directly by the
 // thin native host. Not even a 100% governance vote can violate these ceilings.
 type Constitution struct {
-	MaxSupplyCeiling       uint64 // Hard ceiling (21,000,000 PQP)
+	MaxSupplyCeiling       uint64 // Hard ceiling (21,000,000 QTP)
 	MaxFounderCapBps       uint64 // Max cumulative founder share in bps (1000 = 10%)
+	MaxFounderShareBps     uint64 // Max Epoch-0 per-block founder share in bps (2000 = 20%)
 	MaxFounderStreamEpochs uint64 // Max halving epochs allowed for founder stream (1 = Epoch 0 only)
 	MinTimelockBlocks      uint64 // Minimum mandatory delay before any upgrade activates
 	RequirePostQuantum     bool   // Disallows downgrading to classical ECC/RSA
 	RequireZeroKnowledge   bool   // Disallows removing shielded ZK verification
+	LockMonetarySchedule   bool   // Freezes 21M cap, initial reward, halving curve & founder split immutably after Genesis
 }
 
 // DefaultConstitution returns pqpay's immutable security & scarcity guardrails.
@@ -33,11 +35,33 @@ func DefaultConstitution(minTimelockBlocks uint64) Constitution {
 	return Constitution{
 		MaxSupplyCeiling:       monetary.DefaultMaxSupply,
 		MaxFounderCapBps:       1_000, // Strictly <= 10.0%
+		MaxFounderShareBps:     2_000, // Strictly <= 20.0% of Epoch-0 subsidy
 		MaxFounderStreamEpochs: 1,     // Epoch 0 only; 0% forever after
 		MinTimelockBlocks:      minTimelockBlocks,
 		RequirePostQuantum:     true,
 		RequireZeroKnowledge:   true,
+		LockMonetarySchedule:   true,
 	}
+}
+
+// Digest returns a canonical SHA3-256 commitment to all immutable Constitutional invariants.
+func (c Constitution) Digest() pqcrypto.Hash {
+	var buf [43]byte
+	binary.LittleEndian.PutUint64(buf[0:8], c.MaxSupplyCeiling)
+	binary.LittleEndian.PutUint64(buf[8:16], c.MaxFounderCapBps)
+	binary.LittleEndian.PutUint64(buf[16:24], c.MaxFounderShareBps)
+	binary.LittleEndian.PutUint64(buf[24:32], c.MaxFounderStreamEpochs)
+	binary.LittleEndian.PutUint64(buf[32:40], c.MinTimelockBlocks)
+	if c.RequirePostQuantum {
+		buf[40] = 1
+	}
+	if c.RequireZeroKnowledge {
+		buf[41] = 1
+	}
+	if c.LockMonetarySchedule {
+		buf[42] = 1
+	}
+	return pqcrypto.HashDomain("pqpay.constitution.v1", buf[:])
 }
 
 // AlgorithmSpec describes one versioned cryptographic algorithm in the Crypto-Agility registry.
@@ -56,7 +80,7 @@ type CryptoRegistry struct {
 	ActiveSTARKVersion uint32          `json:"active_stark_version"`
 }
 
-// DefaultCryptoRegistry initializes v1 with NIST FIPS 203/204 + Goldilocks zk-STARK v2.
+// DefaultCryptoRegistry initializes v1 with NIST FIPS 203/204 + 128-bit Goldilocks zk-STARK v3.
 func DefaultCryptoRegistry() CryptoRegistry {
 	return CryptoRegistry{
 		SigAlgorithms: []AlgorithmSpec{
@@ -66,7 +90,7 @@ func DefaultCryptoRegistry() CryptoRegistry {
 		KEMAlgorithms: []AlgorithmSpec{
 			{ID: uint8(pqcrypto.KEMAlgMLKEM1024), Name: "ML-KEM-1024 (FIPS 203)", PostQuantum: true, Active: true},
 		},
-		ActiveSTARKVersion: 2,
+		ActiveSTARKVersion: 3,
 	}
 }
 
@@ -179,21 +203,48 @@ func (h *Host) ActiveRuntime() *RuntimeBundle {
 	return h.active.Clone()
 }
 
-// ValidateUpgradeBundle enforces both monotonic versioning and immutable Constitutional rules.
+// ValidateUpgradeBundle enforces monotonic versioning, immutable Constitutional rules,
+// and strict post-Genesis immutability of the 21M monetary emission schedule.
 func (h *Host) ValidateUpgradeBundle(b *RuntimeBundle) error {
 	h.mu.RLock()
-	curVer := h.active.Version
+	active := h.active.Clone()
 	h.mu.RUnlock()
 	if b == nil {
 		return errors.New("nil runtime bundle")
 	}
-	if b.Version <= curVer {
-		return fmt.Errorf("upgrade version %d must be > active version %d", b.Version, curVer)
+	if b.Version <= active.Version {
+		return fmt.Errorf("upgrade version %d must be > active version %d", b.Version, active.Version)
 	}
 	if b.Name == "" {
 		return errors.New("runtime upgrade name required")
 	}
-	return h.checkConstitution(b)
+	if err := h.checkConstitution(b); err != nil {
+		return err
+	}
+	if h.constitution.RequirePostQuantum && b.Crypto.ActiveSTARKVersion < active.Crypto.ActiveSTARKVersion {
+		return fmt.Errorf("constitutional violation: cannot downgrade STARK version %d -> %d",
+			active.Crypto.ActiveSTARKVersion, b.Crypto.ActiveSTARKVersion)
+	}
+	if h.constitution.LockMonetarySchedule {
+		if b.Policy.MaxSupply != active.Policy.MaxSupply {
+			return fmt.Errorf("constitutional violation: MaxSupply is immutably locked at %d (proposed %d)",
+				active.Policy.MaxSupply, b.Policy.MaxSupply)
+		}
+		if b.Policy.InitialReward != active.Policy.InitialReward {
+			return fmt.Errorf("constitutional violation: InitialReward is immutably locked at %d (proposed %d)",
+				active.Policy.InitialReward, b.Policy.InitialReward)
+		}
+		if b.Policy.HalvingInterval != active.Policy.HalvingInterval {
+			return fmt.Errorf("constitutional violation: HalvingInterval is immutably locked at %d (proposed %d)",
+				active.Policy.HalvingInterval, b.Policy.HalvingInterval)
+		}
+		if b.Policy.FounderStreamEpochs != active.Policy.FounderStreamEpochs ||
+			b.Policy.FounderShareBps != active.Policy.FounderShareBps ||
+			b.Policy.FounderMaxTotal != active.Policy.FounderMaxTotal {
+			return errors.New("constitutional violation: Epoch-0 founder stream parameters are immutably locked after Genesis")
+		}
+	}
+	return nil
 }
 
 func (h *Host) checkConstitution(b *RuntimeBundle) error {
@@ -202,14 +253,29 @@ func (h *Host) checkConstitution(b *RuntimeBundle) error {
 		return fmt.Errorf("constitutional violation: MaxSupply %d exceeds immutable ceiling %d",
 			b.Policy.MaxSupply, c.MaxSupplyCeiling)
 	}
+	if c.LockMonetarySchedule && (b.Policy.InitialReward == 0 || b.Policy.HalvingInterval == 0) {
+		return errors.New("constitutional violation: InitialReward and HalvingInterval must be > 0")
+	}
 	if b.Policy.FounderStreamEpochs > c.MaxFounderStreamEpochs {
 		return fmt.Errorf("constitutional violation: FounderStreamEpochs %d exceeds immutable limit %d",
 			b.Policy.FounderStreamEpochs, c.MaxFounderStreamEpochs)
+	}
+	maxFounderShare := c.MaxFounderShareBps
+	if maxFounderShare == 0 {
+		maxFounderShare = 2_000
+	}
+	if b.Policy.FounderShareBps > maxFounderShare {
+		return fmt.Errorf("constitutional violation: FounderShareBps %d exceeds immutable ceiling %d",
+			b.Policy.FounderShareBps, maxFounderShare)
 	}
 	maxFounderAbs := (b.Policy.MaxSupply * c.MaxFounderCapBps) / 10_000
 	if b.Policy.FounderMaxTotal > maxFounderAbs {
 		return fmt.Errorf("constitutional violation: FounderMaxTotal %d exceeds immutable 10%% ceiling %d",
 			b.Policy.FounderMaxTotal, maxFounderAbs)
+	}
+	if b.Policy.FeeImmediateBps > 10_000 || b.Policy.FeeVaultReleaseBps > 10_000 {
+		return fmt.Errorf("constitutional violation: fee basis points out of [0, 10000] range (immediate=%d, vaultRelease=%d)",
+			b.Policy.FeeImmediateBps, b.Policy.FeeVaultReleaseBps)
 	}
 	if c.RequireZeroKnowledge && !b.ZeroKnowledgeMode {
 		return errors.New("constitutional violation: cannot disable zero-knowledge privacy mode")

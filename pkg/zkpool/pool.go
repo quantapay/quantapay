@@ -56,10 +56,11 @@ func (a *ZKAddress) Encode() string {
 	return ZKAddressPrefix + hex.EncodeToString(raw)
 }
 
-// ParseZKAddress decodes and checksum-verifies a "pqzk1..." address string.
+// ParseZKAddress decodes and checksum-verifies a "qtpzk1..." (or uppercase QR alphanumeric) address string.
 func ParseZKAddress(encoded string) (*ZKAddress, error) {
+	encoded = strings.ToLower(strings.TrimSpace(encoded))
 	if !strings.HasPrefix(encoded, ZKAddressPrefix) {
-		return nil, errors.New("ZK address missing pqzk1 prefix")
+		return nil, errors.New("ZK address missing qtpzk1 prefix")
 	}
 	raw, err := hex.DecodeString(strings.TrimPrefix(encoded, ZKAddressPrefix))
 	if err != nil {
@@ -427,15 +428,29 @@ func (w *ZKWallet) CreateZKPayment(
 	fee uint64,
 	memo []byte,
 ) (*ZKTransaction, error) {
+	tx, _, err := w.CreateZKPaymentWithReceipt(pool, recipient, amount, fee, memo)
+	return tx, err
+}
+
+// CreateZKPaymentWithReceipt builds a shielded ZKTransaction and also returns a selective-disclosure
+// PaymentProof ("qtppayproof1...") so the sender can prove payment to the recipient or an auditor
+// without revealing any other wallet activity or SpendKey.
+func (w *ZKWallet) CreateZKPaymentWithReceipt(
+	pool *ZKPool,
+	recipient *ZKAddress,
+	amount uint64,
+	fee uint64,
+	memo []byte,
+) (*ZKTransaction, *PaymentProof, error) {
 	if recipient == nil || amount == 0 {
-		return nil, errors.New("recipient and positive amount required")
+		return nil, nil, errors.New("recipient and positive amount required")
 	}
 	needed := amount + fee
 	if needed < amount || needed > stark.MaxShieldedValue {
-		return nil, errors.New("amount + fee exceeds 56-bit range bound")
+		return nil, nil, errors.New("amount + fee exceeds 56-bit range bound")
 	}
 	if _, err := w.Scan(pool); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	w.mu.Lock()
@@ -453,7 +468,7 @@ func (w *ZKWallet) CreateZKPayment(
 	}
 	w.mu.Unlock()
 	if sumIn < needed {
-		return nil, fmt.Errorf("insufficient ZK balance: have %d, need %d", sumIn, needed)
+		return nil, nil, fmt.Errorf("insufficient ZK balance: have %d, need %d", sumIn, needed)
 	}
 
 	// Build private Merkle witnesses and public anchor/nullifier lists.
@@ -463,7 +478,7 @@ func (w *ZKWallet) CreateZKPayment(
 	for i, n := range selected {
 		path, err := pool.PathForLeaf(n.LeafIndex)
 		if err != nil {
-			return nil, fmt.Errorf("merkle path for leaf %d: %w", n.LeafIndex, err)
+			return nil, nil, fmt.Errorf("merkle path for leaf %d: %w", n.LeafIndex, err)
 		}
 		anchors[i] = path.Root
 		nullifiers[i] = n.Nullifier
@@ -479,7 +494,7 @@ func (w *ZKWallet) CreateZKPayment(
 	// Seal recipient note + stealth change note via ML-KEM-1024 + AES-256-GCM.
 	cmPay, blPay, encPay, err := SealZKNote(recipient, amount, memo)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	outW := []stark.ShieldedOutputWitness{
 		{Value: amount, Blinding: blPay, StealthOwner: recipient.OwnerPK},
@@ -490,7 +505,7 @@ func (w *ZKWallet) CreateZKPayment(
 	if change := sumIn - needed; change > 0 {
 		cmCh, blCh, encCh, err := SealZKNote(w.Address(), change, []byte("zk-change"))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		outW = append(outW, stark.ShieldedOutputWitness{Value: change, Blinding: blCh, StealthOwner: w.ownerPK})
 		outCms = append(outCms, cmCh)
@@ -510,13 +525,18 @@ func (w *ZKWallet) CreateZKPayment(
 	// Generate transparent Goldilocks zk-STARK bound to tx.SigHash()!
 	sp, err := stark.ProveShielded(spendsW, outW, fee, sighash)
 	if err != nil {
-		return nil, fmt.Errorf("ProveShielded: %w", err)
+		return nil, nil, fmt.Errorf("ProveShielded: %w", err)
 	}
 	proofBytes, err := sp.STARK.MarshalBinary()
 	if err != nil {
-		return nil, fmt.Errorf("encode binary STARK: %w", err)
+		return nil, nil, fmt.Errorf("encode binary STARK: %w", err)
 	}
 	tx.ProofBytes = proofBytes
+
+	receipt, err := BuildPaymentProof(cmPay, recipient.OwnerPK, amount, blPay, string(memo), encPay)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build payment proof receipt: %w", err)
+	}
 
 	w.mu.Lock()
 	for _, n := range selected {
@@ -525,7 +545,7 @@ func (w *ZKWallet) CreateZKPayment(
 		}
 	}
 	w.mu.Unlock()
-	return tx, nil
+	return tx, receipt, nil
 }
 
 const (

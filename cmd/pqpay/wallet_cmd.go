@@ -50,6 +50,10 @@ func runWalletCmd(args []string) {
 		runWalletBalance(args[1:])
 	case "send":
 		runWalletSend(args[1:])
+	case "viewkey":
+		runWalletViewKey(args[1:])
+	case "audit":
+		runWalletAudit(args[1:])
 	default:
 		walletUsage()
 		os.Exit(2)
@@ -65,7 +69,9 @@ func walletUsage() {
 	fmt.Println("  pqpay wallet split    [--file=wallet.json] [--threshold=2] [--shares=3]")
 	fmt.Println("  pqpay wallet recover  [--file=wallet.json] [--force] <qtpshare1-...> <qtpshare1-...> [...]")
 	fmt.Println("  pqpay wallet balance  [--file=wallet.json] [--rpc=https://explorer.quantapay.org]")
-	fmt.Println("  pqpay wallet send     [--file=wallet.json] --to=qtpzk1... --amount=1.0 [--memo=...] [--rpc=https://explorer.quantapay.org]")
+	fmt.Println("  pqpay wallet send     [--file=wallet.json] --to=<qtpzk1...|quantapay:URI> --amount=1.0 [--memo=...] [--rpc=...]")
+	fmt.Println("  pqpay wallet viewkey  [--file=wallet.json]                                 Export read-only qtpvk1... audit key")
+	fmt.Println("  pqpay wallet audit    --viewkey=qtpvk1... [--rpc=https://explorer.quantapay.org]")
 }
 
 func runWalletInit(args []string) {
@@ -375,15 +381,33 @@ func runWalletSend(args []string) {
 	memo := fs.String("memo", "", "optional encrypted ML-KEM-1024 memo")
 	_ = fs.Parse(args)
 
-	if strings.TrimSpace(*toStr) == "" || *amtQTP <= 0 {
+	target := strings.TrimSpace(*toStr)
+	effectiveMemo := *memo
+	var amountAtomic uint64
+	if strings.HasPrefix(strings.ToLower(target), zkpool.PaymentURIScheme+":") {
+		parsedURI, err := zkpool.ParsePaymentURI(target)
+		if err != nil {
+			fatal(fmt.Errorf("invalid --to payment URI: %w", err))
+		}
+		target = parsedURI.Address
+		if *amtQTP <= 0 && parsedURI.AmountAtoms > 0 {
+			amountAtomic = parsedURI.AmountAtoms
+		}
+		if effectiveMemo == "" && parsedURI.Memo != "" {
+			effectiveMemo = parsedURI.Memo
+		}
+	}
+	if amountAtomic == 0 && *amtQTP > 0 {
+		amountAtomic = uint64(math.Round(*amtQTP * float64(monetary.AtomicUnitsPerCoin)))
+	}
+	if target == "" || amountAtomic == 0 {
 		walletUsage()
 		fatal(errors.New("--to and --amount (> 0) are required"))
 	}
-	recipient, err := zkpool.ParseZKAddress(strings.TrimSpace(*toStr))
+	recipient, err := zkpool.ParseZKAddress(target)
 	if err != nil {
 		fatal(fmt.Errorf("invalid --to address: %w", err))
 	}
-	amountAtomic := uint64(math.Round(*amtQTP * float64(monetary.AtomicUnitsPerCoin)))
 
 	_, zw := loadColdWallet(*path)
 	fmt.Printf("Syncing shielded outputs from %s...\n", *rpc)
@@ -395,8 +419,8 @@ func runWalletSend(args []string) {
 		localPool.Root().Short(), height, monetary.FormatQTP(zw.Balance()))
 
 	t0 := time.Now()
-	fmt.Println("Generating Goldilocks zk-STARK proof locally (SpendKey never leaves this device)...")
-	tx, err := zw.CreateZKPayment(localPool, recipient, amountAtomic, minFee, []byte(*memo))
+	fmt.Println("Generating 128-bit Goldilocks zk-STARK proof locally (SpendKey never leaves this device)...")
+	tx, receipt, err := zw.CreateZKPaymentWithReceipt(localPool, recipient, amountAtomic, minFee, []byte(effectiveMemo))
 	if err != nil {
 		fatal(fmt.Errorf("build local ZK tx: %w", err))
 	}
@@ -418,4 +442,9 @@ func runWalletSend(args []string) {
 		fatal(fmt.Errorf("broadcast rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBytes))))
 	}
 	fmt.Printf("SUCCESS: %s\n", strings.TrimSpace(string(respBytes)))
+	if receipt != nil {
+		if encodedProof, perr := receipt.Encode(); perr == nil {
+			fmt.Printf("Selective Payment Proof (share to prove payment without revealing wallet):\n%s\n", encodedProof)
+		}
+	}
 }

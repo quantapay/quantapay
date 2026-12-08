@@ -65,6 +65,7 @@ func identityPayload(id *pqcrypto.Identity) map[string]any {
 		"seed_hex":      hex.EncodeToString(id.Seed[:]),
 		"mnemonic":      recovery.EncodeMnemonic(id.Seed),
 		"address":       zw.Address().Encode(),
+		"viewing_key":   zw.ExportViewingKey().Encode(),
 		"spend_pk_hash": id.SpendPKHash.Hex(),
 		"validator_id":  consensus.ValidatorID(id).Hex(),
 	}
@@ -176,11 +177,60 @@ func jsValidateAddress(_ js.Value, args []js.Value) any {
 }
 
 type scannedNoteDTO struct {
-	LeafIndex    uint64 `json:"leaf_index"`
-	ValueAtomic  uint64 `json:"value_atomic"`
-	ValueQTP     string `json:"value_qtp"`
-	Memo         string `json:"memo"`
-	NullifierHex string `json:"nullifier_hex"`
+	BlockHeight  uint64       `json:"block_height"`
+	LeafIndex    uint64       `json:"leaf_index"`
+	Commitment   stark.Digest `json:"commitment"`
+	ValueAtomic  uint64       `json:"value_atomic"`
+	ValueQTP     string       `json:"value_qtp"`
+	BlindingHex  [2]string    `json:"blinding_hex"`
+	Memo         string       `json:"memo"`
+	NullifierHex string       `json:"nullifier_hex"`
+}
+
+type compactOutputDTO struct {
+	H   uint64       `json:"h"`
+	I   uint64       `json:"i"`
+	C   stark.Digest `json:"c"`
+	VT  uint8        `json:"vt"`
+	Alg uint8        `json:"a"`
+	KEM []byte       `json:"k"`
+	N   [12]byte     `json:"n"`
+	CT  []byte       `json:"ct"`
+}
+
+func parseFlexibleOutputs(rawJSON string) ([]zkpool.ZKOutputRecord, error) {
+	rawTrim := strings.TrimSpace(rawJSON)
+	if rawTrim == "" || rawTrim == "[]" {
+		return nil, nil
+	}
+	// Detect compact output format ("k" / "ct" keys) vs legacy full ZKOutputRecord format.
+	if strings.Contains(rawTrim, `"ct"`) && strings.Contains(rawTrim, `"vt"`) && !strings.Contains(rawTrim, `"Encrypted"`) {
+		var compact []compactOutputDTO
+		if err := json.Unmarshal([]byte(rawTrim), &compact); err != nil {
+			return nil, fmt.Errorf("parse compact outputs JSON: %w", err)
+		}
+		out := make([]zkpool.ZKOutputRecord, len(compact))
+		for i, c := range compact {
+			out[i] = zkpool.ZKOutputRecord{
+				BlockHeight: c.H,
+				LeafIndex:   c.I,
+				Commitment:  c.C,
+				Encrypted: &pqcrypto.EncryptedNote{
+					KEMAlg:        pqcrypto.KEMAlgorithmID(c.Alg),
+					ViewTag:       c.VT,
+					KEMCiphertext: c.KEM,
+					Nonce:         c.N,
+					Ciphertext:    c.CT,
+				},
+			}
+		}
+		return out, nil
+	}
+	var outputs []zkpool.ZKOutputRecord
+	if err := json.Unmarshal([]byte(rawTrim), &outputs); err != nil {
+		return nil, fmt.Errorf("parse outputs JSON: %w", err)
+	}
+	return outputs, nil
 }
 
 func jsScanOutputs(_ js.Value, args []js.Value) any {
@@ -195,9 +245,9 @@ func jsScanOutputs(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(err)
 	}
-	var outputs []zkpool.ZKOutputRecord
-	if err := json.Unmarshal([]byte(args[1].String()), &outputs); err != nil {
-		return jsonErr(fmt.Errorf("parse outputs JSON: %w", err))
+	outputs, err := parseFlexibleOutputs(args[1].String())
+	if err != nil {
+		return jsonErr(err)
 	}
 
 	zw := zkpool.NewZKWallet(id)
@@ -211,9 +261,15 @@ func jsScanOutputs(_ js.Value, args []js.Value) any {
 		if ok {
 			nfHex := note.Nullifier.Hex()
 			notes = append(notes, scannedNoteDTO{
-				LeafIndex:    note.LeafIndex,
-				ValueAtomic:  note.Value,
-				ValueQTP:     monetary.FormatQTP(note.Value),
+				BlockHeight: rec.BlockHeight,
+				LeafIndex:   note.LeafIndex,
+				Commitment:  note.Commitment,
+				ValueAtomic: note.Value,
+				ValueQTP:    monetary.FormatQTP(note.Value),
+				BlindingHex: [2]string{
+					fmt.Sprintf("%016x", uint64(note.Blinding[0])),
+					fmt.Sprintf("%016x", uint64(note.Blinding[1])),
+				},
 				Memo:         string(note.Memo),
 				NullifierHex: nfHex,
 			})
@@ -227,12 +283,21 @@ func jsScanOutputs(_ js.Value, args []js.Value) any {
 	})
 }
 
+type lightSpendReqDTO struct {
+	LeafIndex   uint64                    `json:"leaf_index"`
+	Commitment  stark.Digest              `json:"commitment"`
+	ValueAtomic uint64                    `json:"value_atomic"`
+	BlindingHex [2]string                 `json:"blinding_hex"`
+	Path        *stark.PoseidonMerklePath `json:"path"`
+}
+
 type provePaymentReq struct {
 	SeedHex         string                  `json:"seed_hex"`
 	Height          uint64                  `json:"height"`
 	StateRoot       stark.Digest            `json:"state_root"`
-	Outputs         []zkpool.ZKOutputRecord `json:"outputs"`
-	SpentNullifiers []stark.Digest          `json:"spent_nullifiers"`
+	Outputs         []zkpool.ZKOutputRecord `json:"outputs,omitempty"`
+	LightInputs     []lightSpendReqDTO      `json:"light_inputs,omitempty"`
+	SpentNullifiers []stark.Digest          `json:"spent_nullifiers,omitempty"`
 	ToAddress       string                  `json:"to_address"`
 	AmountAtomic    uint64                  `json:"amount_atomic"`
 	FeeAtomic       uint64                  `json:"fee_atomic"`
@@ -259,28 +324,62 @@ func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(fmt.Errorf("invalid recipient address: %w", err))
 	}
-
-	// Deterministically rebuild the full local Poseidon Merkle tree & prove root == remote state_root.
-	snap := &zkpool.PoolSnapshot{
-		Height:     req.Height,
-		StateRoot:  req.StateRoot,
-		Outputs:    req.Outputs,
-		Nullifiers: req.SpentNullifiers,
-	}
-	localPool, err := zkpool.RestoreFromSnapshot(monetary.DevnetFullEconomicsPolicy(), nil, snap)
-	if err != nil {
-		return jsonErr(fmt.Errorf("local Poseidon Merkle root verification failed: %w", err))
-	}
-
 	zw := zkpool.NewZKWallet(id)
-	if _, err := zw.Scan(localPool); err != nil {
-		return jsonErr(fmt.Errorf("scan shielded notes: %w", err))
-	}
 
+	var (
+		tx           *zkpool.ZKTransaction
+		receipt      *zkpool.PaymentProof
+		verifiedRoot stark.Digest
+	)
 	t0 := time.Now()
-	tx, err := zw.CreateZKPayment(localPool, recipient, req.AmountAtomic, req.FeeAtomic, []byte(req.Memo))
-	if err != nil {
-		return jsonErr(err)
+	if len(req.LightInputs) > 0 {
+		// Light-Client Path Mode: trustlessly verify fetched 32-level Poseidon Merkle paths
+		// without downloading or rebuilding the entire shielded note tree in browser memory!
+		inputs := make([]zkpool.LightSpendInput, len(req.LightInputs))
+		for i, li := range req.LightInputs {
+			b0, err := strconv.ParseUint(strings.TrimSpace(li.BlindingHex[0]), 16, 64)
+			if err != nil {
+				return jsonErr(fmt.Errorf("invalid blinding_hex[0]: %w", err))
+			}
+			b1, err := strconv.ParseUint(strings.TrimSpace(li.BlindingHex[1]), 16, 64)
+			if err != nil {
+				return jsonErr(fmt.Errorf("invalid blinding_hex[1]: %w", err))
+			}
+			inputs[i] = zkpool.LightSpendInput{
+				Note: &zkpool.ZKNote{
+					LeafIndex:  li.LeafIndex,
+					Commitment: li.Commitment,
+					Value:      li.ValueAtomic,
+					Blinding:   [2]stark.Elem{stark.Elem(b0), stark.Elem(b1)},
+				},
+				Path: li.Path,
+			}
+		}
+		tx, receipt, err = zw.CreateLightZKPayment(inputs, req.StateRoot, recipient, req.AmountAtomic, req.FeeAtomic, []byte(req.Memo))
+		if err != nil {
+			return jsonErr(err)
+		}
+		verifiedRoot = req.LightInputs[0].Path.Root
+	} else {
+		// Full-tree verification fallback mode.
+		snap := &zkpool.PoolSnapshot{
+			Height:     req.Height,
+			StateRoot:  req.StateRoot,
+			Outputs:    req.Outputs,
+			Nullifiers: req.SpentNullifiers,
+		}
+		localPool, err := zkpool.RestoreFromSnapshot(monetary.DevnetFullEconomicsPolicy(), nil, snap)
+		if err != nil {
+			return jsonErr(fmt.Errorf("local Poseidon Merkle root verification failed: %w", err))
+		}
+		if _, err := zw.Scan(localPool); err != nil {
+			return jsonErr(fmt.Errorf("scan shielded notes: %w", err))
+		}
+		tx, receipt, err = zw.CreateZKPaymentWithReceipt(localPool, recipient, req.AmountAtomic, req.FeeAtomic, []byte(req.Memo))
+		if err != nil {
+			return jsonErr(err)
+		}
+		verifiedRoot = localPool.Root()
 	}
 	proveMs := time.Since(t0).Milliseconds()
 
@@ -288,15 +387,128 @@ func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(err)
 	}
+	proofReceiptStr := ""
+	if receipt != nil {
+		proofReceiptStr, _ = receipt.Encode()
+	}
 	sh := tx.SigHash()
 	return jsonOK(map[string]any{
-		"tx_json":       string(txBytes),
-		"sighash":       hex.EncodeToString(sh[:]),
-		"proof_bytes":   len(tx.ProofBytes),
-		"prove_ms":      proveMs,
-		"fee_atomic":    tx.Fee,
-		"amount_atomic": req.AmountAtomic,
-		"verified_root": localPool.Root().Hex(),
+		"tx_json":        string(txBytes),
+		"sighash":        hex.EncodeToString(sh[:]),
+		"proof_bytes":    len(tx.ProofBytes),
+		"prove_ms":       proveMs,
+		"fee_atomic":     tx.Fee,
+		"amount_atomic":  req.AmountAtomic,
+		"verified_root":  verifiedRoot.Hex(),
+		"payment_proof":  proofReceiptStr,
+		"soundness_bits": stark.SoundnessBits(),
+	})
+}
+
+func jsExportViewingKey(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("seedHex argument required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	vk := zkpool.NewZKWallet(id).ExportViewingKey()
+	return jsonOK(map[string]any{
+		"viewing_key": vk.Encode(),
+		"owner_pk":    vk.OwnerPK.Hex(),
+	})
+}
+
+func jsAuditWithViewingKey(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("viewingKey and outputsJSON arguments required"))
+	}
+	vk, err := zkpool.ParseViewingKey(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	outputs, err := parseFlexibleOutputs(args[1].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	notes, total, err := vk.AuditOutputs(outputs)
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{
+		"scanned_outputs": len(outputs),
+		"owner_pk":        vk.OwnerPK.Hex(),
+		"total_atomic":    total,
+		"total_qtp":       monetary.FormatQTP(total),
+		"notes":           notes,
+	})
+}
+
+func jsVerifyPaymentProof(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("paymentProof string required"))
+	}
+	pp, err := zkpool.ParsePaymentProof(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	var expectedAddr *zkpool.ZKAddress
+	if len(args) >= 2 && strings.TrimSpace(args[1].String()) != "" {
+		expectedAddr, err = zkpool.ParseZKAddress(args[1].String())
+		if err != nil {
+			return jsonErr(err)
+		}
+	}
+	if err := zkpool.VerifyPaymentProof(pp, nil, expectedAddr); err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{
+		"valid":              true,
+		"commitment":         pp.Commitment.Hex(),
+		"recipient_owner_pk": pp.RecipientOwnerPK.Hex(),
+		"value_atomic":       pp.Value,
+		"value_qtp":          monetary.FormatQTP(pp.Value),
+		"memo":               pp.Memo,
+	})
+}
+
+func jsFormatPaymentURI(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("address argument required"))
+	}
+	var amountAtoms uint64
+	if len(args) >= 2 && strings.TrimSpace(args[1].String()) != "" {
+		v, err := strconv.ParseUint(strings.TrimSpace(args[1].String()), 10, 64)
+		if err != nil {
+			return jsonErr(fmt.Errorf("invalid amount_atomic: %w", err))
+		}
+		amountAtoms = v
+	}
+	memo := ""
+	if len(args) >= 3 {
+		memo = args[2].String()
+	}
+	uri, err := zkpool.FormatPaymentURI(args[0].String(), amountAtoms, memo)
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{"uri": uri})
+}
+
+func jsParsePaymentURI(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("uri argument required"))
+	}
+	parsed, err := zkpool.ParsePaymentURI(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{
+		"address":      parsed.Address,
+		"amount_qtp":   parsed.AmountQTP,
+		"amount_atoms": parsed.AmountAtoms,
+		"memo":         parsed.Memo,
 	})
 }
 
@@ -794,7 +1006,7 @@ func jsSignCancelOffer(_ js.Value, args []js.Value) any {
 
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.9.0-pq-delegation-orderbook")
+	api.Set("version", "0.10.0-pq-128bit-disclosure-light")
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))
@@ -804,6 +1016,11 @@ func main() {
 	api.Set("validateAddress", js.FuncOf(jsValidateAddress))
 	api.Set("scanOutputs", js.FuncOf(jsScanOutputs))
 	api.Set("buildAndProvePayment", js.FuncOf(jsBuildAndProvePayment))
+	api.Set("exportViewingKey", js.FuncOf(jsExportViewingKey))
+	api.Set("auditWithViewingKey", js.FuncOf(jsAuditWithViewingKey))
+	api.Set("verifyPaymentProof", js.FuncOf(jsVerifyPaymentProof))
+	api.Set("formatPaymentURI", js.FuncOf(jsFormatPaymentURI))
+	api.Set("parsePaymentURI", js.FuncOf(jsParsePaymentURI))
 	api.Set("signCreateVault", js.FuncOf(jsSignCreateVault))
 	api.Set("signApproveVaultRecovery", js.FuncOf(jsSignApproveVaultRecovery))
 	api.Set("signCancelVaultRecovery", js.FuncOf(jsSignCancelVaultRecovery))
