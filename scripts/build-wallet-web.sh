@@ -60,5 +60,5 @@ offline_html = offline_html.replace(
 print(f"Wrote wallet-web/quantapay-wallet-offline.html ({len(offline_html)/1048576:.2f} MB)")
 EOF
 
-(cd wallet-web && sha256sum quantapay-wallet.wasm wasm_exec.js index.html quantapay-wallet-offline.html > SHA256SUMS.txt)
+(cd wallet-web && sha256sum quantapay-wallet.wasm wasm_exec.js wallet-worker.js index.html quantapay-wallet-offline.html > SHA256SUMS.txt)
 cat wallet-web/SHA256SUMS.txt

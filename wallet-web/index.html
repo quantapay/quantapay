@@ -1314,7 +1314,7 @@
     const ATOMIC_PER_QTP = 100_000_000;
     const PBKDF2_ITERS = 310000;
     const AUTO_LOCK_MS = 15 * 60 * 1000;
-    const WASM_SCAN_SLICE_SIZE = 200; // Micro-slice per WASM call (~80ms) so browser UI stays 60fps responsive!
+    const WASM_SCAN_SLICE_SIZE = 50; // Tiny micro-slice (~25ms per WASM call) so browser UI stays 60fps responsive!
 
     const state = {
       wasmReady: false,
@@ -1366,9 +1366,12 @@
     }
 
     function b64Encode(bytes) {
-      let s = '';
-      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-      return btoa(s);
+      const CHUNK = 0x8000;
+      const parts = [];
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+      }
+      return btoa(parts.join(''));
     }
 
     function b64Decode(str) {
@@ -1446,7 +1449,59 @@
       return parsed.seed_hex;
     }
 
-    // ---------- Go-WASM Boot ----------
+    // ---------- Go-WASM Boot (+ Dedicated Background Web Worker for Zero-Freeze Proving & Scanning) ----------
+    let wasmWorker = null;
+    let wasmWorkerReadyPromise = null;
+    let wasmWorkerSeq = 0;
+    const wasmWorkerPending = new Map();
+
+    function startBackgroundWasmWorker(wasmBytes) {
+      if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:') {
+        return;
+      }
+      wasmWorkerReadyPromise = new Promise((resolve) => {
+        try {
+          const w = new Worker('./wallet-worker.js');
+          const timeout = setTimeout(() => {
+            if (!wasmWorker) resolve(false);
+          }, 15000);
+          w.onmessage = (ev) => {
+            const msg = ev.data || {};
+            if (msg.type === 'ready') {
+              clearTimeout(timeout);
+              wasmWorker = w;
+              resolve(true);
+              return;
+            }
+            if (msg.type === 'init_error') {
+              clearTimeout(timeout);
+              w.terminate();
+              resolve(false);
+              return;
+            }
+            const p = wasmWorkerPending.get(msg.id);
+            if (!p) return;
+            wasmWorkerPending.delete(msg.id);
+            if (msg.type === 'result') p.resolve(msg.raw);
+            else p.reject(new Error(msg.error || 'Worker WASM call failed'));
+          };
+          w.onerror = () => {
+            clearTimeout(timeout);
+            for (const p of wasmWorkerPending.values()) {
+              p.reject(new Error('Background WASM worker crashed; retrying on main thread'));
+            }
+            wasmWorkerPending.clear();
+            wasmWorker = null;
+            resolve(false);
+          };
+          const copy = wasmBytes.slice();
+          w.postMessage({ type: 'init', wasmBytes: copy }, [copy.buffer]);
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    }
+
     async function bootWASM() {
       const go = new Go();
       let wasmBytes;
@@ -1466,6 +1521,9 @@
       } else {
         state.wasmSha256 = 'WebCrypto unavailable (requires HTTPS or localhost)';
       }
+
+      // Spin up background OS-thread prover/scanner worker in parallel using the already-fetched bytes!
+      startBackgroundWasmWorker(wasmBytes);
 
       const readyPromise = new Promise(resolve => { window.__onQuantaPayWASMReady = resolve; });
       const { instance } = await WebAssembly.instantiate(wasmBytes, go.importObject);
@@ -1487,6 +1545,23 @@
       const res = JSON.parse(raw);
       if (!res.ok) throw new Error(res.error || `WASM error in ${fnName}`);
       return res;
+    }
+
+    async function wasmCallAsync(fnName, ...args) {
+      if (!wasmWorker && wasmWorkerReadyPromise) {
+        await wasmWorkerReadyPromise;
+      }
+      if (wasmWorker) {
+        const id = ++wasmWorkerSeq;
+        const raw = await new Promise((resolve, reject) => {
+          wasmWorkerPending.set(id, { resolve, reject });
+          wasmWorker.postMessage({ type: 'call', id, fn: fnName, args });
+        });
+        const res = JSON.parse(raw);
+        if (!res.ok) throw new Error(res.error || `Worker WASM error in ${fnName}`);
+        return res;
+      }
+      return wasmCall(fnName, ...args);
     }
 
     // ---------- Welcome & Unlock Flows ----------
@@ -2676,7 +2751,13 @@
           key,
           b64Decode(obj.ct)
         );
-        const data = JSON.parse(new TextDecoder().decode(plainBuf));
+        let plainBytes = new Uint8Array(plainBuf);
+        if (obj.gz && typeof DecompressionStream !== 'undefined') {
+          const ds = new DecompressionStream('gzip');
+          const outStream = new Blob([plainBytes]).stream().pipeThrough(ds);
+          plainBytes = new Uint8Array(await new Response(outStream).arrayBuffer());
+        }
+        const data = JSON.parse(new TextDecoder().decode(plainBytes));
         if (typeof data.scannedUntil === 'number' && data.scannedUntil > 0 && data.ownedNotesByLeaf) {
           state.scannedUntil = data.scannedUntil;
           state.lastHeight = data.lastHeight || 0;
@@ -2691,14 +2772,24 @@
         const key = await deriveScanCacheCryptoKey(state.wallet.seed_hex);
         if (!key) return;
         const iv = crypto.getRandomValues(new Uint8Array(12));
-        const payload = JSON.stringify({
+        let plainBytes = new TextEncoder().encode(JSON.stringify({
           scannedUntil: state.scannedUntil,
           lastHeight: state.lastHeight,
           ownedNotesByLeaf: state.ownedNotesByLeaf,
-        });
-        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(payload));
+        }));
+        let compressed = false;
+        if (typeof CompressionStream !== 'undefined' && plainBytes.length > 65536) {
+          const cs = new CompressionStream('gzip');
+          const gzStream = new Blob([plainBytes]).stream().pipeThrough(cs);
+          plainBytes = new Uint8Array(await new Response(gzStream).arrayBuffer());
+          compressed = true;
+        }
+        // Stay comfortably within browser 5 MB localStorage quota (~3.3 MB raw -> ~4.4 MB base64).
+        if (plainBytes.length > 3_200_000) return;
+        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plainBytes);
         localStorage.setItem(scanCacheStorageKey(), JSON.stringify({
           v: 1,
+          gz: compressed,
           rpc: state.rpcUrl,
           iv: b64Encode(iv),
           ct: b64Encode(new Uint8Array(ct)),
@@ -2877,7 +2968,7 @@
           for (let off = 0; off < items.length; off += WASM_SCAN_SLICE_SIZE) {
             if (myToken !== state.syncCancelToken || !state.wallet) return;
             const slice = items.slice(off, off + WASM_SCAN_SLICE_SIZE);
-            const scan = wasmCall('scanOutputs', state.wallet.seed_hex, JSON.stringify(slice));
+            const scan = await wasmCallAsync('scanOutputs', state.wallet.seed_hex, JSON.stringify(slice));
             for (const n of (scan.notes || [])) {
               state.ownedNotesByLeaf[n.leaf_index] = n;
             }
@@ -2905,11 +2996,6 @@
           state.scannedUntil = Math.max(state.scannedUntil, since);
           state.lastHeight = height;
 
-          pagesSinceSave++;
-          if (!state.ephemeral && pagesSinceSave >= 4) {
-            pagesSinceSave = 0;
-            await saveEncryptedScanCache();
-          }
           if (!page.hasMore) break;
         }
 
@@ -3103,7 +3189,7 @@
 
           for (let off = 0; off < items.length; off += WASM_SCAN_SLICE_SIZE) {
             const slice = items.slice(off, off + WASM_SCAN_SLICE_SIZE);
-            const res = wasmCall('auditWithViewingKey', vk, JSON.stringify(slice));
+            const res = await wasmCallAsync('auditWithViewingKey', vk, JSON.stringify(slice));
             if (!ownerPK && res.owner_pk) ownerPK = res.owner_pk;
             totalScanned += slice.length;
             totalAtomic += (res.total_atomic || 0);
@@ -3236,9 +3322,17 @@
       }
     }
 
+    const MAX_BROWSER_SPEND_NOTES = 16;
+
     function fillMaxSend() {
-      const maxAtomic = Math.max(0, state.balanceAtomic - state.minTxFee);
+      const sorted = state.unspentNotes.slice().sort((a, b) => b.value_atomic - a.value_atomic);
+      const capped = sorted.slice(0, MAX_BROWSER_SPEND_NOTES);
+      const sumAtomic = capped.reduce((acc, n) => acc + n.value_atomic, 0);
+      const maxAtomic = Math.max(0, sumAtomic - state.minTxFee);
       document.getElementById('send-amount').value = (maxAtomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+      if (sorted.length > MAX_BROWSER_SPEND_NOTES) {
+        showToast(`Filled max single-tx amount across your ${MAX_BROWSER_SPEND_NOTES} largest shielded notes (${formatQTP(maxAtomic)}).`);
+      }
     }
 
     async function fetchConsistentMerklePaths(base, notes) {
@@ -3311,13 +3405,13 @@
           sum += n.value_atomic;
           if (sum >= needed) break;
         }
+        if (selected.length > MAX_BROWSER_SPEND_NOTES) {
+          const maxCapSum = sorted.slice(0, MAX_BROWSER_SPEND_NOTES).reduce((a, n) => a + n.value_atomic, 0);
+          throw new Error(`This send requires ${selected.length} separate shielded notes (browser single-tx max is ${MAX_BROWSER_SPEND_NOTES} notes = ${formatQTP(Math.max(0, maxCapSum - state.minTxFee))}). Please send a smaller amount per transaction.`);
+        }
 
         const base = state.rpcUrl.replace(/\/+$/, '');
         const lightBundle = await fetchConsistentMerklePaths(base, selected);
-
-        btn.innerHTML = '<span class="spinner"></span> Step 2/3: Proving 128-bit Goldilocks zk-STARK in WASM…';
-        // Yield 60ms so browser paints the proving status before heavy WASM STARK computation
-        await new Promise(r => setTimeout(r, 60));
 
         let proveReq;
         if (lightBundle) {
@@ -3356,7 +3450,21 @@
             memo: memo,
           };
         }
-        const proved = wasmCall('buildAndProvePayment', JSON.stringify(proveReq));
+
+        const proveStart = performance.now();
+        const noteLabel = `${selected.length} note${selected.length > 1 ? 's' : ''}`;
+        const updateProveLabel = () => {
+          const sec = ((performance.now() - proveStart) / 1000).toFixed(1);
+          btn.innerHTML = `<span class="spinner"></span> Step 2/3: Proving 128-bit zk-STARK (${noteLabel}) in background thread… ${sec}s`;
+        };
+        updateProveLabel();
+        const proveTimer = setInterval(updateProveLabel, 150);
+        let proved;
+        try {
+          proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify(proveReq));
+        } finally {
+          clearInterval(proveTimer);
+        }
         state.lastPaymentProof = proved.payment_proof || '';
 
         btn.innerHTML = '<span class="spinner"></span> Step 3/3: Broadcasting via Dandelion++…';

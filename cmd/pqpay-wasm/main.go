@@ -51,12 +51,37 @@ func parseSeedHex(s string) ([32]byte, error) {
 	return seed, nil
 }
 
+var (
+	cachedSeedHex string
+	cachedID      *pqcrypto.Identity
+	cachedWallet  *zkpool.ZKWallet
+)
+
 func deriveFromSeedHex(s string) (*pqcrypto.Identity, error) {
-	seed, err := parseSeedHex(s)
+	trimmed := strings.TrimSpace(s)
+	if trimmed != "" && trimmed == cachedSeedHex && cachedID != nil {
+		return cachedID, nil
+	}
+	seed, err := parseSeedHex(trimmed)
 	if err != nil {
 		return nil, err
 	}
-	return pqcrypto.DeriveIdentityFromSeed(seed)
+	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	cachedSeedHex = trimmed
+	cachedID = id
+	cachedWallet = zkpool.NewZKWallet(id)
+	return id, nil
+}
+
+func walletFromSeedHex(s string) (*zkpool.ZKWallet, *pqcrypto.Identity, error) {
+	id, err := deriveFromSeedHex(s)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cachedWallet, id, nil
 }
 
 func identityPayload(id *pqcrypto.Identity) map[string]any {
@@ -237,11 +262,7 @@ func jsScanOutputs(_ js.Value, args []js.Value) any {
 	if len(args) < 2 {
 		return jsonErr(errors.New("seedHex and outputsJSON arguments required"))
 	}
-	seed, err := parseSeedHex(args[0].String())
-	if err != nil {
-		return jsonErr(err)
-	}
-	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	zw, _, err := walletFromSeedHex(args[0].String())
 	if err != nil {
 		return jsonErr(err)
 	}
@@ -250,7 +271,6 @@ func jsScanOutputs(_ js.Value, args []js.Value) any {
 		return jsonErr(err)
 	}
 
-	zw := zkpool.NewZKWallet(id)
 	notes := make([]scannedNoteDTO, 0)
 	nfs := make([]string, 0)
 	for _, rec := range outputs {
@@ -312,11 +332,7 @@ func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
 	if err := json.Unmarshal([]byte(args[0].String()), &req); err != nil {
 		return jsonErr(fmt.Errorf("parse prove request: %w", err))
 	}
-	seed, err := parseSeedHex(req.SeedHex)
-	if err != nil {
-		return jsonErr(err)
-	}
-	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
+	zw, _, err := walletFromSeedHex(req.SeedHex)
 	if err != nil {
 		return jsonErr(err)
 	}
@@ -324,7 +340,6 @@ func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(fmt.Errorf("invalid recipient address: %w", err))
 	}
-	zw := zkpool.NewZKWallet(id)
 
 	var (
 		tx           *zkpool.ZKTransaction

@@ -107,18 +107,17 @@ func (t *Transcript) SqueezeQueryIndices(tag string, count int, domainSize int) 
 	return out
 }
 
+const friPoWDomain = "pqpay.stark.fri.pow.v3|"
+
 func checkPoWDigest(state [32]byte, nonce uint64, powBits int) bool {
 	if powBits <= 0 {
 		return true
 	}
-	var buf [32 + 8]byte
-	copy(buf[0:32], state[:])
-	binary.LittleEndian.PutUint64(buf[32:40], nonce)
-	h := sha3.New256()
-	h.Write([]byte("pqpay.stark.fri.pow.v3|"))
-	h.Write(buf[:])
-	var digest [32]byte
-	h.Sum(digest[:0])
+	var msg [len(friPoWDomain) + 32 + 8]byte
+	copy(msg[0:], friPoWDomain)
+	copy(msg[len(friPoWDomain):len(friPoWDomain)+32], state[:])
+	binary.LittleEndian.PutUint64(msg[len(friPoWDomain)+32:], nonce)
+	digest := sha3.Sum256(msg[:])
 	return bits.LeadingZeros64(binary.BigEndian.Uint64(digest[0:8])) >= powBits
 }
 
@@ -130,29 +129,37 @@ func (t *Transcript) GrindPoW(powBits int) uint64 {
 	}
 	state := t.state
 	workers := runtime.NumCPU()
-	if workers < 1 {
-		workers = 1
-	}
-	var found atomic.Bool
-	var winner atomic.Uint64
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func(start uint64) {
-			defer wg.Done()
-			step := uint64(workers)
-			for n := start; !found.Load(); n += step {
-				if checkPoWDigest(state, n, powBits) {
-					if found.CompareAndSwap(false, true) {
-						winner.Store(n)
-					}
-					return
-				}
+	var nonce uint64
+	if workers <= 1 {
+		// Direct zero-goroutine fast path (ideal for single-threaded GOOS=js GOARCH=wasm).
+		for n := uint64(0); ; n++ {
+			if checkPoWDigest(state, n, powBits) {
+				nonce = n
+				break
 			}
-		}(uint64(w))
+		}
+	} else {
+		var found atomic.Bool
+		var winner atomic.Uint64
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func(start uint64) {
+				defer wg.Done()
+				step := uint64(workers)
+				for n := start; !found.Load(); n += step {
+					if checkPoWDigest(state, n, powBits) {
+						if found.CompareAndSwap(false, true) {
+							winner.Store(n)
+						}
+						return
+					}
+				}
+			}(uint64(w))
+		}
+		wg.Wait()
+		nonce = winner.Load()
 	}
-	wg.Wait()
-	nonce := winner.Load()
 	var nb [8]byte
 	binary.LittleEndian.PutUint64(nb[:], nonce)
 	t.Absorb("fri.pow.nonce", nb[:])

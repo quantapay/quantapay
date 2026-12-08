@@ -44,7 +44,7 @@ jobs:
         env:
           TZ: UTC
         run: |
-          (cd wallet-web && zip -q -X ../dist/quantapay-wallet-web.zip index.html quantapay-wallet.wasm wasm_exec.js favicon.svg _headers quantapay-wallet-offline.html SHA256SUMS.txt)
+          (cd wallet-web && zip -q -X ../dist/quantapay-wallet-web.zip index.html quantapay-wallet.wasm wasm_exec.js wallet-worker.js favicon.svg _headers quantapay-wallet-offline.html SHA256SUMS.txt)
           (cd dist && LC_ALL=C sha256sum pqpay* quantapay-wallet* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
