@@ -36,9 +36,10 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/blocks", withPublicCORS(d.handleBlocks))
 	mux.HandleFunc("/api/proposals", withPublicCORS(d.handleProposals))
 
-	// Public cold-wallet / web-wallet light-client endpoints (encrypted outputs, compact scan, Merkle paths, payment proofs & zk-STARK broadcast).
+	// Public cold-wallet / web-wallet light-client endpoints (encrypted outputs, compact scan, Merkle paths, payment proofs, real-time SSE & zk-STARK broadcast).
 	mux.HandleFunc("/api/outputs", withPublicCORS(d.handleOutputs))
 	mux.HandleFunc("/api/outputs/compact", withPublicCORS(d.handleCompactOutputs))
+	mux.HandleFunc("/api/events", withPublicCORS(d.handleEvents))
 	mux.HandleFunc("/api/merkle/path", withPublicCORS(d.handleMerklePath))
 	mux.HandleFunc("/api/proof/verify", withPublicCORS(d.handleVerifyPaymentProof))
 	mux.HandleFunc("/api/nullifiers/check", withPublicCORS(d.handleCheckNullifiers))
@@ -226,6 +227,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"block_interval_ms":    d.cfg.BlockInterval.Milliseconds(),
 		"fast_block_delay_ms":  d.cfg.FastBlockDelay.Milliseconds(),
 		"event_driven_bft":     true,
+		"sse_enabled":          true,
+		"sse_clients":          d.events.ClientCount(),
 		"mempool_size":         memSize,
 		"validator":            d.cfg.Validator || selfInRoster,
 		"validator_id":         selfValID,
