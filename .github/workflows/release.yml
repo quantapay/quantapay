@@ -32,12 +32,16 @@ jobs:
         env:
           TZ: UTC
         run: |
-          make release
+          VERSION="dev"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${VERSION}" make release
           # Verify bit-for-bit determinism by rebuilding pqpayd-linux-amd64 into a temp file and comparing SHA-256!
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /tmp/pqpayd-check ./cmd/pqpayd
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X pqpay/pkg/buildinfo.Version=${VERSION}" -o /tmp/pqpayd-check ./cmd/pqpayd
           H1=$(sha256sum dist/pqpayd-linux-amd64 | awk '{print $1}')
           H2=$(sha256sum /tmp/pqpayd-check | awk '{print $1}')
-          echo "Reproducibility check: $H1 == $H2"
+          echo "Reproducibility check (version=${VERSION}): $H1 == $H2"
           test "$H1" = "$H2"
 
       - name: Package wallet-web static bundle & optional ML-DSA-87 release manifest

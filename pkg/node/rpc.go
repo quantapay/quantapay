@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"pqpay/pkg/buildinfo"
 	"pqpay/pkg/governance"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
@@ -204,6 +205,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"brand":                "QuantaPay",
 		"ticker":               monetary.Ticker,
+		"node_version":         buildinfo.Version,
 		"height":               d.pool.Height(),
 		"state_root":           d.pool.Root().Hex(),
 		"total_minted":         d.pool.TotalMinted(),
@@ -253,6 +255,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"storage":              d.store.Stats(),
 		"disk_kv":              d.pool.DiskKVStats(),
 		"epoch_rewards":        d.pool.EpochRewardStats(),
+		"block_aggregation":    d.pool.BlockAggStats(d.cfg.MaxBlockTxs),
+		"fleet_upgrade":        d.FleetUpgradeStatus(),
 		"auth_required":        d.cfg.APIToken != "",
 		"faucet_enabled":       d.faucet.enabled(),
 		"faucet_amount_qtp":    d.faucet.amountQTP,
@@ -271,30 +275,38 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	blocks := d.pool.RecentBlocks(20)
 	type blockDTO struct {
-		Height        uint64 `json:"height"`
-		Round         uint64 `json:"round"`
-		Timestamp     string `json:"timestamp"`
-		NewRoot       string `json:"new_root"`
-		Proposer      string `json:"proposer"`
-		QuorumVotes   int    `json:"quorum_votes"`
-		TxCount       int    `json:"tx_count"`
-		ValidatorPay  string `json:"validator_pay"`
-		FounderPay    string `json:"founder_pay"`
-		PrivacyStatus string `json:"privacy_status"`
+		Height             uint64 `json:"height"`
+		Round              uint64 `json:"round"`
+		Timestamp          string `json:"timestamp"`
+		NewRoot            string `json:"new_root"`
+		Proposer           string `json:"proposer"`
+		QuorumVotes        int    `json:"quorum_votes"`
+		TxCount            int    `json:"tx_count"`
+		ValidatorPay       string `json:"validator_pay"`
+		FounderPay         string `json:"founder_pay"`
+		WitnessRoot        string `json:"witness_root,omitempty"`
+		BlockAggProofBytes int    `json:"block_agg_proof_bytes,omitempty"`
+		PrivacyStatus      string `json:"privacy_status"`
 	}
 	out := make([]blockDTO, 0, len(blocks))
 	for _, b := range blocks {
+		witRoot := ""
+		if !b.WitnessRoot.IsZero() {
+			witRoot = b.WitnessRoot.Short()
+		}
 		out = append(out, blockDTO{
-			Height:        b.Height,
-			Round:         b.Round,
-			Timestamp:     time.Unix(b.TimestampUnix, 0).UTC().Format(time.RFC3339),
-			NewRoot:       b.NewRoot.Short(),
-			Proposer:      b.ProposerPKHash.Short(),
-			QuorumVotes:   len(b.QuorumCert),
-			TxCount:       len(b.Txs),
-			ValidatorPay:  monetary.FormatQTP(b.ValidatorPay),
-			FounderPay:    monetary.FormatQTP(b.FounderPay),
-			PrivacyStatus: "Amounts/Senders/Leaves HIDDEN (Goldilocks zk-STARK)",
+			Height:             b.Height,
+			Round:              b.Round,
+			Timestamp:          time.Unix(b.TimestampUnix, 0).UTC().Format(time.RFC3339),
+			NewRoot:            b.NewRoot.Short(),
+			Proposer:           b.ProposerPKHash.Short(),
+			QuorumVotes:        len(b.QuorumCert),
+			TxCount:            len(b.Txs),
+			ValidatorPay:       monetary.FormatQTP(b.ValidatorPay),
+			FounderPay:         monetary.FormatQTP(b.FounderPay),
+			WitnessRoot:        witRoot,
+			BlockAggProofBytes: len(b.BlockAggProof),
+			PrivacyStatus:      "Amounts/Senders/Leaves HIDDEN (Goldilocks zk-STARK)",
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"blocks": out})

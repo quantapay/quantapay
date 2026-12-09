@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"pqpay/pkg/buildinfo"
 	"pqpay/pkg/consensus"
 	"pqpay/pkg/ledger"
 	"pqpay/pkg/pqcrypto"
@@ -91,11 +92,12 @@ type Envelope struct {
 // PeerAuthMessage cryptographically binds a node's ML-DSA-87 peer identity and ML-DSA-65
 // validator identity to the PQ TLS 1.3 channel (preventing HotStuff validator-ID spoofing).
 type PeerAuthMessage struct {
-	PeerID       pqcrypto.Hash               `json:"peer_id"`
-	Validator    pqcrypto.Hash               `json:"validator_id"`
-	Sig          *pqcrypto.SignatureEnvelope `json:"sig"`
-	ValidatorSig *pqcrypto.SignatureEnvelope `json:"validator_sig,omitempty"`
-	Capabilities uint32                      `json:"caps,omitempty"`
+	PeerID          pqcrypto.Hash               `json:"peer_id"`
+	Validator       pqcrypto.Hash               `json:"validator_id"`
+	Sig             *pqcrypto.SignatureEnvelope `json:"sig"`
+	ValidatorSig    *pqcrypto.SignatureEnvelope `json:"validator_sig,omitempty"`
+	Capabilities    uint32                      `json:"caps,omitempty"`
+	SoftwareVersion string                      `json:"software_version,omitempty"`
 }
 
 // Handlers receives validated network events from connected peers.
@@ -127,15 +129,16 @@ type Handlers struct {
 }
 
 type peerConn struct {
-	id             pqcrypto.Hash
-	validatorID    pqcrypto.Hash
-	addr           string
-	conn           *tls.Conn
-	writeMu        sync.Mutex
-	curveID        tls.CurveID
-	binaryWire     bool
-	compactBlocks  bool
-	hotstuffLinear bool
+	id              pqcrypto.Hash
+	validatorID     pqcrypto.Hash
+	addr            string
+	conn            *tls.Conn
+	writeMu         sync.Mutex
+	curveID         tls.CurveID
+	binaryWire      bool
+	compactBlocks   bool
+	hotstuffLinear  bool
+	softwareVersion string
 }
 
 func (p *peerConn) send(env *Envelope) error {
@@ -416,11 +419,12 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		return fmt.Errorf("sign validator auth: %w", err)
 	}
 	authPayload, err := json.Marshal(&PeerAuthMessage{
-		PeerID:       n.peerID,
-		Validator:    n.validatorID,
-		Sig:          sig,
-		ValidatorSig: valSig,
-		Capabilities: LocalCapabilities,
+		PeerID:          n.peerID,
+		Validator:       n.validatorID,
+		Sig:             sig,
+		ValidatorSig:    valSig,
+		Capabilities:    LocalCapabilities,
+		SoftwareVersion: buildinfo.Version,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -501,6 +505,7 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	pc.binaryWire = (remoteAuth.Capabilities & CapBinaryWire) != 0
 	pc.compactBlocks = (remoteAuth.Capabilities & CapCompactBlocks) != 0
 	pc.hotstuffLinear = validatorAuthed && (remoteAuth.Capabilities&CapHotStuffLinear) != 0
+	pc.softwareVersion = sanitizePeerVersion(remoteAuth.SoftwareVersion)
 	_ = conn.SetReadDeadline(time.Time{})
 
 	n.mu.Lock()
@@ -1393,6 +1398,63 @@ func (n *Node) markVoteSeen(id pqcrypto.Hash) bool {
 	}
 	n.seenVotes[id] = struct{}{}
 	return true
+}
+
+func sanitizePeerVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "<=v0.13.0"
+	}
+	if len(v) > 64 {
+		v = v[:64]
+	}
+	clean := make([]byte, 0, len(v))
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if c >= 0x21 && c <= 0x7E {
+			clean = append(clean, c)
+		}
+	}
+	if len(clean) == 0 {
+		return "<=v0.13.0"
+	}
+	return string(clean)
+}
+
+// ValidatorPeerVersions returns a map of cryptographically authenticated ML-DSA-65 ValidatorID
+// to reported binary SoftwareVersion across all currently connected validator peers.
+func (n *Node) ValidatorPeerVersions() map[pqcrypto.Hash]string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	out := make(map[pqcrypto.Hash]string, len(n.peersByValidator))
+	for vid, p := range n.peersByValidator {
+		if p != nil {
+			ver := p.softwareVersion
+			if ver == "" {
+				ver = "<=v0.13.0"
+			}
+			out[vid] = ver
+		}
+	}
+	return out
+}
+
+// AllPeerVersionCounts returns a software version histogram across all connected P2P peers.
+func (n *Node) AllPeerVersionCounts() map[string]int {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	counts := make(map[string]int)
+	for _, p := range n.peers {
+		if p == nil {
+			continue
+		}
+		ver := p.softwareVersion
+		if ver == "" {
+			ver = "<=v0.13.0"
+		}
+		counts[ver]++
+	}
+	return counts
 }
 
 // Close shuts down the listener and all active peer connections cleanly.
