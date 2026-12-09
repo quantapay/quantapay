@@ -3591,6 +3591,7 @@
         }
         if (!resp.ok) throw new Error(`RPC /api/outputs/compact returned HTTP ${resp.status}`);
         const page = await resp.json();
+        if (page.chain_id) state.chainId = page.chain_id;
         return {
           items: Array.isArray(page.compact_outputs) ? page.compact_outputs : [],
           nextSince: page.next_since || since,
@@ -3604,6 +3605,7 @@
       const resp = await rpcFetch(`/api/outputs?since=${since}&limit=500`);
       if (!resp.ok) throw new Error(`RPC /api/outputs returned HTTP ${resp.status}`);
       const page = await resp.json();
+      if (page.chain_id) state.chainId = page.chain_id;
       return {
         items: Array.isArray(page.outputs) ? page.outputs : [],
         nextSince: page.next_since || since,
@@ -3620,6 +3622,7 @@
       const stResp = await rpcFetch(`/api/status`);
       if (!stResp.ok) return null;
       const st = await stResp.json();
+      if (st.chain_id) state.chainId = st.chain_id;
       const tipH = st.height || 0;
       const minFee = st.min_tx_fee > 0 ? st.min_tx_fee : 10000;
       if (tipH === 0) {
@@ -5375,6 +5378,7 @@
               let proveReq;
               if (lightBundle) {
                 proveReq = {
+                  chain_id: state.chainId || '',
                   seed_hex: state.wallet.seed_hex,
                   height: state.lastHeight,
                   state_root: lightBundle.anchorRoot,
@@ -5393,6 +5397,7 @@
                 while (true) {
                   const resp = await rpcFetch(`/api/outputs?since=${s}&limit=1000`);
                   const page = await resp.json();
+                  if (page.chain_id) state.chainId = page.chain_id;
                   if (Array.isArray(page.outputs)) fullOutputs.push(...page.outputs);
                   h = page.height || h;
                   r = page.state_root || r;
@@ -5401,6 +5406,7 @@
                 }
                 if (!state.wallet) return;
                 proveReq = {
+                  chain_id: state.chainId || '',
                   seed_hex: state.wallet.seed_hex,
                   height: h,
                   state_root: r,
@@ -5665,6 +5671,7 @@
                 if (!lightBundle) throw new Error('Consolidation requires a v0.10+ RPC node supporting /api/merkle/path');
 
                 const proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify({
+                  chain_id: state.chainId || '',
                   seed_hex: state.wallet.seed_hex,
                   height: state.lastHeight,
                   state_root: lightBundle.anchorRoot,

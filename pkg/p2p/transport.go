@@ -99,6 +99,7 @@ type PeerAuthMessage struct {
 	ValidatorSig    *pqcrypto.SignatureEnvelope `json:"validator_sig,omitempty"`
 	Capabilities    uint32                      `json:"caps,omitempty"`
 	SoftwareVersion string                      `json:"software_version,omitempty"`
+	ChainID         string                      `json:"chain_id,omitempty"`
 }
 
 // Handlers receives validated network events from connected peers.
@@ -222,6 +223,7 @@ type Node struct {
 	stemProbPct   int // 0..100 probability of continuing stem phase
 	socks5Proxy   string
 	socks5All     bool
+	chainID       string
 	closed        bool
 	stopCh      chan struct{}
 	wg          sync.WaitGroup
@@ -313,6 +315,31 @@ func (n *Node) NegotiatedCurves() []tls.CurveID {
 		out = append(out, p.curveID)
 	}
 	return out
+}
+
+// SetChainID pins the P2P network identifier (e.g. "quantapay-mainnet-1" or "quantapay-testnet-1").
+// Strict non-testnet networks (Mainnet) cryptographically bind ChainID into the PQ TLS 1.3
+// PeerAuth digest and reject any peer whose ChainID does not match exactly. Testnet retains
+// backward compatibility with legacy peers omitting ChainID while rejecting Mainnet/foreign peers.
+func (n *Node) SetChainID(id string) {
+	n.mu.Lock()
+	n.chainID = strings.TrimSpace(id)
+	n.mu.Unlock()
+}
+
+// ChainID returns the configured P2P network identifier (defaults to zkpool.TestnetChainID).
+func (n *Node) ChainID() string {
+	n.mu.RLock()
+	id := n.chainID
+	n.mu.RUnlock()
+	if id == "" {
+		return zkpool.TestnetChainID
+	}
+	return id
+}
+
+func (n *Node) isStrictChainID(id string) bool {
+	return id != "" && id != zkpool.TestnetChainID
 }
 
 // SetChaosDropFilter installs an optional inbound message drop filter for Phase 11.3
@@ -417,9 +444,17 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		return fmt.Errorf("export TLS keying material: %w", err)
 	}
 
-	// Sign channel binding + our PeerID + ValidatorID with ML-DSA-87 AND ML-DSA-65
-	// so no Sybil peer can ever spoof another validator's ID in HotStuff unicast routing.
-	authDigest := pqcrypto.HashDomain("pqpay.peer.auth.v1", ekm, n.peerID[:], n.validatorID[:])
+	localChain := n.ChainID()
+	strictChain := n.isStrictChainID(localChain)
+
+	// Sign channel binding + our PeerID + ValidatorID (and ChainID on strict networks like Mainnet)
+	// with ML-DSA-87 AND ML-DSA-65 so no Sybil or cross-network peer can connect or spoof a validator.
+	var authDigest pqcrypto.Hash
+	if strictChain {
+		authDigest = pqcrypto.HashDomain("pqpay.peer.auth.v2", ekm, n.peerID[:], n.validatorID[:], []byte(localChain))
+	} else {
+		authDigest = pqcrypto.HashDomain("pqpay.peer.auth.v1", ekm, n.peerID[:], n.validatorID[:])
+	}
 	sig, err := pqcrypto.SignMessage(n.id.SpendKey, pqcrypto.CtxPeerAuth, authDigest[:])
 	if err != nil {
 		_ = conn.Close()
@@ -437,6 +472,7 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		ValidatorSig:    valSig,
 		Capabilities:    LocalCapabilities,
 		SoftwareVersion: buildinfo.Version,
+		ChainID:         localChain,
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -488,7 +524,23 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		_ = conn.Close()
 		return errors.New("peer auth pubkey hash mismatch")
 	}
-	expectedDigest := pqcrypto.HashDomain("pqpay.peer.auth.v1", ekm, remoteAuth.PeerID[:], remoteAuth.Validator[:])
+	// Enforce strict cross-network ChainID isolation before accepting any P2P messages!
+	remoteChain := strings.TrimSpace(remoteAuth.ChainID)
+	if strictChain {
+		if remoteChain != localChain {
+			_ = conn.Close()
+			return fmt.Errorf("peer chain_id mismatch: got %q, want %q", remoteChain, localChain)
+		}
+	} else if remoteChain != "" && remoteChain != zkpool.TestnetChainID {
+		_ = conn.Close()
+		return fmt.Errorf("foreign chain_id %q rejected on %s", remoteChain, zkpool.TestnetChainID)
+	}
+	var expectedDigest pqcrypto.Hash
+	if strictChain {
+		expectedDigest = pqcrypto.HashDomain("pqpay.peer.auth.v2", ekm, remoteAuth.PeerID[:], remoteAuth.Validator[:], []byte(localChain))
+	} else {
+		expectedDigest = pqcrypto.HashDomain("pqpay.peer.auth.v1", ekm, remoteAuth.PeerID[:], remoteAuth.Validator[:])
+	}
 	if err := pqcrypto.VerifyMessage(remoteAuth.Sig, pqcrypto.CtxPeerAuth, expectedDigest[:]); err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("peer ML-DSA-87 auth failed: %w", err)

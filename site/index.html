@@ -357,6 +357,70 @@
           <span class="spec-pill">Crypto-Agility Registry · Zero Hard Forks</span>
         </div>
       </div>
+
+      <div style="margin-top:42px;">
+        <h3 style="margin:0 0 12px;font-size:20px;letter-spacing:-0.02em;">Protocol Comparison at a Glance</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Property</th>
+                <th>QuantaPay (QTP)</th>
+                <th>Bitcoin (BTC)</th>
+                <th>Monero (XMR)</th>
+                <th>Zcash (ZEC)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Quantum Resistance</strong></td>
+                <td class="ok">100% NIST PQ (ML-DSA / ML-KEM / Hash STARK)</td>
+                <td>ECDSA / Schnorr (Shor-vulnerable)</td>
+                <td>Ed25519 RingCT (Shor-vulnerable)</td>
+                <td>EC / Halo2 Curves (Shor-vulnerable)</td>
+              </tr>
+              <tr>
+                <td><strong>Default Privacy</strong></td>
+                <td class="ok">100% Mandatory Shielded Pool</td>
+                <td>Transparent UTXO Ledger</td>
+                <td>Mandatory Ring Signatures</td>
+                <td>Opt-in Shielded + Transparent</td>
+              </tr>
+              <tr>
+                <td><strong>ZK Trusted Setup</strong></td>
+                <td class="ok">None (Pure Hash Goldilocks STARK v4)</td>
+                <td>N/A</td>
+                <td>None (Bulletproofs+)</td>
+                <td>None on Orchard (Legacy Sprout/Sapling had ceremonies)</td>
+              </tr>
+              <tr>
+                <td><strong>Finality &amp; Browser UX</strong></td>
+                <td class="ok">~3s BFT Finality · ~0.88s WASM · POS &amp; L1 Subs</td>
+                <td>~10–60 min PoW</td>
+                <td>~20 min (10 confs)</td>
+                <td>~75s–12 min PoW</td>
+              </tr>
+              <tr>
+                <td><strong>Hard Supply Cap</strong></td>
+                <td class="ok">21,000,000 QTP · 0% Pre-mine (Immutable)</td>
+                <td>21,000,000 BTC · 0% Pre-mine</td>
+                <td>Tail Emission (0.6 XMR/blk forever)</td>
+                <td>21,000,000 ZEC · Dev Fund</td>
+              </tr>
+              <tr>
+                <td><strong>Auditability &amp; Crypto-Agility</strong></td>
+                <td class="ok">0 External Go Deps · Python Verifier · Forkless SLH-DSA/Hybrid Ready</td>
+                <td>C++ Core · Soft/Hard Forks</td>
+                <td>C++ + External Libs · Hard Forks</td>
+                <td>Rust + Complex Stack · Network Upgrades</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="disclaimer" style="margin-top:16px;background:rgba(56,189,248,0.06);border-color:rgba(56,189,248,0.24);color:#bae6fd;">
+          <strong>Cold-Storage Security Best Practice:</strong> The hosted <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">Web Wallet</a> runs 100% client-side Go-WASM with zero server key custody and Multi-Sentry <code>StateRoot</code> checks, ideal for everyday testing and spending. For large holdings, always use the SHA-256 verified air-gapped <code>quantapay-wallet-offline.html</code> or the deterministic standalone CLI (<code>pqpay wallet</code>) with <code>2-of-3</code> quantum-safe Shamir recovery shares.
+        </div>
+      </div>
     </div>
   </section>
 

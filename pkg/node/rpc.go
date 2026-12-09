@@ -104,7 +104,7 @@ func (d *Daemon) startRPC() error {
 	}
 	d.httpSrv = &http.Server{
 		Addr:              ln.Addr().String(),
-		Handler:           withSecurityHeaders(mux),
+		Handler:           withSecurityHeaders(d.rpcLimiter.Middleware(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -222,6 +222,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"brand":                "QuantaPay",
 		"ticker":               monetary.Ticker,
+		"chain_id":             d.pool.EffectiveChainID(),
+		"genesis_time_unix":    d.cfg.GenesisTimeUnix,
 		"node_version":         buildinfo.Version,
 		"height":               d.pool.Height(),
 		"state_root":           d.pool.Root().Hex(),
@@ -243,6 +245,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"zk_tree_depth":        stark.ZKTreeDepth,
 		"p2p_dos_guard":        d.net.GuardStats(),
 		"p2p_wire_stats":       d.net.WireStats(),
+		"rpc_rate_limit":       d.rpcLimiter.Stats(),
 		"block_interval_ms":    d.cfg.BlockInterval.Milliseconds(),
 		"fast_block_delay_ms":  d.cfg.FastBlockDelay.Milliseconds(),
 		"event_driven_bft":     true,
@@ -361,6 +364,7 @@ func (d *Daemon) handleOutputs(w http.ResponseWriter, r *http.Request) {
 		nextSince = page[len(page)-1].LeafIndex + 1
 	}
 	writeJSONMaybeGzip(w, r, http.StatusOK, map[string]any{
+		"chain_id":   d.pool.EffectiveChainID(),
 		"height":     d.pool.Height(),
 		"state_root": d.pool.Root().Hex(),
 		"min_tx_fee": d.EffectiveMinFee(),

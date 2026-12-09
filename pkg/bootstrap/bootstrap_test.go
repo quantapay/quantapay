@@ -53,6 +53,7 @@ func TestSafeZeroTouchBootstrapTorVisorIdempotencyAndAudit(t *testing.T) {
 	}
 	envText, _ := os.ReadFile(envPath)
 	for _, want := range []string{
+		"PQPAY_CHAIN_ID=quantapay-testnet-1",
 		"PQPAY_P2P_LISTEN=127.0.0.1:9000",
 		"PQPAY_RPC_LISTEN=127.0.0.1:8080",
 		"PQPAY_VALIDATOR_MODE=false",
@@ -185,7 +186,7 @@ func TestBootstrapSecurityGatesMainnetInjectionAndLockContention(t *testing.T) {
 		t.Fatalf("unexpected mainnet settings: %+v", mRes)
 	}
 	mEnv, _ := os.ReadFile(prefixPath(mRoot, "/etc/pqpay/pqpayd.env"))
-	for _, want := range []string{"PQPAY_MAINNET_MONETARY=true", "PQPAY_MAINNET_STAKING=true", "PQPAY_REQUIRE_BOND=true", "PQPAY_REWARD_EPOCH_BLOCKS=600", "PQPAY_WS_CHECKPOINT=" + wsAnchor} {
+	for _, want := range []string{"PQPAY_CHAIN_ID=quantapay-mainnet-1", "PQPAY_MAINNET_MONETARY=true", "PQPAY_MAINNET_STAKING=true", "PQPAY_REQUIRE_BOND=true", "PQPAY_REWARD_EPOCH_BLOCKS=600", "PQPAY_WS_CHECKPOINT=" + wsAnchor} {
 		if !strings.Contains(string(mEnv), want) {
 			t.Fatalf("mainnet pqpayd.env missing %q:\n%s", want, string(mEnv))
 		}

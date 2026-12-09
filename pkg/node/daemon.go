@@ -35,6 +35,8 @@ import (
 // Config configures a standalone pqpayd node instance (local, Docker, or OCI/GCP VM).
 type Config struct {
 	DataDir          string
+	ChainID          string // Optional network isolation ID ("quantapay-testnet-1" / "quantapay-mainnet-1"); Mainnet enforces strict P2P/tx/block replay protection
+	GenesisTimeUnix  int64  // Optional synchronized UTC Unix timestamp gating Block #1 (Fair Launch); 0 = immediate
 	P2PListen        string
 	RPCListen        string
 	Peers            []string
@@ -58,6 +60,9 @@ type Config struct {
 	TorAll                      bool                                  // If true and TorProxy is set, route ALL outbound P2P peering through Tor SOCKS5
 	OracleEpochBlocks           uint64                                // BFT 2/3 TWAP oracle epoch cadence in blocks (default 60 testnet / 600 mainnet)
 	OraclePriceMicroUSD         uint64                                // Optional validator auto-reporter QTP/USD reference price in micro-USD (0 = disabled)
+	RPCRateLimitPerSec          float64                               // Per-IP sustained HTTP RPC rate limit (default 20 req/s)
+	RPCRateLimitBurst           int                                   // Per-IP HTTP RPC burst capacity (default 60)
+	RPCRateLimitLoopback        bool                                  // If true, apply rate limit to direct loopback callers too (used by tests)
 }
 
 // Daemon is a running pqpayd node instance.
@@ -77,7 +82,8 @@ type Daemon struct {
 	oracle        *oracle.Engine
 	subscriptions *subscription.Registry
 	faucet        *faucetLimiter
-	events     *eventHub
+	rpcLimiter    *rpcRateLimiter
+	events        *eventHub
 	feeMarket  *feeMarketState
 	net        *p2p.Node
 	httpSrv    *http.Server
@@ -223,6 +229,7 @@ func Start(cfg Config) (*Daemon, error) {
 		pool = zkpool.NewZKPool(cfg.Policy, founderAddr)
 	}
 	pool.SetArchiveProofs(cfg.ArchiveProofs)
+	pool.SetChainID(cfg.ChainID)
 
 	if rtBundle == nil {
 		rtBundle = &pqruntime.RuntimeBundle{
@@ -446,6 +453,7 @@ func Start(cfg Config) (*Daemon, error) {
 		hasCheckpoint:        diskState != nil,
 		lastCheckpointHeight: baseCheckpointHeight,
 		faucet:         faucet,
+		rpcLimiter:     newRPCRateLimiter(cfg.RPCRateLimitPerSec, cfg.RPCRateLimitBurst, cfg.RPCRateLimitLoopback),
 		events:         newEventHub(),
 		feeMarket:      newFeeMarketState(oracleEng.AutoBaseFeeAtomic(host.ActiveRuntime().MinTxFee), cfg.MaxBlockTxs),
 		bft:            bft,
@@ -502,7 +510,12 @@ func Start(cfg Config) (*Daemon, error) {
 		netNode.SetSOCKS5Proxy(cfg.TorProxy, cfg.TorAll)
 		log.Printf("[pqpayd] Tor SOCKS5 P2P enabled (%s, routeAll=%v)", strings.TrimSpace(cfg.TorProxy), cfg.TorAll)
 	}
+	netNode.SetChainID(cfg.ChainID)
 	d.net = netNode
+	if cfg.GenesisTimeUnix > 0 && pool.Height() == 0 && time.Now().Unix() < cfg.GenesisTimeUnix {
+		log.Printf("[pqpayd] Fair-Launch Genesis Gate ACTIVE | ChainID=%s | Waiting until UTC %s (unix=%d)",
+			pool.EffectiveChainID(), time.Unix(cfg.GenesisTimeUnix, 0).UTC().Format(time.RFC3339), cfg.GenesisTimeUnix)
+	}
 
 	if createdKey {
 		log.Printf("[pqpayd] Generated new post-quantum identity in %s (SpendPKHash=%s, ValidatorID=%s)",
@@ -883,6 +896,10 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
 		return
 	}
+	if b.Height == 1 && d.cfg.GenesisTimeUnix > 0 && b.TimestampUnix < d.cfg.GenesisTimeUnix {
+		log.Printf("[pqpayd] Rejected premature Genesis Block #1 (ts=%d < genesis_time_unix=%d)", b.TimestampUnix, d.cfg.GenesisTimeUnix)
+		return
+	}
 	if d.bft.enabled() {
 		weights, _, _ := d.bft.snapshotWeights()
 		if err := zkpool.VerifyWeightedQuorumCert(b, weights); err != nil {
@@ -913,6 +930,10 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 			continue
 		}
 		if b.Height != d.pool.Height()+1 {
+			break
+		}
+		if b.Height == 1 && d.cfg.GenesisTimeUnix > 0 && b.TimestampUnix < d.cfg.GenesisTimeUnix {
+			log.Printf("[pqpayd] Rejected premature sync Genesis Block #1 (ts=%d < genesis_time_unix=%d)", b.TimestampUnix, d.cfg.GenesisTimeUnix)
 			break
 		}
 		if err := d.pool.ApplyReplicatedBlock(b); err != nil {
@@ -1021,6 +1042,9 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 
 // ProduceBlockNow immediately produces, broadcasts, and persists one block (used by validator loop & tests).
 func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
+	if d.pool.Height() == 0 && d.cfg.GenesisTimeUnix > 0 && time.Now().Unix() < d.cfg.GenesisTimeUnix {
+		return nil, fmt.Errorf("genesis fair-launch gate active until UTC unix %d", d.cfg.GenesisTimeUnix)
+	}
 	pending := d.drainMempool()
 	pendingOps := d.drainStateOps()
 	blk, err := d.pool.ProduceBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps)
@@ -1172,6 +1196,9 @@ func (d *Daemon) validatorLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if d.pool.Height() == 0 && d.cfg.GenesisTimeUnix > 0 && time.Now().Unix() < d.cfg.GenesisTimeUnix {
+				continue
+			}
 			blk, err := d.ProduceBlockNow()
 			if err != nil {
 				log.Printf("[pqpayd] WARN: block production error: %v", err)

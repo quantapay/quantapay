@@ -1,0 +1,50 @@
+# QuantaPay 1-Command Turnkey Merchant Checkout & Webhook Stack
+#
+# Architecture (Zero Spend Key Custody):
+#   - Uses ONLY your read-only Viewing Key (qtpvk1...) — mathematically impossible
+#     to spend funds even if the merchant server is compromised!
+#   - Streams encrypted outputs from a QuantaPay Sentry/Full Node (optional Tor SOCKS5)
+#     and emits Stripe-compatible HMAC-SHA3-256 webhooks (X-QuantaPay-Signature) on
+#     payment.confirmed events.
+#
+# Quick Start:
+#   1. Export your read-only viewing key offline:
+#        pqpay wallet viewkey --file=cold-wallet.json
+#   2. Copy .env.example -> .env and set PQPAY_SCAN_VIEW_KEYS, WEBHOOK_URL, WEBHOOK_SECRET
+#   3. Run:
+#        docker compose -f deploy/merchant/docker-compose.yml up -d --build
+#
+services:
+  pqpay-scan-server:
+    build:
+      context: ../..
+      dockerfile: deploy/validator/Dockerfile.validator
+      args:
+        VERSION: ${PQPAY_VERSION:-v0.22.0-testnet}
+    container_name: pqpay-merchant-scan
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/pqpay", "scan-server"]
+    command:
+      - "--listen=0.0.0.0:8090"
+      - "--data-dir=/var/lib/pqpay"
+      - "--allow-public-register=false"
+    environment:
+      PQPAY_SCAN_RPC: ${PQPAY_SCAN_RPC:-https://explorer.quantapay.org}
+      PQPAY_SCAN_VIEW_KEYS: ${PQPAY_SCAN_VIEW_KEYS:?Set your read-only qtpvk1... Viewing Key}
+      PQPAY_SCAN_API_TOKEN: ${PQPAY_SCAN_API_TOKEN:?Set a strong random 32-byte hex admin token}
+      PQPAY_SCAN_WEBHOOK_URL: ${PQPAY_SCAN_WEBHOOK_URL:-}
+      PQPAY_SCAN_WEBHOOK_SECRET: ${PQPAY_SCAN_WEBHOOK_SECRET:-}
+      PQPAY_SCAN_TOR_PROXY: ${PQPAY_SCAN_TOR_PROXY:-}
+    ports:
+      # Bind strictly to localhost; proxy via Caddy/Nginx if browser wallets also query Turbo Sync.
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - merchant-scan-data:/var/lib/pqpay
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  merchant-scan-data:

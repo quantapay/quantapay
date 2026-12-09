@@ -322,6 +322,12 @@ func (d *Daemon) bftLoop(ctx context.Context) {
 
 func (d *Daemon) bftTick() {
 	curHeight := d.pool.Height()
+	if curHeight == 0 && d.cfg.GenesisTimeUnix > 0 && time.Now().Unix() < d.cfg.GenesisTimeUnix {
+		d.bft.mu.Lock()
+		d.bft.heightEnteredAt = time.Now()
+		d.bft.mu.Unlock()
+		return
+	}
 	nextHeight := curHeight + 1
 	hasPending := d.mempoolSize() > 0 || d.stateOpPoolSize() > 0
 
@@ -482,6 +488,11 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 	}
 	if b.Height > cur+1 {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
+		return
+	}
+	if b.Height == 1 && d.cfg.GenesisTimeUnix > 0 && b.TimestampUnix < d.cfg.GenesisTimeUnix {
+		log.Printf("[pqpayd] BFT rejected premature Genesis Block #1 proposal (ts=%d < genesis_time_unix=%d)",
+			b.TimestampUnix, d.cfg.GenesisTimeUnix)
 		return
 	}
 	d.bft.mu.Lock()
