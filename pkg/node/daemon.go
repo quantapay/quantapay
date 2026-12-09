@@ -133,6 +133,16 @@ func Start(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := store.AcquireExclusiveKeyLock(); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	startedOK := false
+	defer func() {
+		if !startedOK {
+			_ = store.Close()
+		}
+	}()
 	id, createdKey, err := store.LoadOrCreateIdentity()
 	if err != nil {
 		return nil, err
@@ -482,6 +492,7 @@ func Start(cfg Config) (*Daemon, error) {
 		go d.validatorLoop(ctx)
 	}
 
+	startedOK = true
 	return d, nil
 }
 

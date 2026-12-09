@@ -29,11 +29,12 @@ const (
 	MaxMemoSize = 128
 
 	// Signature domain-separation contexts (FIPS 204 ML-DSA context strings).
-	CtxSpendAuth    = "pqpay.spend.v1"
-	CtxAssetMint    = "pqpay.mint.v1"
-	CtxBlockVote    = "pqpay.vote.v1"
-	CtxBlockPropose = "pqpay.block.v1"
-	CtxPeerAuth     = "pqpay.peer.v1"
+	CtxSpendAuth     = "pqpay.spend.v1"
+	CtxAssetMint     = "pqpay.mint.v1"
+	CtxBlockVote     = "pqpay.vote.v1"
+	CtxBlockPropose  = "pqpay.block.v1"
+	CtxPeerAuth      = "pqpay.peer.v1"
+	CtxReleaseAttest = "pqpay.release.v1"
 )
 
 // SigAlgorithmID versions signature algorithms for Phase 3 crypto-agility.

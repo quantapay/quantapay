@@ -1,0 +1,21 @@
+# Immutable Infrastructure Container for QuantaPay (QTP) Validator / Sentry Nodes
+# Zero OS, zero shell, zero package manager, bit-for-bit reproducible static Go binary.
+# Persistent data (/var/lib/pqpay with exclusive node.key.lock) MUST be mounted externally.
+FROM golang:1.27-alpine AS builder
+WORKDIR /src
+COPY go.mod ./
+COPY . .
+ENV TZ=UTC CGO_ENABLED=0
+RUN go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/pqpayd ./cmd/pqpayd && \
+    go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/pqpay ./cmd/pqpay && \
+    go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/pqpay-visor ./cmd/pqpay-visor
+
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /out/pqpayd /usr/local/bin/pqpayd
+COPY --from=builder /out/pqpay /usr/local/bin/pqpay
+COPY --from=builder /out/pqpay-visor /usr/local/bin/pqpay-visor
+VOLUME ["/var/lib/pqpay"]
+EXPOSE 9000 8080
+ENTRYPOINT ["/usr/local/bin/pqpayd"]
+CMD ["--data-dir=/var/lib/pqpay"]

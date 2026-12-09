@@ -64,6 +64,7 @@ type Store struct {
 	dir string
 
 	mu              sync.Mutex
+	lockFile        *os.File
 	walFile         *os.File
 	walBytes        int64
 	walEntries      uint64
@@ -88,16 +89,21 @@ func Open(dataDir string) (*Store, error) {
 	return s, nil
 }
 
-// Close flushes and closes any open WAL file handle.
+// Close flushes and closes any open WAL file handle and releases node.key.lock.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var firstErr error
 	if s.walFile != nil {
-		err := s.walFile.Close()
+		if err := s.walFile.Close(); err != nil {
+			firstErr = err
+		}
 		s.walFile = nil
-		return err
 	}
-	return nil
+	if err := s.releaseExclusiveKeyLockLocked(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return firstErr
 }
 
 // Stats returns live binary checkpoint and WAL sizes.

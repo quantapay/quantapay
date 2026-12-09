@@ -1,0 +1,17 @@
+[Unit]
+Description=QuantaPay Autonomous Zero-Downtime Upgrade Orchestrator (pqpay-visor)
+After=network-online.target pqpayd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=-/etc/pqpay/visor.env
+ExecStart=/usr/local/bin/pqpay-visor
+Restart=always
+RestartSec=10
+NoNewPrivileges=false
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

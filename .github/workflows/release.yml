@@ -40,29 +40,50 @@ jobs:
           echo "Reproducibility check: $H1 == $H2"
           test "$H1" = "$H2"
 
-      - name: Package wallet-web static bundle
+      - name: Package wallet-web static bundle & optional ML-DSA-87 release manifest
         env:
           TZ: UTC
+          RELEASE_SIGNER_SEED: ${{ secrets.RELEASE_SIGNER_SEED }}
         run: |
           (cd wallet-web && zip -q -X ../dist/quantapay-wallet-web.zip index.html quantapay-wallet.wasm wasm_exec.js wallet-worker.js favicon.svg _headers quantapay-wallet-offline.html SHA256SUMS.txt)
           (cd dist && LC_ALL=C sha256sum pqpay* quantapay-wallet* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
+          if [ -n "${RELEASE_SIGNER_SEED}" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            printf '%s\n' "${RELEASE_SIGNER_SEED}" > /tmp/release-signer.key
+            chmod 600 /tmp/release-signer.key
+            NET="mainnet"
+            if [[ "${GITHUB_REF_NAME}" == *testnet* ]]; then NET="testnet"; fi
+            ./dist/pqpay-linux-amd64 release sign \
+              --key /tmp/release-signer.key \
+              --version "${GITHUB_REF_NAME}" \
+              --network "${NET}" \
+              --dir dist \
+              --out dist/RELEASE_MANIFEST.json
+            shred -u /tmp/release-signer.key 2>/dev/null || rm -f /tmp/release-signer.key
+          fi
 
       - name: Publish GitHub Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          EXTRA_ASSETS=""
+          if [ -f dist/RELEASE_MANIFEST.json ]; then
+            EXTRA_ASSETS="dist/RELEASE_MANIFEST.json"
+          fi
           gh release create "${GITHUB_REF_NAME}" \
             dist/pqpayd-linux-amd64 \
             dist/pqpay-linux-amd64 \
+            dist/pqpay-visor-linux-amd64 \
             dist/pqpayd-linux-arm64 \
             dist/pqpay-linux-arm64 \
+            dist/pqpay-visor-linux-arm64 \
             dist/pqpay-darwin-arm64 \
             dist/pqpay-darwin-amd64 \
             dist/quantapay-wallet.wasm \
             dist/quantapay-wallet-offline.html \
             dist/quantapay-wallet-web.zip \
             dist/SHA256SUMS.txt \
+            ${EXTRA_ASSETS} \
             --title "QuantaPay ${GITHUB_REF_NAME} (Reproducible Build)" \
-            --notes "Built deterministically on clean ephemeral runners (\`-trimpath -buildvcs=false -ldflags='-s -w -buildid='\`). Verify every file against \`SHA256SUMS.txt\`."
+            --notes "Built deterministically on clean ephemeral runners (\`-trimpath -buildvcs=false -ldflags='-s -w -buildid='\`). Verify every file against \`SHA256SUMS.txt\` (and \`RELEASE_MANIFEST.json\` ML-DSA-87 attestations when present)."

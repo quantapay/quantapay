@@ -80,7 +80,13 @@ type cachedPeriodicEntry struct {
 	lde   [][]Elem
 }
 
-const maxPeriodicCacheEntries = 16
+const (
+	maxPeriodicCacheEntries = 16
+	// maxCachedPeriodicHeight caps periodic polynomial caching to standard tx heights
+	// (<= 16,384 rows, covering up to 13 inputs/tx) so attacker-crafted giant-input txs
+	// cannot pin large periodic tables in validator RAM.
+	maxCachedPeriodicHeight = 16384
+)
 
 var (
 	periodicCacheMu sync.RWMutex
@@ -90,13 +96,15 @@ var (
 func getPeriodicPolys(air AIR) ([][]Elem, error) {
 	n := air.TraceHeight()
 	var cacheKey string
-	if pcAir, ok := air.(periodicCacheAIR); ok {
-		cacheKey = pcAir.PeriodicCacheKey()
-		periodicCacheMu.RLock()
-		entry := periodicCache[cacheKey]
-		periodicCacheMu.RUnlock()
-		if entry != nil && entry.polys != nil {
-			return entry.polys, nil
+	if n <= maxCachedPeriodicHeight {
+		if pcAir, ok := air.(periodicCacheAIR); ok {
+			cacheKey = pcAir.PeriodicCacheKey()
+			periodicCacheMu.RLock()
+			entry := periodicCache[cacheKey]
+			periodicCacheMu.RUnlock()
+			if entry != nil && entry.polys != nil {
+				return entry.polys, nil
+			}
 		}
 	}
 
@@ -160,13 +168,15 @@ func getPeriodicPolys(air AIR) ([][]Elem, error) {
 
 func getPeriodicLDE(air AIR, shift Elem, ldeSize int) ([][]Elem, error) {
 	var cacheKey string
-	if pcAir, ok := air.(periodicCacheAIR); ok {
-		cacheKey = pcAir.PeriodicCacheKey()
-		periodicCacheMu.RLock()
-		entry := periodicCache[cacheKey]
-		periodicCacheMu.RUnlock()
-		if entry != nil && entry.lde != nil && (len(entry.lde) == 0 || len(entry.lde[0]) == ldeSize) {
-			return entry.lde, nil
+	if air.TraceHeight() <= maxCachedPeriodicHeight {
+		if pcAir, ok := air.(periodicCacheAIR); ok {
+			cacheKey = pcAir.PeriodicCacheKey()
+			periodicCacheMu.RLock()
+			entry := periodicCache[cacheKey]
+			periodicCacheMu.RUnlock()
+			if entry != nil && entry.lde != nil && (len(entry.lde) == 0 || len(entry.lde[0]) == ldeSize) {
+				return entry.lde, nil
+			}
 		}
 	}
 

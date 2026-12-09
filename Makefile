@@ -13,11 +13,13 @@ build-arm64:
 	mkdir -p $(DIST_DIR)
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/pqpayd-linux-arm64 ./cmd/pqpayd
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/pqpay-linux-arm64 ./cmd/pqpay
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/pqpay-visor-linux-arm64 ./cmd/pqpay-visor
 
 build-amd64:
 	mkdir -p $(DIST_DIR)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/pqpayd-linux-amd64 ./cmd/pqpayd
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/pqpay-linux-amd64 ./cmd/pqpay
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/pqpay-visor-linux-amd64 ./cmd/pqpay-visor
 
 build-darwin:
 	mkdir -p $(DIST_DIR)
