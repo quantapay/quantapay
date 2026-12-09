@@ -945,7 +945,8 @@
             <div class="form-row">
               <label class="field-label">Funding Mode</label>
               <select id="sub-funding" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
-                <option value="YIELD_ONLY" selected>YIELD_ONLY (Real Staking Yield · 0% Liq)</option>
+                <option value="YIELD_FIRST_FALLBACK" selected>YIELD_FIRST_FALLBACK (Yield First → Reserve · 0% Liq)</option>
+                <option value="YIELD_ONLY">YIELD_ONLY (Strict Staking Yield Only)</option>
                 <option value="DEPOSIT">DEPOSIT (Dedicated Buffer)</option>
                 <option value="COLLATERAL_300">COLLATERAL_300 (Stage-2 CR ≥ 300%)</option>
               </select>
@@ -6468,7 +6469,7 @@
         const usdAmt = parseFloat(document.getElementById('sub-usd-amt')?.value || '0') || 0;
         const maxQTP = parseFloat(document.getElementById('sub-max-qtp')?.value || '0') || 0;
         const period = Math.max(1, parseInt(document.getElementById('sub-period')?.value || '60', 10) || 60);
-        const funding = (document.getElementById('sub-funding')?.value || 'YIELD_ONLY').toUpperCase();
+        const funding = (document.getElementById('sub-funding')?.value || 'YIELD_FIRST_FALLBACK').toUpperCase();
         const settle = (document.getElementById('sub-settle')?.value || 'USDC').toUpperCase();
         const deposit = parseFloat(document.getElementById('sub-deposit')?.value || '0') || 0;
 
@@ -6617,14 +6618,23 @@
               ? `${escapeHtml(s.amount_usd_formatted)} qUSD / ${s.period_blocks} blks`
               : `${escapeHtml(s.max_qtp_formatted)} / ${s.period_blocks} blks`);
           const fundBadge = `<span class="mono" style="font-size:11px; color:var(--cyan);">${escapeHtml(s.funding_mode)}</span> → <strong>${escapeHtml(s.settlement_asset)}</strong>`;
+          const effStatus = s.effective_status || s.status || 'ACTIVE';
           const dueInfo = s.status !== 'ACTIVE'
             ? `<span class="muted">Ended at #${s.canceled_height || 0}</span>`
             : (s.next_due_error
               ? `<span style="color:var(--amber); font-size:11.5px;">${escapeHtml(s.next_due_error)}</span>`
-              : `<strong class="mono">${escapeHtml(s.next_due_formatted || '—')}</strong><div class="muted" style="font-size:11px;">${s.due_now ? 'Due NOW (Cycle #' + (s.pull_count + 1) + ')' : 'In ' + s.blocks_until_due + ' blocks (Cycle #' + (s.pull_count + 1) + ')'}</div>`);
-          const stPill = s.status === 'ACTIVE'
-            ? '<span class="pill pill-emerald">ACTIVE</span>'
-            : '<span class="pill pill-rose">CANCELED</span>';
+              : `<strong class="mono">${escapeHtml(s.next_due_formatted || '—')}</strong><div class="muted" style="font-size:11px;">${s.due_now ? 'Due NOW (Cycle #' + (s.pull_count + 1) + ')' : 'In ' + s.blocks_until_due + ' blocks (Cycle #' + (s.pull_count + 1) + ')'}</div>${typeof s.runway_cycles === 'number' ? `<div style="font-size:11px; color:${s.low_runway_warning ? 'var(--amber)' : 'var(--emerald)'};">${s.low_runway_warning ? '⚠ ' : ''}Runway: ${s.runway_cycles.toFixed(2)} cycles · Yield cov: ${s.yield_coverage_pct || 0}%</div>` : ''}`);
+          let stPill = '<span class="pill pill-emerald">ACTIVE</span>';
+          if (effStatus === 'CANCELED') {
+            stPill = '<span class="pill pill-rose">CANCELED</span>';
+          } else if (effStatus === 'PAST_DUE') {
+            stPill = `<span class="pill pill-amber">PAST_DUE</span><div class="muted" style="font-size:10.5px; margin-top:2px;">Grace: ${s.grace_blocks_remaining || 0} blks left</div>`;
+          } else if (effStatus === 'PAUSED') {
+            stPill = '<span class="pill">PAUSED</span><div class="muted" style="font-size:10.5px; margin-top:2px;">Top up to resume</div>';
+          }
+          const bucketDetail = (s.yield_balance_formatted || s.reserve_balance_formatted)
+            ? `Yield: ${escapeHtml(s.yield_balance_formatted || '0')} · Res: ${escapeHtml(s.reserve_balance_formatted || '0')}`
+            : `Yield funded: ${escapeHtml(s.yield_formatted)} · Pulls: ${s.pull_count}`;
           let actions = '<span class="muted" style="font-size:11.5px;">—</span>';
           if (s.status === 'ACTIVE') {
             const btns = [];
@@ -6645,7 +6655,7 @@
             <tr>
               <td><strong>${escapeHtml(s.plan_name)}</strong> ${roleBadge}<div class="mono muted" style="font-size:11px;">${escapeHtml(s.merchant_label || s.merchant_pk_hash.slice(0, 14) + '…')} · ID ${escapeHtml(s.id.slice(0, 10))}…</div></td>
               <td>${priceDesc}<div style="margin-top:2px;">${fundBadge}</div></td>
-              <td class="mono">${escapeHtml(s.balance_formatted)}<div class="muted" style="font-size:11px;">Yield funded: ${escapeHtml(s.yield_formatted)} · Pulls: ${s.pull_count}</div></td>
+              <td class="mono">${escapeHtml(s.balance_formatted)}<div class="muted" style="font-size:11px;">${bucketDetail} · Pulls: ${s.pull_count}</div></td>
               <td>${dueInfo}</td>
               <td>${stPill}</td>
               <td>${actions}</td>

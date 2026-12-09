@@ -75,7 +75,8 @@ func runSubscriptionCmd(args []string) {
 		usdAmt := fs.Float64("usd", 10.0, "amount per cycle in USD (for USD/QUSD denoms)")
 		maxQTP := fs.Float64("max-qtp", 1.0, "hard safety cap in QTP per cycle (crash guard for USD or fixed amount for QTP)")
 		period := fs.Uint64("period", 720, "billing interval in blocks")
-		funding := fs.String("funding", "YIELD_ONLY", "funding mode: YIELD_ONLY | DEPOSIT | COLLATERAL_300")
+		grace := fs.Uint64("grace", subscription.DefaultGracePeriodBlocks, "zero-debt grace period blocks before PAUSED when balance runs low")
+		funding := fs.String("funding", "YIELD_FIRST_FALLBACK", "funding mode: YIELD_FIRST_FALLBACK | YIELD_ONLY | DEPOSIT | COLLATERAL_300")
 		settle := fs.String("settle", "USDC", "merchant preferred settlement asset: USDC | USDT | LUSD | QUSD | QTP")
 		deposit := fs.Float64("deposit", 0, "initial escrowed deposit (QTP for USD/QTP denom, qUSD for QUSD denom)")
 		nonce := fs.Uint64("nonce", 0, "optional unique nonce (defaults to unix nanos)")
@@ -162,6 +163,7 @@ func runSubscriptionCmd(args []string) {
 			AmountMicroUSD:      amtMicro,
 			MaxQTPPerPullAtomic: maxQTPAtomic,
 			PeriodBlocks:        *period,
+			GracePeriodBlocks:   *grace,
 			FundingMode:         strings.ToUpper(strings.TrimSpace(*funding)),
 			SettlementAsset:     strings.ToUpper(strings.TrimSpace(*settle)),
 			InitialDeposit:      depAtomic,
