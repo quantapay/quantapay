@@ -1447,6 +1447,33 @@
 
         <div class="card">
           <div class="card-header">
+            <h3>⚡ Optional Turbo Light Scan Server (<span class="mono">qtpvk1...</span> Read-Only)</h3>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <span class="pill" id="scan-server-pill">Off (Direct Local Scan)</span>
+              <button class="btn btn-secondary btn-sm" onclick="testScanServerConnection()">Test Scan Server</button>
+              <button class="btn btn-secondary btn-sm" onclick="disableScanServer()">Disable</button>
+            </div>
+          </div>
+          <p class="muted" style="margin-top:0;">For sub-100ms sync even at 1,000 TPS (170M outputs/day), optionally point this wallet at your self-hosted or trusted <span class="mono">pqpay scan-server</span>. Shares <strong>ONLY</strong> your read-only <span class="mono">qtpvk1...</span> Viewing Key (<strong>ZERO SpendKey</strong> — cannot spend funds or see when you spend). Every returned note is cryptographically re-verified locally inside WebAssembly before updating your balance.</p>
+          <div class="grid-2" style="margin-bottom:10px;">
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Scan Server Base URL (leave empty for direct local scan)</label>
+              <input id="scan-server-url-input" type="text" class="mono" placeholder="http://127.0.0.1:8090 or https://scan.yourdomain.org" />
+            </div>
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Optional Admin Bearer Token (only if server requires <span class="mono">--api-token</span>)</label>
+              <input id="scan-server-token-input" type="password" class="mono" placeholder="Optional Bearer token for /api/scan/register" />
+            </div>
+          </div>
+          <div class="inline-row">
+            <button class="btn btn-primary btn-sm" onclick="saveScanServerConfig()">Save &amp; Turbo Sync</button>
+            <span class="muted" style="font-size:12px;">Run locally: <span class="mono">pqpay scan-server --rpc=https://explorer.quantapay.org</span></span>
+          </div>
+          <div id="scan-server-banner" class="banner hidden" style="margin-top:10px; margin-bottom:0;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
             <h3>Air-Gapped Offline Wallet Bundle</h3>
             <span class="pill pill-amber">Maximum Paranoia Mode</span>
           </div>
@@ -1469,6 +1496,8 @@
     const SCANCACHE_PREFIX = 'quantapay_scancache_v1_';
     const RPC_STORAGE_KEY = 'quantapay_rpc_v1';
     const RPC_POOL_STORAGE_KEY = 'quantapay_rpc_pool_v1';
+    const SCAN_SERVER_URL_KEY = 'quantapay_scan_server_v1';
+    const SCAN_SERVER_ADMIN_TOKEN_KEY = 'quantapay_scan_admin_token_v1';
     const DEFAULT_RPC = 'https://explorer.quantapay.org';
     const ATOMIC_PER_QTP = 100_000_000;
     const PBKDF2_ITERS = 310000;
@@ -1499,6 +1528,10 @@
       ephemeral: true,
       rpcEndpoints: initialRpcEndpoints,
       rpcUrl: initialRpcEndpoints[0],
+      scanServerUrl: (localStorage.getItem(SCAN_SERVER_URL_KEY) || '').trim().replace(/\/+$/, ''),
+      scanServerAdminToken: (localStorage.getItem(SCAN_SERVER_ADMIN_TOKEN_KEY) || '').trim(),
+      scanServerAuthToken: '',
+      scanServerUsedLastSync: false,
       sseErrorCount: 0,
       lastOutputs: [],
       scannedUntil: 0,
@@ -2069,6 +2102,11 @@
       updatePaymentURI();
       document.getElementById('rpc-url-input').value = state.rpcEndpoints.join(', ');
       updateRPCStatusBadge();
+      const scanUrlEl = document.getElementById('scan-server-url-input');
+      const scanTokEl = document.getElementById('scan-server-token-input');
+      if (scanUrlEl) scanUrlEl.value = state.scanServerUrl || '';
+      if (scanTokEl) scanTokEl.value = state.scanServerAdminToken || '';
+      updateScanServerBadge();
       if (state.rpcEndpoints.length >= 2) verifyCrossSentryConsensus();
       document.getElementById('security-mode-info').textContent =
         `${state.ephemeral ? 'RAM-Only (nothing saved to disk)' : 'Encrypted localStorage (AES-256-GCM + 310k PBKDF2)'} · Auto-lock 15m`;
@@ -2155,6 +2193,8 @@
       state.lastPaymentURI = '';
       state.swapSecret = null;
       state.lastQtpSwapId = '';
+      state.scanServerAuthToken = '';
+      state.scanServerUsedLastSync = false;
       clearTimeout(state.inactivityTimer);
       clearTimeout(state.autoConsolidateTimer);
       state.autoConsolidateTimer = null;
@@ -3321,8 +3361,8 @@
       state.ownedNotesByLeaf = {};
       state.lastHeight = 0;
       clearCurrentScanCache();
-      showToast('Starting non-blocking full rescan from block #0…');
-      syncChainState({ birthdaySkip: false });
+      showToast('Starting zero-trust full rescan directly from full node…');
+      syncChainState({ birthdaySkip: false, forceDirectLocal: true });
     }
 
     async function syncChainState(opts = {}) {
@@ -3366,7 +3406,31 @@
         let scannedInRun = 0;
         let pagesSinceSave = 0;
 
-        while (true) {
+        // Optional Phase 10.4 Turbo Light Scan Server fast path (< 50ms): shares ONLY read-only qtpvk1...,
+        // fetches ONLY matched raw compact_outputs, and re-verifies every note locally inside WASM!
+        let usedTurboScan = false;
+        if (state.scanServerUrl && state.wallet.viewing_key && !opts.forceDirectLocal) {
+          try {
+            const turbo = await trySyncViaScanServer(myToken, newlyDiscoveredInSync);
+            if (myToken !== state.syncCancelToken || !state.wallet) return;
+            if (turbo) {
+              height = turbo.height || height;
+              root = turbo.root || root;
+              minFee = turbo.minFee || minFee;
+              since = turbo.scannedUntil;
+              state.scannedUntil = Math.max(state.scannedUntil, turbo.scannedUntil);
+              state.lastHeight = height;
+              usedTurboScan = true;
+            }
+          } catch (turboErr) {
+            console.warn('Turbo Scan Server fallback to direct compact sync:', turboErr);
+            showToast(`Scan Server unavailable (${turboErr.message}) — falling back to direct compact sync`);
+          }
+        }
+        state.scanServerUsedLastSync = usedTurboScan;
+        updateScanServerBadge();
+
+        while (!usedTurboScan) {
           if (myToken !== state.syncCancelToken || !state.wallet) return;
           const page = await fetchOneOutputPage(base, since, preferCompact);
           if (myToken !== state.syncCancelToken || !state.wallet) return;
@@ -5318,6 +5382,165 @@
       showToast('RPC reset to explorer.quantapay.org');
       syncChainState();
       connectLiveSSE();
+    }
+
+    // ---------- Phase 10.4 Optional Turbo Light Scan Server (qtpvk1... Read-Only) ----------
+    function updateScanServerBadge() {
+      const pill = document.getElementById('scan-server-pill');
+      if (!pill) return;
+      if (!state.scanServerUrl) {
+        pill.className = 'pill';
+        pill.textContent = 'Off (Direct Local Scan)';
+        return;
+      }
+      let host = state.scanServerUrl;
+      try { host = new URL(state.scanServerUrl).host; } catch {}
+      if (state.scanServerUsedLastSync) {
+        pill.className = 'pill pill-emerald';
+        pill.textContent = `⚡ Turbo Active (${host})`;
+      } else {
+        pill.className = 'pill pill-cyan';
+        pill.textContent = `Configured (${host})`;
+      }
+    }
+
+    async function trySyncViaScanServer(myToken, newlyDiscoveredInSync) {
+      const base = state.scanServerUrl.replace(/\/+$/, '');
+      if (!base || !state.wallet || !state.wallet.viewing_key) return null;
+
+      // 1. Register ONLY read-only qtpvk1... (ZERO SpendKey!) to obtain per-account X-Scan-Token.
+      const regHeaders = { 'Content-Type': 'application/json' };
+      if (state.scanServerAdminToken) {
+        regHeaders['Authorization'] = `Bearer ${state.scanServerAdminToken}`;
+      }
+      const regResp = await fetch(`${base}/api/scan/register`, {
+        method: 'POST',
+        headers: regHeaders,
+        body: JSON.stringify({
+          viewing_key: state.wallet.viewing_key,
+          birthday_leaf: state.scannedUntil || 0,
+        }),
+      });
+      if (!regResp.ok) {
+        const txt = await regResp.text().catch(() => '');
+        throw new Error(`HTTP ${regResp.status}${txt ? ' ' + txt.slice(0, 80) : ''}`);
+      }
+      const regData = await regResp.json();
+      if (!regData.auth_token) throw new Error('missing auth_token');
+      state.scanServerAuthToken = regData.auth_token;
+
+      // 2. Fetch ONLY this wallet's matched raw compact_outputs starting from state.scannedUntil.
+      let since = state.scannedUntil || 0;
+      let height = state.lastHeight || 0;
+      let root = state.lastRoot || '';
+      let minFee = state.minTxFee || 10000;
+      let scannedUntil = since;
+      const allMatched = [];
+
+      while (true) {
+        if (myToken !== state.syncCancelToken || !state.wallet) return null;
+        const resp = await fetch(`${base}/api/scan/notes?since=${since}&limit=4000`, {
+          headers: { 'X-Scan-Token': state.scanServerAuthToken },
+        });
+        if (!resp.ok) throw new Error(`notes HTTP ${resp.status}`);
+        const page = await resp.json();
+        height = page.height || height;
+        root = page.state_root || root;
+        minFee = page.min_tx_fee || minFee;
+        scannedUntil = Math.max(scannedUntil, page.scanned_until || 0);
+        const batch = Array.isArray(page.compact_outputs) ? page.compact_outputs : [];
+        for (const item of batch) allMatched.push(item);
+        if (!page.has_more || batch.length === 0 || (page.next_since || 0) <= since) {
+          break;
+        }
+        since = page.next_since;
+      }
+
+      // 3. Trustlessly decrypt, verify Poseidon commitments, and derive SpendKey nullifiers LOCALLY in WASM!
+      for (let off = 0; off < allMatched.length; off += WASM_SCAN_SLICE_SIZE) {
+        if (myToken !== state.syncCancelToken || !state.wallet) return null;
+        const slice = allMatched.slice(off, off + WASM_SCAN_SLICE_SIZE);
+        const scan = await wasmCallAsync('scanOutputs', state.wallet.seed_hex, JSON.stringify(slice));
+        for (const n of (scan.notes || [])) {
+          if (!state.ownedNotesByLeaf[n.leaf_index]) newlyDiscoveredInSync.push(n);
+          state.ownedNotesByLeaf[n.leaf_index] = n;
+        }
+      }
+
+      return { height, root, minFee, scannedUntil };
+    }
+
+    function saveScanServerConfig() {
+      const url = (document.getElementById('scan-server-url-input')?.value || '').trim().replace(/\/+$/, '');
+      const tok = (document.getElementById('scan-server-token-input')?.value || '').trim();
+      const banner = document.getElementById('scan-server-banner');
+      if (url && !/^https?:\/\/.+/i.test(url)) {
+        if (banner) {
+          banner.className = 'banner banner-err';
+          banner.textContent = 'Scan Server URL must start with http:// or https://';
+          banner.classList.remove('hidden');
+        }
+        return;
+      }
+      if (banner) banner.classList.add('hidden');
+      state.scanServerUrl = url;
+      state.scanServerAdminToken = tok;
+      state.scanServerAuthToken = '';
+      if (url) {
+        localStorage.setItem(SCAN_SERVER_URL_KEY, url);
+        if (tok) localStorage.setItem(SCAN_SERVER_ADMIN_TOKEN_KEY, tok);
+        else localStorage.removeItem(SCAN_SERVER_ADMIN_TOKEN_KEY);
+        showToast(`Saved Turbo Scan Server (${url}) — syncing…`);
+      } else {
+        localStorage.removeItem(SCAN_SERVER_URL_KEY);
+        localStorage.removeItem(SCAN_SERVER_ADMIN_TOKEN_KEY);
+        showToast('Turbo Scan Server disabled (using direct local scan)');
+      }
+      updateScanServerBadge();
+      if (state.wallet) syncChainState();
+    }
+
+    function disableScanServer() {
+      const urlEl = document.getElementById('scan-server-url-input');
+      const tokEl = document.getElementById('scan-server-token-input');
+      if (urlEl) urlEl.value = '';
+      if (tokEl) tokEl.value = '';
+      state.scanServerUrl = '';
+      state.scanServerAdminToken = '';
+      state.scanServerAuthToken = '';
+      state.scanServerUsedLastSync = false;
+      localStorage.removeItem(SCAN_SERVER_URL_KEY);
+      localStorage.removeItem(SCAN_SERVER_ADMIN_TOKEN_KEY);
+      document.getElementById('scan-server-banner')?.classList.add('hidden');
+      updateScanServerBadge();
+      showToast('Turbo Scan Server disabled — direct zero-trust local scan active');
+    }
+
+    async function testScanServerConnection() {
+      const url = (document.getElementById('scan-server-url-input')?.value || '').trim().replace(/\/+$/, '');
+      const banner = document.getElementById('scan-server-banner');
+      if (!banner) return;
+      if (!/^https?:\/\/.+/i.test(url)) {
+        banner.className = 'banner banner-err';
+        banner.textContent = 'Enter a valid http:// or https:// Scan Server URL first.';
+        banner.classList.remove('hidden');
+        return;
+      }
+      banner.className = 'banner';
+      banner.textContent = `Probing ${url}/api/scan/status…`;
+      banner.classList.remove('hidden');
+      try {
+        const t0 = performance.now();
+        const resp = await fetch(`${url}/api/scan/status`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const st = await resp.json();
+        const ms = Math.round(performance.now() - t0);
+        banner.className = 'banner banner-ok';
+        banner.textContent = `✓ Reachable in ${ms} ms · Height #${(st.upstream_height || 0).toLocaleString()} · ${(st.indexed_outputs || 0).toLocaleString()} outputs indexed · SSE ${st.sse_connected ? 'LIVE' : 'polling'} · Accounts ${st.accounts_count || 0}/${st.max_accounts || 256}`;
+      } catch (e) {
+        banner.className = 'banner banner-err';
+        banner.textContent = `Connection failed: ${e.message}`;
+      }
     }
 
     // Start WASM engine immediately

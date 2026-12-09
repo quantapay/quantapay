@@ -1,0 +1,27 @@
+[Unit]
+Description=QuantaPay (QTP) Read-Only Viewing Key Light Scan Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pqpay
+Group=pqpay
+EnvironmentFile=-/etc/pqpay/scan-server.env
+ExecStart=/usr/local/bin/pqpay scan-server \
+  --rpc=${PQPAY_SCAN_RPC} \
+  --listen=${PQPAY_SCAN_LISTEN} \
+  --data-dir=${PQPAY_SCAN_DATA_DIR} \
+  --view-key=${PQPAY_SCAN_VIEW_KEYS} \
+  --api-token=${PQPAY_SCAN_API_TOKEN} \
+  --tor-proxy=${PQPAY_SCAN_TOR_PROXY}
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pqpay-scan
+
+[Install]
+WantedBy=multi-user.target

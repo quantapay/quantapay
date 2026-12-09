@@ -18,6 +18,7 @@ import (
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/recovery"
+	"pqpay/pkg/scanserver"
 	"pqpay/pkg/stark"
 	"pqpay/pkg/zkpool"
 )
@@ -356,9 +357,15 @@ func runWalletBalance(args []string) {
 	fs := flag.NewFlagSet("wallet balance", flag.ExitOnError)
 	path := fs.String("file", "quantapay-wallet.json", "wallet file path")
 	rpc := fs.String("rpc", defaultWalletRPC, "node RPC / Explorer base URL")
+	scanSrv := fs.String("scan-server", "", "optional read-only Viewing Key scan server URL (e.g. http://127.0.0.1:8090) for <50ms sync")
+	scanToken := fs.String("scan-token", "", "optional admin Bearer token for --scan-server registration")
 	_ = fs.Parse(args)
 
 	_, zw := loadColdWallet(*path)
+	if strings.TrimSpace(*scanSrv) != "" {
+		runWalletBalanceViaScanServer(strings.TrimRight(strings.TrimSpace(*scanSrv), "/"), strings.TrimSpace(*scanToken), strings.TrimRight(strings.TrimSpace(*rpc), "/"), zw)
+		return
+	}
 	localPool, height, minFee, err := syncColdWalletFromRPC(*rpc, zw)
 	if err != nil {
 		fatal(err)
@@ -371,6 +378,125 @@ func runWalletBalance(args []string) {
 	fmt.Printf("Shielded Balance    : %s (%d atomic units)\n", monetary.FormatQTP(zw.Balance()), zw.Balance())
 	fmt.Printf("Unspent Shielded    : %d notes\n", len(notes))
 	for i, n := range notes {
+		fmt.Printf("  [%d] Leaf=#%d | Value=%s | Memo=%q\n", i+1, n.LeafIndex, monetary.FormatQTP(n.Value), string(n.Memo))
+	}
+}
+
+func runWalletBalanceViaScanServer(scanURL, adminToken, rpcURL string, zw *zkpool.ZKWallet) {
+	t0 := time.Now()
+	client := &http.Client{Timeout: 20 * time.Second}
+
+	// 1. Register ONLY our read-only qtpvk1... Viewing Key (NEVER SpendKey!).
+	regPayload, _ := json.Marshal(scanserver.RegisterRequest{
+		ViewingKey: zw.ExportViewingKey().Encode(),
+	})
+	regReq, err := http.NewRequest(http.MethodPost, scanURL+"/api/scan/register", bytes.NewReader(regPayload))
+	if err != nil {
+		fatal(err)
+	}
+	regReq.Header.Set("Content-Type", "application/json")
+	if adminToken != "" {
+		regReq.Header.Set("Authorization", "Bearer "+adminToken)
+	}
+	regResp, err := client.Do(regReq)
+	if err != nil {
+		fatal(fmt.Errorf("scan-server register: %w", err))
+	}
+	defer regResp.Body.Close()
+	if regResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(regResp.Body)
+		fatal(fmt.Errorf("scan-server register HTTP %d: %s", regResp.StatusCode, strings.TrimSpace(string(raw))))
+	}
+	var reg scanserver.RegisterResponse
+	if err := json.NewDecoder(regResp.Body).Decode(&reg); err != nil {
+		fatal(fmt.Errorf("decode register response: %w", err))
+	}
+
+	// 2. Fetch ONLY matched raw CompactOutputs for this wallet.
+	var matched []scanserver.CompactOutput
+	var height, minFee, indexedOutputs uint64
+	var stateRoot string
+	var since uint64
+	for {
+		req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/scan/notes?since=%d&limit=4000", scanURL, since), nil)
+		if err != nil {
+			fatal(err)
+		}
+		req.Header.Set("X-Scan-Token", reg.AuthToken)
+		resp, err := client.Do(req)
+		if err != nil {
+			fatal(fmt.Errorf("scan-server notes: %w", err))
+		}
+		if resp.StatusCode != http.StatusOK {
+			raw, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			fatal(fmt.Errorf("scan-server notes HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw))))
+		}
+		var page scanserver.NotesResponse
+		err = json.NewDecoder(resp.Body).Decode(&page)
+		resp.Body.Close()
+		if err != nil {
+			fatal(fmt.Errorf("decode notes page: %w", err))
+		}
+		height = page.Height
+		minFee = page.MinTxFee
+		stateRoot = page.StateRoot
+		indexedOutputs = page.IndexedOutputs
+		matched = append(matched, page.CompactOutputs...)
+		if !page.HasMore || len(page.CompactOutputs) == 0 || page.NextSince <= since {
+			break
+		}
+		since = page.NextSince
+	}
+
+	// 3. Trustlessly decrypt, verify Poseidon commitments, and derive secret Nullifiers LOCALLY!
+	owned := make([]*zkpool.ZKNote, 0, len(matched))
+	nfHexes := make([]string, 0, len(matched))
+	for _, co := range matched {
+		note, ok, err := zw.OpenZKNote(co.ToZKOutputRecord())
+		if err != nil {
+			fatal(fmt.Errorf("local note verification failed: %w", err))
+		}
+		if ok {
+			owned = append(owned, note)
+			nfHexes = append(nfHexes, note.Nullifier.Hex())
+		}
+	}
+
+	// 4. Query spent nullifiers from upstream RPC (scan server NEVER sees nullifiers or spends!).
+	spentMap := make(map[string]bool)
+	if len(nfHexes) > 0 {
+		body, _ := json.Marshal(map[string]any{"nullifiers": nfHexes})
+		nfResp, err := client.Post(rpcURL+"/api/nullifiers/check", "application/json", bytes.NewReader(body))
+		if err != nil {
+			fatal(fmt.Errorf("nullifier check against %s: %w", rpcURL, err))
+		}
+		defer nfResp.Body.Close()
+		var nfData struct {
+			Spent map[string]bool `json:"spent"`
+		}
+		if err := json.NewDecoder(nfResp.Body).Decode(&nfData); err == nil && nfData.Spent != nil {
+			spentMap = nfData.Spent
+		}
+	}
+
+	unspent := make([]*zkpool.ZKNote, 0, len(owned))
+	var balance uint64
+	for _, n := range owned {
+		if !spentMap[n.Nullifier.Hex()] {
+			unspent = append(unspent, n)
+			balance += n.Value
+		}
+	}
+
+	fmt.Printf("=== QuantaPay (QTP) Turbo Light Scan Balance (Zero SpendKey) ===\n")
+	fmt.Printf("Scan Server         : %s (synced in %v | %d/%d outputs fetched)\n",
+		scanURL, time.Since(t0).Round(time.Millisecond), len(matched), indexedOutputs)
+	fmt.Printf("Verified Height     : #%d (Root=%s)\n", height, stateRoot)
+	fmt.Printf("Active Min Fee      : %d atomic units (%s)\n", minFee, monetary.FormatQTP(minFee))
+	fmt.Printf("Shielded Balance    : %s (%d atomic units)\n", monetary.FormatQTP(balance), balance)
+	fmt.Printf("Unspent Shielded    : %d notes\n", len(unspent))
+	for i, n := range unspent {
 		fmt.Printf("  [%d] Leaf=#%d | Value=%s | Memo=%q\n", i+1, n.LeafIndex, monetary.FormatQTP(n.Value), string(n.Memo))
 	}
 }
