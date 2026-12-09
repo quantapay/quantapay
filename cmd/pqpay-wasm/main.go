@@ -340,6 +340,7 @@ type lightSpendReqDTO struct {
 }
 
 type provePaymentReq struct {
+	ChainID         string                  `json:"chain_id,omitempty"`
 	SeedHex         string                  `json:"seed_hex"`
 	Height          uint64                  `json:"height"`
 	StateRoot       stark.Digest            `json:"state_root"`
@@ -398,7 +399,7 @@ func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
 				Path: li.Path,
 			}
 		}
-		tx, receipt, err = zw.CreateLightZKPayment(inputs, req.StateRoot, recipient, req.AmountAtomic, req.FeeAtomic, []byte(req.Memo))
+		tx, receipt, err = zw.CreateLightZKPaymentForChain(req.ChainID, inputs, req.StateRoot, recipient, req.AmountAtomic, req.FeeAtomic, []byte(req.Memo))
 		if err != nil {
 			return jsonErr(err)
 		}
@@ -414,6 +415,9 @@ func jsBuildAndProvePayment(_ js.Value, args []js.Value) any {
 		localPool, err := zkpool.RestoreFromSnapshot(monetary.DevnetFullEconomicsPolicy(), nil, snap)
 		if err != nil {
 			return jsonErr(fmt.Errorf("local Poseidon Merkle root verification failed: %w", err))
+		}
+		if req.ChainID != "" {
+			localPool.SetChainID(req.ChainID)
 		}
 		if _, err := zw.Scan(localPool); err != nil {
 			return jsonErr(fmt.Errorf("scan shielded notes: %w", err))

@@ -591,6 +591,19 @@ func (w *ZKWallet) CreateLightZKPayment(
 	amount, fee uint64,
 	memo []byte,
 ) (*ZKTransaction, *PaymentProof, error) {
+	return w.CreateLightZKPaymentForChain("", inputs, expectedRoot, recipient, amount, fee, memo)
+}
+
+// CreateLightZKPaymentForChain builds a light-proved 128-bit zk-STARK transaction bound to an
+// explicit ChainID (e.g. MainnetChainID) for cross-network replay protection.
+func (w *ZKWallet) CreateLightZKPaymentForChain(
+	chainID string,
+	inputs []LightSpendInput,
+	expectedRoot stark.Digest,
+	recipient *ZKAddress,
+	amount, fee uint64,
+	memo []byte,
+) (*ZKTransaction, *PaymentProof, error) {
 	if recipient == nil || amount == 0 {
 		return nil, nil, errors.New("recipient and positive amount required")
 	}
@@ -659,6 +672,9 @@ func (w *ZKWallet) CreateLightZKPayment(
 		OutCommitments: outCms,
 		EncryptedNotes: outEncs,
 		Fee:            fee,
+	}
+	if cid := strings.TrimSpace(chainID); cid != "" && cid != TestnetChainID {
+		tx.ChainID = cid
 	}
 	sighash := tx.SigHash()
 	sp, err := stark.ProveShielded(spendsW, outW, fee, sighash)

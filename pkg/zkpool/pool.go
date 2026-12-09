@@ -147,9 +147,18 @@ func (w *ZKWallet) Address() *ZKAddress {
 
 // ZKTransaction is the on-chain Phase 2 shielded transfer.
 // Notice what is ABSENT on-chain: ZERO amounts, ZERO blinding factors, ZERO spent
+const (
+	// TestnetChainID is the canonical network identifier for QuantaPay's live research testnet.
+	TestnetChainID = "quantapay-testnet-1"
+	// MainnetChainID is the canonical network identifier for QuantaPay Mainnet Genesis.
+	MainnetChainID = "quantapay-mainnet-1"
+)
+
+// ZKTransaction is a 100% shielded post-quantum transaction.
 // Merkle leaf indices, and ZERO sender public keys or 4.6 KB spend signatures!
 type ZKTransaction struct {
 	Version        uint8                     `json:"version"`
+	ChainID        string                    `json:"chain_id,omitempty"` // Bound into SigHash & STARK Fiat-Shamir on strict networks (Mainnet)
 	AnchorRoots    []stark.Digest            `json:"anchor_roots"`
 	Nullifiers     []stark.Digest            `json:"nullifiers"`
 	OutCommitments []stark.Digest            `json:"out_commitments"`
@@ -164,6 +173,11 @@ func (tx *ZKTransaction) SigHash() [32]byte {
 	h := sha3.New256()
 	h.Write([]byte("pqpay.zktx.sighash.v2"))
 	h.Write([]byte{tx.Version})
+	if tx.ChainID != "" {
+		h.Write([]byte("pqpay.chain_id.v1:"))
+		h.Write([]byte(tx.ChainID))
+		h.Write([]byte{0})
+	}
 	var feeBuf [8]byte
 	binary.LittleEndian.PutUint64(feeBuf[:], tx.Fee)
 	h.Write(feeBuf[:])
@@ -602,6 +616,9 @@ func (w *ZKWallet) CreateZKPaymentWithReceipt(
 		EncryptedNotes: outEncs,
 		Fee:            fee,
 	}
+	if pool != nil && pool.StrictChainID() {
+		tx.ChainID = pool.ChainID()
+	}
 	sighash := tx.SigHash()
 
 	// Generate transparent Goldilocks zk-STARK bound to tx.SigHash()!
@@ -750,6 +767,7 @@ type ZKBlock struct {
 	ProposerPKHash      pqcrypto.Hash               `json:"proposer_pk_hash"`
 	ProposerSig         *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
 	QuorumCert          []*ZKVote                   `json:"quorum_cert,omitempty"`
+	ChainID             string                      `json:"chain_id,omitempty"` // Bound into HeaderDigest & QC on strict networks (Mainnet)
 }
 
 // HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig and QuorumCert votes.
@@ -802,6 +820,9 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 	for i := range b.StateOps {
 		id := b.StateOps[i].OpID()
 		parts = append(parts, id[:])
+	}
+	if b.ChainID != "" {
+		parts = append(parts, []byte("pqpay.chain_id.v1:"+b.ChainID))
 	}
 	return pqcrypto.HashDomain("pqpay.zkblock.v2", parts...)
 }
@@ -867,6 +888,7 @@ type PoolSnapshot struct {
 // Vault, Phase 9.5 epoch-batched reward accrual, and parallel multi-core zk-STARK verification.
 type ZKPool struct {
 	mu                   sync.RWMutex
+	chainID              string
 	policy               monetary.Policy
 	tree                 *stark.PoseidonTree
 	disk                 *DiskPoolStore // Optional Phase 9.4 pure-Go disk-backed LSM/output store (keeps RAM bounded forever)
@@ -928,6 +950,68 @@ func (p *ZKPool) Height() uint64 {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.height
+}
+
+// SetChainID configures the network ChainID for cross-network replay protection.
+// Empty or TestnetChainID retains full rolling-upgrade compatibility with legacy testnet
+// blocks/txs while rejecting Mainnet or foreign ChainIDs; MainnetChainID (or any custom
+// non-testnet ChainID) strictly requires every tx and block to bind that exact ChainID.
+func (p *ZKPool) SetChainID(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.chainID = strings.TrimSpace(id)
+}
+
+// ChainID returns the configured ChainID (empty means legacy testnet compatibility mode).
+func (p *ZKPool) ChainID() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.chainID
+}
+
+// EffectiveChainID returns the configured ChainID, defaulting to TestnetChainID when unset.
+func (p *ZKPool) EffectiveChainID() string {
+	if id := p.ChainID(); id != "" {
+		return id
+	}
+	return TestnetChainID
+}
+
+// StrictChainID reports whether this pool requires explicit ChainID binding on all txs and blocks.
+func (p *ZKPool) StrictChainID() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.strictChainIDLocked()
+}
+
+func (p *ZKPool) strictChainIDLocked() bool {
+	return p.chainID != "" && p.chainID != TestnetChainID
+}
+
+func (p *ZKPool) checkTxChainIDLocked(tx *ZKTransaction) error {
+	if p.strictChainIDLocked() {
+		if tx.ChainID != p.chainID {
+			return fmt.Errorf("tx chain_id mismatch: got %q, want %q (cross-network replay blocked)", tx.ChainID, p.chainID)
+		}
+		return nil
+	}
+	if tx.ChainID != "" && tx.ChainID != TestnetChainID {
+		return fmt.Errorf("foreign tx chain_id %q rejected on %s", tx.ChainID, TestnetChainID)
+	}
+	return nil
+}
+
+func (p *ZKPool) checkBlockChainIDLocked(b *ZKBlock) error {
+	if p.strictChainIDLocked() {
+		if b.ChainID != p.chainID {
+			return fmt.Errorf("block chain_id mismatch: got %q, want %q (cross-network block blocked)", b.ChainID, p.chainID)
+		}
+		return nil
+	}
+	if b.ChainID != "" && b.ChainID != TestnetChainID {
+		return fmt.Errorf("foreign block chain_id %q rejected on %s", b.ChainID, TestnetChainID)
+	}
+	return nil
 }
 
 func (p *ZKPool) Root() stark.Digest {
@@ -1142,6 +1226,9 @@ func (p *ZKPool) verifyTxStatefulLocked(tx *ZKTransaction) error {
 	}
 	if tx.Version != 2 {
 		return fmt.Errorf("unsupported ZK tx version: %d", tx.Version)
+	}
+	if err := p.checkTxChainIDLocked(tx); err != nil {
+		return err
 	}
 	if len(tx.Nullifiers) == 0 || len(tx.AnchorRoots) != len(tx.Nullifiers) {
 		return errors.New("invalid spend nullifier/anchor count")
@@ -1566,6 +1653,9 @@ func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validat
 		StateOps:            acceptedOps,
 		ProposerPKHash:      proposerPKHash,
 	}
+	if p.strictChainIDLocked() {
+		blk.ChainID = p.chainID
+	}
 	if len(accepted) > 0 {
 		if err := AttachBlockAggProof(blk); err != nil {
 			return nil, fmt.Errorf("candidate block agg STARK: %w", err)
@@ -1599,6 +1689,9 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 
 	if b.Height != p.height+1 {
 		return fmt.Errorf("candidate height mismatch: got %d, want %d", b.Height, p.height+1)
+	}
+	if err := p.checkBlockChainIDLocked(b); err != nil {
+		return err
 	}
 	if b.ParentRoot != p.tree.Root() {
 		return fmt.Errorf("candidate parent root mismatch at height %d", b.Height)
@@ -1814,6 +1907,9 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 		StateOps:            acceptedOps,
 		ProposerPKHash:      proposerPKHash,
 	}
+	if p.strictChainIDLocked() {
+		blk.ChainID = p.chainID
+	}
 	if len(accepted) > 0 {
 		if err := AttachBlockAggProof(blk); err != nil {
 			return nil, fmt.Errorf("produce block agg STARK: %w", err)
@@ -1881,6 +1977,9 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	}
 	if b.Height != p.height+1 {
 		return fmt.Errorf("block height gap: got %d, want %d", b.Height, p.height+1)
+	}
+	if err := p.checkBlockChainIDLocked(b); err != nil {
+		return err
 	}
 	if b.ParentRoot != p.tree.Root() {
 		return fmt.Errorf("parent root mismatch at height %d", b.Height)

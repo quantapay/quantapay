@@ -92,6 +92,7 @@ func (d *Daemon) handleCompactOutputs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSONMaybeGzip(w, r, http.StatusOK, map[string]any{
+		"chain_id":        d.pool.EffectiveChainID(),
 		"height":          d.pool.Height(),
 		"state_root":      d.pool.Root().Hex(),
 		"min_tx_fee":      d.EffectiveMinFee(),

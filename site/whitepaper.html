@@ -224,7 +224,7 @@
       5. Mandatory timelock window before activation.
     </div>
     <p>
-      <strong>Chamber 1</strong> executes private quadratic voting via a 2048-row depth-32 Goldilocks zk-STARK circuit proving <span class="mono">w&sup2; &le; v</span> (via a 56-bit range proof on <span class="mono">v &minus; w&sup2;</span>) against the proposal's historical snapshot Merkle root, using domain-separated <span class="mono">VoteNullifier</span>s completely disjoint from spend nullifiers. <strong>Chamber 2</strong> (a 1-person-1-vote ML-DSA-87 Citizen Veto Council) can veto harmful upgrades during the timelock window. Passed upgrades hot-swap the active runtime parameters and Crypto-Agility Registry automatically at <span class="mono">ActivationHeight</span> without halting or forking the chain.
+      <strong>Chamber 1</strong> executes private quadratic voting via a 2048-row depth-32 Goldilocks zk-STARK circuit proving <span class="mono">w&sup2; &le; v</span> (via a 56-bit range proof on <span class="mono">v &minus; w&sup2;</span>) against the proposal's historical snapshot Merkle root, using domain-separated <span class="mono">VoteNullifier</span>s completely disjoint from spend nullifiers. <strong>Chamber 2</strong> (a 1-person-1-vote ML-DSA-87 Citizen Veto Council) can veto harmful upgrades during the timelock window. Passed upgrades hot-swap the active runtime parameters and Crypto-Agility Registry automatically at <span class="mono">ActivationHeight</span> without halting or forking the chain — enabling multi-decade resilience by introducing pure hash-based signatures (<span class="mono">SLH-DSA</span> / NIST FIPS 205), <span class="mono">FN-DSA</span> (FIPS 206), or hybrid stealth KEMs (<span class="mono">ML-KEM-1024 + HQC</span>) alongside hash-only STARKs if lattice assumptions ever weaken.
     </p>
 
     <h2 id="s9">9. Empirical Benchmarks, Reproducible Builds &amp; Independent Verification</h2>
@@ -235,7 +235,7 @@
         <tr><td>4-tx Aggregated <span class="mono">BlockAggAIR</span> STARK v4</td><td class="mono">50.6 KB proof · 512-tx parallel blocks</td><td>Shared FRI commitment + witness pruning</td></tr>
         <tr><td>Parallel Phase 1 UTXO Verification</td><td class="mono">23,068 TPS</td><td>24-core x86_64 Go 1.27</td></tr>
         <tr><td>Independent Second-Implementation Verifier</td><td class="mono">Pure Python stdlib (Barycentric Lagrange)</td><td><span class="mono">make audit-verify</span> (STARK v4 + 21M cap)</td></tr>
-        <tr><td>Race, Fuzzing &amp; BFT Chaos Verification</td><td class="mono">26/26 pkgs · 2.66M fuzz execs · 0 forks</td><td><span class="mono">go test -race</span> + 2v2 partition &amp; 20% loss</td></tr>
+        <tr><td>Race, Fuzzing &amp; BFT Chaos Verification</td><td class="mono">27/27 pkgs · 2.66M fuzz execs · 0 forks</td><td><span class="mono">go test -race</span> + 2v2 partition &amp; 20% loss</td></tr>
         <tr><td>Deterministic Reproducible Releases</td><td class="mono">Bit-for-bit SHA-256 + ML-DSA-87 manifest</td><td><span class="mono">-trimpath -buildvcs=false -buildid=</span></td></tr>
         <tr><td>Air-Gapped Single-File Wallet</td><td class="mono">2.70 MB self-contained HTML + WASM</td><td>Works 100% offline with Wi-Fi off</td></tr>
         <tr><td>Live 4-Validator Multi-Cloud + Tor BFT</td><td class="mono">OCI (&times;2) + GCP (&times;1) + Tor-only (&times;1)</td><td>HotStuff O(N) · 3/4 ML-DSA-65 QC · <span class="mono">pqpay-visor</span></td></tr>

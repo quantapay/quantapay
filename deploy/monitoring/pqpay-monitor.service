@@ -1,0 +1,20 @@
+[Unit]
+Description=QuantaPay Lightweight Fleet Health Monitor
+After=network-online.target pqpayd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pqpay
+Group=pqpay
+EnvironmentFile=-/etc/pqpay/monitor.env
+ExecStart=/usr/bin/python3 /usr/local/bin/pqpay-monitor.py
+Restart=always
+RestartSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

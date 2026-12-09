@@ -10,6 +10,19 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineere
 
 ---
 
+## Protocol Comparison at a Glance
+
+| Property | QuantaPay (`QTP`) | Bitcoin (`BTC`) | Monero (`XMR`) | Zcash (`ZEC`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Quantum Resistance** | **100% NIST PQ (`ML-DSA`, `ML-KEM`, Hash STARK v4)** | ECDSA / Schnorr (Shor-vulnerable) | Ed25519 RingCT (Shor-vulnerable) | Elliptic-Curve / Halo2 (Shor-vulnerable) |
+| **Default Privacy** | **100% Mandatory Shielded Pool** | Transparent Ledger | Mandatory Ring Sigs | Opt-in Shielded + Transparent |
+| **ZK Trusted Setup** | **None** (Pure Hash Goldilocks STARK) | N/A | None (Bulletproofs+) | None on Orchard (Legacy had ceremonies) |
+| **Finality & UX** | **~3s HotStuff BFT · ~0.88s WASM · POS / Webhooks / L1 Subs** | ~10–60 min PoW | ~20 min (10 confs) | ~75s–12 min PoW |
+| **Supply Cap** | **21,000,000 QTP · 0% Pre-mine (Constitutional)** | 21,000,000 BTC · 0% Pre-mine | Perpetual Tail Emission | 21,000,000 ZEC |
+| **Auditability & Agility** | **0 External Go Deps · Python Verifier · Forkless `SLH-DSA`/Hybrid Ready** | C++ · Soft/Hard Forks | C++ + External Libs · Hard Forks | Rust · Network Upgrades |
+
+---
+
 ## Key Properties
 
 - **NIST Post-Quantum Cryptography**: Native **ML-DSA-87 / ML-DSA-65** (FIPS 204), **ML-KEM-1024** (FIPS 203), **SHA-3 / SHAKE** (FIPS 202), and hybrid **TLS 1.3 (`X25519MLKEM768` / `SecP384r1MLKEM1024`)** with channel-bound ML-DSA-87 mutual peer authentication.
@@ -35,6 +48,7 @@ Full illustrated guide: **[https://quantapay.org/wallet-guide.html](https://quan
 
 ### Option A — Zero-Custody Web Wallet (`https://wallet.quantapay.org`, ~2 min)
 1. **Open [https://wallet.quantapay.org](https://wallet.quantapay.org)** (or download the single-file offline `quantapay-wallet-offline.html` for air-gapped use). Wait ~1s for `PQ-WASM Ready`.
+   > **Large-Holder Cold Storage Guidance:** Any live web origin carries residual server-compromise risk. For high-value Mainnet holdings, verify `SHA256SUMS.txt` from GitHub Releases and use air-gapped `quantapay-wallet-offline.html` or `pqpay wallet` CLI with `2-of-3` Shamir shares.
 2. **Create New Wallet**: Choose an AES-256-GCM local vault passphrase (310,000 PBKDF2 iterations + 15m auto-lock) or leave blank for RAM-only ephemeral mode.
 3. **Create a 2-of-3 Quantum-Safe Shamir Backup**: Open *Un-losable Recovery (Shamir)* → **Generate Quantum-Safe Recovery Shares** → click **Self-Test Recovery Math** → print/save the 3 cards in separate locations (e.g., Password Manager, Home Safe, Trusted Family). Lose any device or 1 card and still recover 100%; stealing 1 card leaks mathematically **0 bits** even against a quantum computer.
 4. **Receive & Send Privately**: Share your `qtpzk1...` stealth address, click **Sync Shielded Notes** to decrypt incoming outputs locally, and prove Goldilocks zk-STARK transactions directly in WebAssembly.
@@ -88,10 +102,10 @@ Open `http://127.0.0.1:8080` locally to inspect your synced node, or view the li
 ## Independent Verification, Tests & Demos
 
 ```bash
-# 1-command pre-audit gate: independent Python STARK v4 & 21M supply verifier + BFT chaos + 26-pkg -race
+# 1-command pre-audit gate: independent Python STARK v4 & 21M supply verifier + BFT chaos + 27-pkg -race
 make audit-verify
 
-# Full race-checked unit, adversarial, and multi-node integration suite (26 packages)
+# Full race-checked unit, adversarial, and multi-node integration suite (27 packages)
 GOMAXPROCS=2 go test -race -count=1 ./...
 
 # Interactive protocol demos & benchmarks
@@ -121,8 +135,9 @@ go run ./cmd/pqpay bench --batch=200                # Parallel PQ UTXO verificat
 | `pkg/monetary` | Immutable 21M hard cap, canonical 3s ~100-year halving curve (`0.24971460 QTP/blk`, `42,048,000` blks/4yr), Zcash Epoch-0 80/20 founder stream, Fee Smoothing Vault |
 | `pkg/oracle`, `pkg/qusd` | BFT 2/3 TWAP QTP/USD oracle (±25% circuit breaker, USD-targeted auto-`MinTxFee`) + Stage-1 P2P & Stage-2 qUSD design |
 | `pkg/directory`, `pkg/scanserver`, `pkg/subscription` | Short PQ QR (`qtp1s`/`@handle`), read-only Viewing-Key (`qtpvk1...`) Stripe-compatible HMAC webhook scan server, native zero-custody USD/Yield L1 subscriptions |
-| `pkg/visor`, `pkg/bootstrap` | Zero-downtime Canary/Rolling upgrade orchestrator (`pqpay-visor`) & Safe Zero-Touch `pqpay init-validator` bootstrapper |
+| `pkg/visor`, `pkg/bootstrap`, `pkg/genesis` | Zero-downtime Canary/Rolling upgrade orchestrator (`pqpay-visor`), Safe Zero-Touch `pqpay init-validator`, and deterministic SHA3-verified `genesis.json` + Fair-Launch gate (`pqpay genesis`) |
 | `audit/verifier_py/` | Independent zero-dependency Python stdlib STARK v4 (Barycentric Lagrange) & 21M supply verifier (`make audit-verify`) |
+| `deploy/merchant/`, `deploy/monitoring/` | 1-command zero-spend-key Merchant POS & Stripe-compatible webhook Docker kit + pure-Python stdlib fleet health monitor (`pqpay-monitor.py`) |
 | `pkg/contracts` | Gas-bounded deterministic Note-Predicate VM + Timelock, MultiSig, HTLC, Escrow, Covenant Vault |
 | `pkg/ledger` | Parallel shielded UTXO + Note-Predicate verification, per-asset conservation, custom token caps |
 | `pkg/consensus` | Snowman metastable PoS (`k`/`alpha`/`beta`), ML-DSA-65 voting, Byzantine equivocation slashing |

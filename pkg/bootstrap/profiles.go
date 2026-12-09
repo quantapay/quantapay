@@ -16,11 +16,13 @@ import (
 	"strings"
 
 	pqruntime "pqpay/pkg/runtime"
+	"pqpay/pkg/zkpool"
 )
 
 // NetworkProfile captures immutable consensus & bootstrap defaults for a QuantaPay network.
 type NetworkProfile struct {
 	Name                   string   `json:"name"`
+	ChainID                string   `json:"chain_id"`
 	Channel                string   `json:"channel"`
 	DefaultSeeds           []string `json:"default_seeds"`
 	GenesisValidators      []string `json:"genesis_validators"`
@@ -54,6 +56,7 @@ func ProfileByName(name string) (*NetworkProfile, error) {
 		constDigest := pqruntime.DefaultConstitution(4).Digest().Hex()
 		return &NetworkProfile{
 			Name:    "testnet",
+			ChainID: zkpool.TestnetChainID,
 			Channel: "testnet",
 			DefaultSeeds: []string{
 				"seed1.quantapay.org:9000",
@@ -84,6 +87,7 @@ func ProfileByName(name string) (*NetworkProfile, error) {
 		constDigest := pqruntime.DefaultConstitution(201_600).Digest().Hex()
 		return &NetworkProfile{
 			Name:                   "mainnet",
+			ChainID:                zkpool.MainnetChainID,
 			Channel:                "mainnet",
 			DefaultSeeds:           nil,
 			GenesisValidators:      nil,
