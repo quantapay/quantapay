@@ -177,7 +177,7 @@ func (d *Daemon) publishBlockEvent(b *zkpool.ZKBlock) {
 		Round:           b.Round,
 		TimestampUnix:   b.TimestampUnix,
 		StateRoot:       b.NewRoot.Hex(),
-		MinTxFee:        d.host.ActiveRuntime().MinTxFee,
+		MinTxFee:        d.EffectiveMinFee(),
 		TxCount:         len(b.Txs),
 		NextLeafIndex:   nextLeaf,
 		Outputs:         compact,

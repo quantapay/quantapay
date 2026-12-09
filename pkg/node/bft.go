@@ -315,7 +315,7 @@ func (d *Daemon) bftLoop(ctx context.Context) {
 func (d *Daemon) bftTick() {
 	curHeight := d.pool.Height()
 	nextHeight := curHeight + 1
-	hasPending := d.mempoolSize() > 0
+	hasPending := d.mempoolSize() > 0 || d.stateOpPoolSize() > 0
 
 	d.bft.mu.Lock()
 	if len(d.bft.roster) == 0 || !d.bft.selfInRoster {
@@ -381,7 +381,8 @@ func (d *Daemon) bftTick() {
 	d.bft.mu.Unlock()
 
 	pending := d.drainMempool()
-	cand, err := d.pool.BuildCandidateBlock(d.identity, d.rewardAddr, pending, round)
+	pendingOps := d.drainStateOps()
+	cand, err := d.pool.BuildCandidateBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps, round)
 	if err != nil {
 		log.Printf("[pqpayd] BFT candidate build error (h=%d r=%d): %v", nextHeight, round, err)
 		return
@@ -446,8 +447,17 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 			b.Height, b.Round, b.ProposerPKHash.Short(), expectedLeader.Short())
 		return
 	}
+	if d.cfg.MaxBlockTxs > 0 && len(b.Txs) > d.cfg.MaxBlockTxs {
+		log.Printf("[pqpayd] BFT rejected oversized proposal #%d: %d txs > MaxBlockTxs %d",
+			b.Height, len(b.Txs), d.cfg.MaxBlockTxs)
+		return
+	}
 	if err := d.pool.VerifyCandidateBlock(b); err != nil {
 		log.Printf("[pqpayd] BFT rejected invalid proposal #%d (round=%d): %v", b.Height, b.Round, err)
+		return
+	}
+	if err := d.validateBlockStateOps(b); err != nil {
+		log.Printf("[pqpayd] BFT rejected invalid state ops in proposal #%d (round=%d): %v", b.Height, b.Round, err)
 		return
 	}
 

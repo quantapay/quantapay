@@ -47,9 +47,11 @@ type Config struct {
 	FaucetAmountQTP  float64        // Optional opt-in testnet faucet payout per claim (0 = disabled)
 	FaucetCooldown   time.Duration  // Per-IP / per-address faucet cooldown (default 1h)
 	FaucetMaxPerHour int            // Global rolling 1h faucet cap (default 30)
-	StakingPolicy    staking.Policy // Optional validator staking parameters
-	TorProxy         string         // Optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion peering
-	TorAll           bool           // If true and TorProxy is set, route ALL outbound P2P peering through Tor SOCKS5
+	StakingPolicy               staking.Policy                        // Optional validator staking parameters
+	MaxBlockTxs                 int                                   // Per-block shielded tx cap (default 64) for fee market & spam defense
+	WeakSubjectivityCheckpoints []zkpool.WeakSubjectivityCheckpoint   // Pinned (Height, Root) anchors rejecting Long-Range Attack forks
+	TorProxy                    string                                // Optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion peering
+	TorAll                      bool                                  // If true and TorProxy is set, route ALL outbound P2P peering through Tor SOCKS5
 }
 
 // Daemon is a running pqpayd node instance.
@@ -67,6 +69,7 @@ type Daemon struct {
 	swaps      *swap.Registry
 	faucet     *faucetLimiter
 	events     *eventHub
+	feeMarket  *feeMarketState
 	net        *p2p.Node
 	httpSrv    *http.Server
 	bft        *bftState
@@ -77,9 +80,10 @@ type Daemon struct {
 	hasCheckpoint        bool
 	lastCheckpointHeight uint64
 	submitMu             sync.Mutex
-	submitTimes   []time.Time
-	mempool        map[pqcrypto.Hash]*zkpool.ZKTransaction
-	recentTxs      map[pqcrypto.Hash]*zkpool.ZKTransaction
+	submitTimes          []time.Time
+	mempool              map[pqcrypto.Hash]*zkpool.ZKTransaction
+	stateOpPool          map[pqcrypto.Hash]zkpool.StateOp
+	recentTxs            map[pqcrypto.Hash]*zkpool.ZKTransaction
 	recentTxOrder  []pqcrypto.Hash
 	bftWakeCh      chan struct{}
 	starkVerifySem chan struct{}
@@ -120,6 +124,9 @@ func Start(cfg Config) (*Daemon, error) {
 	}
 	if cfg.TimelockBlks == 0 {
 		cfg.TimelockBlks = 4
+	}
+	if cfg.MaxBlockTxs <= 0 {
+		cfg.MaxBlockTxs = DefaultMaxBlockTxs
 	}
 
 	store, err := storage.Open(cfg.DataDir)
@@ -264,6 +271,9 @@ func Start(cfg Config) (*Daemon, error) {
 				if act, gerr := gov.OnBlockFinalized(b.Height); gerr == nil && act != nil {
 					pool.SetPolicy(act.Policy)
 				}
+				for _, op := range b.StateOps {
+					_, _ = stakeReg.ApplyStateOp(op, b.Height, pool)
+				}
 				if b.ValidatorPay > 0 {
 					signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
 					for _, v := range b.QuorumCert {
@@ -334,6 +344,16 @@ func Start(cfg Config) (*Daemon, error) {
 		log.Printf("[pqpayd] Phase 9.5 Epoch-Batched Rewards ENABLED (epoch=%d blocks, activation=#%d, active_now=%v, next_founder_payout=#%d)",
 			er.EpochBlocks, er.ActivationHeight, er.ActiveAtCurrentHeight, er.NextFounderPayoutBlock)
 	}
+	for _, cp := range cfg.WeakSubjectivityCheckpoints {
+		if err := pool.AddWeakSubjectivityCheckpoint(cp.Height, cp.Root); err != nil {
+			_ = pool.CloseDiskStore()
+			return nil, fmt.Errorf("apply weak subjectivity checkpoint #%d: %w", cp.Height, err)
+		}
+	}
+	if ws := pool.WeakSubjectivityStats(); ws.Enabled {
+		log.Printf("[pqpayd] Weak Subjectivity Long-Range Defense ACTIVE (%d pinned checkpoints, latest=#%d root=%s)",
+			ws.Count, ws.LatestHeight, ws.LatestRootShort)
+	}
 
 	// NOTE: Do NOT synchronously scan the full chain with node.key at startup (or on every
 	// block/snapshot commit). Validators and full nodes—especially low-vCPU hosts or Mainnet
@@ -368,8 +388,10 @@ func Start(cfg Config) (*Daemon, error) {
 		lastCheckpointHeight: baseCheckpointHeight,
 		faucet:         faucet,
 		events:         newEventHub(),
+		feeMarket:      newFeeMarketState(host.ActiveRuntime().MinTxFee, cfg.MaxBlockTxs),
 		bft:            bft,
 		mempool:        make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
+		stateOpPool:    make(map[pqcrypto.Hash]zkpool.StateOp),
 		recentTxs:      make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
 		bftWakeCh:      make(chan struct{}, 1),
 		starkVerifySem: make(chan struct{}, verifyWorkers),
@@ -405,6 +427,9 @@ func Start(cfg Config) (*Daemon, error) {
 		},
 		OnZKVote: func(v *zkpool.ZKVote) {
 			d.handleRemoteVote(v)
+		},
+		OnStateOp: func(op zkpool.StateOp) bool {
+			return d.admitStateOp(op)
 		},
 	})
 	if err != nil {
@@ -494,13 +519,23 @@ func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, pen
 	if tx == nil {
 		return false, p2p.StrikeInvalidFrame, "nil zk transaction"
 	}
-	if tx.Fee < d.host.ActiveRuntime().MinTxFee {
-		return false, 0, "fee below MinTxFee"
+	if tx.Fee < d.EffectiveMinFee() {
+		return false, 0, "fee below active dynamic MinTxFee"
 	}
 	d.mu.Lock()
 	if len(d.mempool) >= maxMempoolTxs {
-		d.mu.Unlock()
-		return false, 0, "mempool full"
+		// Reject upfront only if mempool is full AND this tx cannot outbid the lowest-fee tx.
+		canOutbid := false
+		for _, existing := range d.mempool {
+			if tx.Fee > existing.Fee {
+				canOutbid = true
+				break
+			}
+		}
+		if !canOutbid {
+			d.mu.Unlock()
+			return false, 0, "mempool full (fee too low to evict)"
+		}
 	}
 	d.mu.Unlock()
 
@@ -529,10 +564,11 @@ func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, pen
 	}
 	id := pqcrypto.Hash(tx.SigHash())
 	d.mu.Lock()
-	if len(d.mempool) < maxMempoolTxs {
-		d.mempool[id] = tx
-	}
+	admitted := d.insertMempoolWithPriorityLocked(id, tx)
 	d.mu.Unlock()
+	if !admitted {
+		return false, 0, "mempool full (fee too low)"
+	}
 	d.publishMempoolTxEvent(tx)
 	d.wakeBFT()
 	return true, 0, ""
@@ -566,12 +602,12 @@ func (d *Daemon) lookupZKTx(sigHash pqcrypto.Hash) *zkpool.ZKTransaction {
 
 func (d *Daemon) drainMempool() []*zkpool.ZKTransaction {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	out := make([]*zkpool.ZKTransaction, 0, len(d.mempool))
 	for _, tx := range d.mempool {
 		out = append(out, tx)
 	}
-	return out
+	d.mu.Unlock()
+	return sortAndCapBlockTxs(out, d.cfg.MaxBlockTxs)
 }
 
 func (d *Daemon) pruneMempool(b *zkpool.ZKBlock) {
@@ -676,11 +712,16 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 
 func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 	d.pruneMempool(b)
+	d.pruneStateOps(b)
+	if d.feeMarket != nil {
+		d.feeMarket.ObserveBlock(len(b.Txs), d.host.ActiveRuntime().MinTxFee)
+	}
 	if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
 		d.pool.SetPolicy(act.Policy)
 		log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
 			b.Height, act.Version, act.Name, act.MinTxFee)
 	}
+	d.applyBlockStateOps(b)
 	if d.staking != nil {
 		if b.ValidatorPay > 0 {
 			signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
@@ -754,11 +795,16 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 			break
 		}
 		d.pruneMempool(b)
+		d.pruneStateOps(b)
+		if d.feeMarket != nil {
+			d.feeMarket.ObserveBlock(len(b.Txs), d.host.ActiveRuntime().MinTxFee)
+		}
 		if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
 			d.pool.SetPolicy(act.Policy)
 			log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
 				b.Height, act.Version, act.Name, act.MinTxFee)
 		}
+		d.applyBlockStateOps(b)
 		if d.staking != nil {
 			if b.ValidatorPay > 0 {
 				signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
@@ -823,7 +869,7 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 	if tx == nil {
 		return errors.New("nil transaction")
 	}
-	minFee := d.host.ActiveRuntime().MinTxFee
+	minFee := d.EffectiveMinFee()
 	if tx.Fee < minFee {
 		return fmt.Errorf("fee %d below active minimum %d", tx.Fee, minFee)
 	}
@@ -832,8 +878,11 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 	}
 	id := pqcrypto.Hash(tx.SigHash())
 	d.mu.Lock()
-	d.mempool[id] = tx
+	admitted := d.insertMempoolWithPriorityLocked(id, tx)
 	d.mu.Unlock()
+	if !admitted {
+		return errors.New("mempool full: increase transaction fee to prioritize")
+	}
 	_ = d.net.SubmitZKTxDandelion(tx)
 	d.publishMempoolTxEvent(tx)
 	d.wakeBFT()
@@ -843,7 +892,8 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 // ProduceBlockNow immediately produces, broadcasts, and persists one block (used by validator loop & tests).
 func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
 	pending := d.drainMempool()
-	blk, err := d.pool.ProduceBlock(d.identity, d.rewardAddr, pending)
+	pendingOps := d.drainStateOps()
+	blk, err := d.pool.ProduceBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps)
 	if err != nil {
 		return nil, err
 	}
@@ -859,7 +909,7 @@ func (d *Daemon) SendPrivatePayment(toEncoded string, amountAtomic uint64, memo 
 	if err != nil {
 		return nil, 0, err
 	}
-	fee := d.host.ActiveRuntime().MinTxFee
+	fee := d.EffectiveMinFee()
 	_, _ = d.wallet.Scan(d.pool)
 	t0 := time.Now()
 	tx, err := d.wallet.CreateZKPayment(d.pool, recipient, amountAtomic, fee, memo)

@@ -220,6 +220,10 @@ func (r *Registry) Delegate(req *DelegateRequest, currentHeight uint64) (*Delega
 // enforces real zk-STARK bond locking when RequireOnChainBond is true (or BondTx is provided),
 // prevents bond replay, and updates the validator's effective BFT voting weight.
 func (r *Registry) DelegateWithPool(req *DelegateRequest, currentHeight uint64, pool *zkpool.ZKPool) (*DelegationRecord, error) {
+	return r.delegateWithPoolMode(req, currentHeight, pool, false)
+}
+
+func (r *Registry) delegateWithPoolMode(req *DelegateRequest, currentHeight uint64, pool *zkpool.ZKPool, allowCommittedBond bool) (*DelegationRecord, error) {
 	if req == nil || req.DelegatorSig == nil || req.DelegatorSig.Alg != pqcrypto.SigAlgMLDSA87 {
 		return nil, errors.New("valid ML-DSA-87 delegator_sig required")
 	}
@@ -255,7 +259,7 @@ func (r *Registry) DelegateWithPool(req *DelegateRequest, currentHeight uint64, 
 		if pool == nil {
 			return nil, errors.New("ZKPool required to verify on-chain delegation bond_tx")
 		}
-		bonded, bh, err := zkpool.VerifyDelegationBondTx(pool, req.BondTx, req.ValidatorID, delPKHash, minDel)
+		bonded, bh, err := verifyDelegationBond(pool, req.BondTx, req.ValidatorID, delPKHash, minDel, allowCommittedBond)
 		if err != nil {
 			return nil, fmt.Errorf("on-chain delegation bond verification failed: %w", err)
 		}

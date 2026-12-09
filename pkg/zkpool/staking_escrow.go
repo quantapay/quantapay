@@ -138,7 +138,21 @@ func VerifyStakingBondTx(
 	if validatorID.IsZero() {
 		return 0, pqcrypto.Hash{}, errors.New("validator_id required")
 	}
-	return verifyEscrowMemoTx(pool, tx, FormatBondMemo(validatorID), minStake, "validator_id")
+	return verifyEscrowMemoTx(pool, tx, FormatBondMemo(validatorID), minStake, "validator_id", false)
+}
+
+// VerifyStakingBondTxCommitted verifies a staking BondTx that may either still be unspent in
+// mempool OR already committed on-chain in `pool` (used during consensus block StateOp apply & WAL replay).
+func VerifyStakingBondTxCommitted(
+	pool *ZKPool,
+	tx *ZKTransaction,
+	validatorID pqcrypto.Hash,
+	minStake uint64,
+) (bondedAtomic uint64, txHash pqcrypto.Hash, err error) {
+	if validatorID.IsZero() {
+		return 0, pqcrypto.Hash{}, errors.New("validator_id required")
+	}
+	return verifyEscrowMemoTx(pool, tx, FormatBondMemo(validatorID), minStake, "validator_id", true)
 }
 
 // VerifyDelegationBondTx cryptographically verifies a Goldilocks zk-STARK delegation bond tx
@@ -153,7 +167,22 @@ func VerifyDelegationBondTx(
 	if validatorID.IsZero() || delegatorPKHash.IsZero() {
 		return 0, pqcrypto.Hash{}, errors.New("validator_id and delegator_pk_hash required")
 	}
-	return verifyEscrowMemoTx(pool, tx, FormatDelegationMemo(validatorID, delegatorPKHash), minAmount, "delegation")
+	return verifyEscrowMemoTx(pool, tx, FormatDelegationMemo(validatorID, delegatorPKHash), minAmount, "delegation", false)
+}
+
+// VerifyDelegationBondTxCommitted verifies a delegation BondTx that may either be unspent OR
+// already committed on-chain in `pool` (used during consensus block StateOp apply & WAL replay).
+func VerifyDelegationBondTxCommitted(
+	pool *ZKPool,
+	tx *ZKTransaction,
+	validatorID pqcrypto.Hash,
+	delegatorPKHash pqcrypto.Hash,
+	minAmount uint64,
+) (bondedAtomic uint64, txHash pqcrypto.Hash, err error) {
+	if validatorID.IsZero() || delegatorPKHash.IsZero() {
+		return 0, pqcrypto.Hash{}, errors.New("validator_id and delegator_pk_hash required")
+	}
+	return verifyEscrowMemoTx(pool, tx, FormatDelegationMemo(validatorID, delegatorPKHash), minAmount, "delegation", true)
 }
 
 func verifyEscrowMemoTx(
@@ -162,12 +191,35 @@ func verifyEscrowMemoTx(
 	wantMemo []byte,
 	minAmount uint64,
 	label string,
+	allowCommitted bool,
 ) (bondedAtomic uint64, txHash pqcrypto.Hash, err error) {
 	if pool == nil || tx == nil {
 		return 0, pqcrypto.Hash{}, errors.New("pool and bond_tx required")
 	}
 	if err := pool.VerifyZKTransaction(tx); err != nil {
-		return 0, pqcrypto.Hash{}, fmt.Errorf("bond_tx zk-STARK verification failed: %w", err)
+		confirmedOnChain := false
+		if allowCommitted && len(tx.Nullifiers) > 0 && len(tx.OutCommitments) > 0 {
+			allSpent := true
+			for _, nf := range tx.Nullifiers {
+				if !pool.HasNullifier(nf) {
+					allSpent = false
+					break
+				}
+			}
+			allCommitted := allSpent
+			if allCommitted {
+				for _, cm := range tx.OutCommitments {
+					if _, ok := pool.FindOutputByCommitment(cm); !ok {
+						allCommitted = false
+						break
+					}
+				}
+			}
+			confirmedOnChain = allCommitted
+		}
+		if !confirmedOnChain {
+			return 0, pqcrypto.Hash{}, fmt.Errorf("bond_tx zk-STARK verification failed: %w", err)
+		}
 	}
 	if len(tx.OutCommitments) != len(tx.EncryptedNotes) || len(tx.OutCommitments) == 0 {
 		return 0, pqcrypto.Hash{}, errors.New("bond_tx has malformed outputs")

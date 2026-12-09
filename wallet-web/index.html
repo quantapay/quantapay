@@ -1430,13 +1430,18 @@
 
         <div class="card">
           <div class="card-header">
-            <h3>RPC / Node Endpoint</h3>
-            <button class="btn btn-secondary btn-sm" onclick="resetDefaultRPC()">Reset to explorer.quantapay.org</button>
+            <h3>Multi-Sentry RPC Failover &amp; Header Check</h3>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <span class="pill pill-emerald" id="rpc-active-pill">Active: explorer.quantapay.org</span>
+              <span class="pill" id="rpc-cross-check-pill">1 Sentry</span>
+              <button class="btn btn-secondary btn-sm" onclick="verifyCrossSentryConsensus()">Verify Cross-Sentry Root</button>
+              <button class="btn btn-secondary btn-sm" onclick="resetDefaultRPC()">Reset Default</button>
+            </div>
           </div>
-          <p class="muted" style="margin-top:0;">Point this wallet at any QuantaPay node (including your own self-hosted <span class="mono">http://127.0.0.1:8080</span>). Even an untrusted node cannot steal funds or fake balances because this WASM wallet cryptographically verifies the full Poseidon Merkle root locally.</p>
+          <p class="muted" style="margin-top:0;">Enter one or more comma-separated QuantaPay sentry endpoints (e.g. <span class="mono">https://explorer.quantapay.org, http://127.0.0.1:8080</span>). If the primary sentry goes offline or returns 5xx, this wallet automatically fails over both REST and Live SSE to healthy backups and cross-checks Poseidon Merkle roots.</p>
           <div class="inline-row">
-            <input id="rpc-url-input" type="text" class="mono" style="flex:1;" />
-            <button class="btn btn-primary btn-sm" onclick="saveRPCUrl()">Save &amp; Re-Sync</button>
+            <input id="rpc-url-input" type="text" class="mono" style="flex:1;" placeholder="https://explorer.quantapay.org, https://backup-sentry.example" />
+            <button class="btn btn-primary btn-sm" onclick="saveRPCUrl()">Save Sentries &amp; Re-Sync</button>
           </div>
         </div>
 
@@ -1463,11 +1468,28 @@
     const VAULT_STORAGE_KEY = 'quantapay_vault_v1';
     const SCANCACHE_PREFIX = 'quantapay_scancache_v1_';
     const RPC_STORAGE_KEY = 'quantapay_rpc_v1';
+    const RPC_POOL_STORAGE_KEY = 'quantapay_rpc_pool_v1';
     const DEFAULT_RPC = 'https://explorer.quantapay.org';
     const ATOMIC_PER_QTP = 100_000_000;
     const PBKDF2_ITERS = 310000;
     const AUTO_LOCK_MS = 15 * 60 * 1000;
     const WASM_SCAN_SLICE_SIZE = 50; // Tiny micro-slice (~25ms per WASM call) so browser UI stays 60fps responsive!
+
+    function parseRpcEndpoints(raw) {
+      const items = String(raw || '')
+        .split(/[\n,]+/)
+        .map(s => s.trim().replace(/\/+$/, ''))
+        .filter(s => /^https?:\/\/.+/i.test(s));
+      const dedup = [];
+      for (const u of items) {
+        if (!dedup.includes(u)) dedup.push(u);
+      }
+      return dedup.length ? dedup : [DEFAULT_RPC];
+    }
+
+    const initialRpcEndpoints = parseRpcEndpoints(
+      localStorage.getItem(RPC_POOL_STORAGE_KEY) || localStorage.getItem(RPC_STORAGE_KEY) || DEFAULT_RPC
+    );
 
     const state = {
       wasmReady: false,
@@ -1475,7 +1497,9 @@
       offlineEmbedded: Boolean(window.__EMBEDDED_WASM_GZIP_B64__),
       wallet: null,        // { seed_hex, mnemonic, address, viewing_key, spend_pk_hash, validator_id }
       ephemeral: true,
-      rpcUrl: localStorage.getItem(RPC_STORAGE_KEY) || DEFAULT_RPC,
+      rpcEndpoints: initialRpcEndpoints,
+      rpcUrl: initialRpcEndpoints[0],
+      sseErrorCount: 0,
       lastOutputs: [],
       scannedUntil: 0,
       ownedNotesByLeaf: {},
@@ -1737,6 +1761,155 @@
       return Math.max(1, wasmWorkerPool.length);
     }
 
+    // Phase 9.6: Zeroize cached Go-WASM SpendKey/ViewKey buffers AND terminate every background
+    // Web Worker on lockWallet() so zero key material remains resident in WASM linear RAM.
+    function zeroizeAndTerminateWasmWorkers() {
+      try {
+        if (window.QuantaPayWASM && typeof window.QuantaPayWASM.zeroizeMemory === 'function') {
+          window.QuantaPayWASM.zeroizeMemory();
+        }
+      } catch (_) {}
+
+      while (wasmTaskQueue.length > 0) {
+        const task = wasmTaskQueue.shift();
+        try { task.reject(new Error('Vault locked; WASM worker memory zeroized')); } catch (_) {}
+      }
+
+      const activeSlots = wasmWorkerPool.splice(0, wasmWorkerPool.length);
+      for (const slot of activeSlots) {
+        for (const p of slot.pending.values()) {
+          try { p.reject(new Error('Vault locked; WASM worker memory zeroized')); } catch (_) {}
+        }
+        slot.pending.clear();
+        slot.ready = false;
+        slot.busy = false;
+        const w = slot.worker;
+        if (!w) continue;
+        let terminated = false;
+        const killNow = () => {
+          if (terminated) return;
+          terminated = true;
+          try { w.terminate(); } catch (_) {}
+        };
+        try {
+          w.onmessage = (ev) => {
+            if (ev && ev.data && ev.data.type === 'zeroized') killNow();
+          };
+          w.onerror = killNow;
+          w.postMessage({ type: 'zeroize' });
+          setTimeout(killNow, 60);
+        } catch (_) {
+          killNow();
+        }
+      }
+      wasmPoolBootPromise = null;
+    }
+
+    // ---------- Multi-Sentry RPC Auto-Failover & Cross-Node Header Verification ----------
+    function updateRPCStatusBadge() {
+      const act = document.getElementById('rpc-active-pill');
+      if (act) {
+        const host = state.rpcUrl.replace(/^https?:\/\//i, '');
+        act.textContent = `Active: ${host}`;
+      }
+      const cc = document.getElementById('rpc-cross-check-pill');
+      if (cc && state.rpcEndpoints.length <= 1) {
+        cc.className = 'pill';
+        cc.textContent = '1 Sentry (add backup for cross-check)';
+      }
+    }
+
+    function orderedRpcCandidates() {
+      const cur = (state.rpcUrl || DEFAULT_RPC).replace(/\/+$/, '');
+      const list = [cur];
+      for (const ep of (state.rpcEndpoints || [])) {
+        const clean = ep.replace(/\/+$/, '');
+        if (clean && !list.includes(clean)) list.push(clean);
+      }
+      return list;
+    }
+
+    async function rpcFetch(path, init = {}, opts = {}) {
+      const candidates = orderedRpcCandidates();
+      const timeoutMs = opts.timeoutMs || (path.includes('/api/tx/submit') ? 25000 : 12000);
+      let lastErr = null;
+      let lastResp = null;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const base = candidates[i];
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+        try {
+          const resp = await fetch(`${base}${path}`, ctrl ? { ...init, signal: ctrl.signal } : init);
+          if (timer) clearTimeout(timer);
+          if (resp.status >= 500 && i < candidates.length - 1) {
+            lastResp = resp;
+            continue;
+          }
+          if (base !== state.rpcUrl.replace(/\/+$/, '')) {
+            state.rpcUrl = base;
+            localStorage.setItem(RPC_STORAGE_KEY, base);
+            updateRPCStatusBadge();
+            showToast(`Auto-failover: switched active sentry to ${base.replace(/^https?:\/\//i, '')}`);
+            if (state.wallet) connectLiveSSE();
+          }
+          return resp;
+        } catch (err) {
+          if (timer) clearTimeout(timer);
+          lastErr = err;
+        }
+      }
+      if (lastResp) return lastResp;
+      throw lastErr || new Error('All configured RPC sentry endpoints failed');
+    }
+
+    async function verifyCrossSentryConsensus() {
+      const cc = document.getElementById('rpc-cross-check-pill');
+      const eps = state.rpcEndpoints || [state.rpcUrl];
+      if (eps.length < 2) {
+        if (cc) { cc.className = 'pill'; cc.textContent = '1 Sentry (add 2+ URLs to cross-check)'; }
+        showToast('Add 2+ comma-separated sentry URLs to enable cross-node header root verification.');
+        return;
+      }
+      if (cc) { cc.className = 'pill'; cc.textContent = `Checking ${eps.length} sentries…`; }
+      const results = await Promise.all(eps.map(async (ep) => {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const t = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+        try {
+          const r = await fetch(`${ep}/api/status`, ctrl ? { signal: ctrl.signal } : {});
+          if (t) clearTimeout(t);
+          if (!r.ok) return { ep, ok: false, error: `HTTP ${r.status}` };
+          const d = await r.json();
+          return { ep, ok: true, height: Number(d.height || 0), root: String(d.state_root || '') };
+        } catch (e) {
+          if (t) clearTimeout(t);
+          return { ep, ok: false, error: e.message || 'unreachable' };
+        }
+      }));
+      const healthy = results.filter(x => x.ok && x.height > 0);
+      if (healthy.length < 2) {
+        if (cc) { cc.className = 'pill pill-amber'; cc.textContent = `${healthy.length}/${eps.length} Sentries Online`; }
+        showToast(`Cross-sentry check: ${healthy.length}/${eps.length} endpoints reachable.`);
+        return;
+      }
+      const maxH = Math.max(...healthy.map(x => x.height));
+      const minH = Math.min(...healthy.map(x => x.height));
+      // Check exact root equality for any sentries at identical height AND tip skew <= 3 blocks.
+      const byHeight = new Map();
+      let rootConflict = false;
+      for (const h of healthy) {
+        if (byHeight.has(h.height) && byHeight.get(h.height) !== h.root) rootConflict = true;
+        byHeight.set(h.height, h.root);
+      }
+      if (rootConflict || (maxH - minH) > 4) {
+        if (cc) { cc.className = 'pill pill-rose'; cc.textContent = `⚠ Sentry Divergence (Δ${maxH - minH} blks)`; }
+        showToast('WARNING: Sentry height/root divergence detected — inspect endpoints before sending!');
+      } else {
+        if (cc) { cc.className = 'pill pill-emerald'; cc.textContent = `✓ Cross-Sentry Verified (${healthy.length}/${eps.length} · #${maxH.toLocaleString()})`; }
+        showToast(`Cross-sentry verified: ${healthy.length}/${eps.length} sentries agree at #${maxH.toLocaleString()}.`);
+      }
+    }
+
     async function bootWASM() {
       const go = new Go();
       let wasmBytes;
@@ -1894,7 +2067,9 @@
       document.getElementById('req-amount').value = '';
       document.getElementById('req-memo').value = '';
       updatePaymentURI();
-      document.getElementById('rpc-url-input').value = state.rpcUrl;
+      document.getElementById('rpc-url-input').value = state.rpcEndpoints.join(', ');
+      updateRPCStatusBadge();
+      if (state.rpcEndpoints.length >= 2) verifyCrossSentryConsensus();
       document.getElementById('security-mode-info').textContent =
         `${state.ephemeral ? 'RAM-Only (nothing saved to disk)' : 'Encrypted localStorage (AES-256-GCM + 310k PBKDF2)'} · Auto-lock 15m`;
 
@@ -1986,6 +2161,7 @@
       state.autoConsolidateDoneTxs = 0;
       disconnectLiveSSE();
       cancelPOSCheckout(true);
+      zeroizeAndTerminateWasmWorkers();
       document.getElementById('sync-progress-wrap')?.classList.add('hidden');
       document.getElementById('send-split-preview')?.classList.add('hidden');
       document.getElementById('send-progress-wrap')?.classList.add('hidden');
@@ -2161,7 +2337,7 @@
       const btn = document.getElementById('btn-faucet');
       try {
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const st = await fetch(`${base}/api/status`).then(r => r.json());
+        const st = await rpcFetch(`/api/status`).then(r => r.json());
         if (st && st.faucet_enabled) {
           btn.textContent = `🚰 Claim ${st.faucet_amount_qtp || 10} Free Testnet QTP`;
           btn.classList.remove('hidden');
@@ -2182,7 +2358,7 @@
       btn.innerHTML = '<span class="spinner"></span> Claiming Testnet QTP…';
       try {
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/faucet`, {
+        const resp = await rpcFetch(`/api/faucet`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ address: state.wallet.address }),
@@ -2220,7 +2396,7 @@
         const nonce = Math.floor(Date.now() / 1000);
         const signed = wasmCall('signCreateVault', state.wallet.seed_hex, label, JSON.stringify(guardians), threshold, delay, nonce);
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/vaults/create`, {
+        const resp = await rpcFetch(`/api/vaults/create`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -2241,7 +2417,7 @@
       const box = document.getElementById('vaults-list-container');
       try {
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const data = await fetch(`${base}/api/vaults`).then(r => r.json());
+        const data = await rpcFetch(`/api/vaults`).then(r => r.json());
         const list = data.vaults || [];
         const curH = data.height || 0;
         const myPK = state.wallet ? state.wallet.spend_pk_hash : '';
@@ -2304,7 +2480,7 @@
       try {
         const signed = wasmCall('signApproveVaultRecovery', state.wallet.seed_hex, vaultID, newPK.trim(), newAddr.trim());
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/vaults/approve`, {
+        const resp = await rpcFetch(`/api/vaults/approve`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
         });
         const data = await resp.json();
@@ -2325,7 +2501,7 @@
       try {
         const signed = wasmCall('signCancelVaultRecovery', state.wallet.seed_hex, vaultID, initiatedHeight);
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/vaults/cancel`, {
+        const resp = await rpcFetch(`/api/vaults/cancel`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
         });
         const data = await resp.json();
@@ -2345,7 +2521,7 @@
       const banner = document.getElementById('vault-action-banner');
       try {
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/vaults/execute`, {
+        const resp = await rpcFetch(`/api/vaults/execute`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vault_id: vaultID }),
         });
         const data = await resp.json();
@@ -2492,7 +2668,7 @@
         };
         const signed = wasmCall('signCreateSwap', state.wallet.seed_hex, JSON.stringify(params));
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/swaps/create`, {
+        const resp = await rpcFetch(`/api/swaps/create`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -2515,7 +2691,7 @@
       const box = document.getElementById('swaps-list-container');
       try {
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const data = await fetch(`${base}/api/swaps`).then(r => r.json());
+        const data = await rpcFetch(`/api/swaps`).then(r => r.json());
         const list = data.swaps || [];
         const curH = data.height || 0;
         const myPK = state.wallet ? state.wallet.spend_pk_hash : '';
@@ -2590,7 +2766,7 @@
       try {
         const signed = wasmCall('signClaimSwap', state.wallet.seed_hex, swapID, pre.trim());
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/swaps/claim`, {
+        const resp = await rpcFetch(`/api/swaps/claim`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
         });
         const data = await resp.json();
@@ -2616,7 +2792,7 @@
         }
         const signed = wasmCall('signRefundSwap', state.wallet.seed_hex, swapID, refundHeight, sec.trim());
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/swaps/refund`, {
+        const resp = await rpcFetch(`/api/swaps/refund`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
         });
         const data = await resp.json();
@@ -2637,7 +2813,7 @@
       try {
         const signed = wasmCall('signPunishSwap', state.wallet.seed_hex, swapID, punishHeight);
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/swaps/punish`, {
+        const resp = await rpcFetch(`/api/swaps/punish`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
         });
         const data = await resp.json();
@@ -3073,7 +3249,7 @@
 
     async function fetchOneOutputPage(base, since, preferCompact) {
       if (preferCompact) {
-        const resp = await fetch(`${base}/api/outputs/compact?since=${since}&limit=1000`);
+        const resp = await rpcFetch(`/api/outputs/compact?since=${since}&limit=1000`);
         if (resp.status === 404) {
           return fetchOneOutputPage(base, since, false);
         }
@@ -3089,7 +3265,7 @@
           usedCompact: true,
         };
       }
-      const resp = await fetch(`${base}/api/outputs?since=${since}&limit=500`);
+      const resp = await rpcFetch(`/api/outputs?since=${since}&limit=500`);
       if (!resp.ok) throw new Error(`RPC /api/outputs returned HTTP ${resp.status}`);
       const page = await resp.json();
       return {
@@ -3105,7 +3281,7 @@
 
     // Fast birthday-height jump for brand-new wallets (cannot own any outputs mined before creation!)
     async function jumpToTipCursorForNewWallet(base) {
-      const stResp = await fetch(`${base}/api/status`);
+      const stResp = await rpcFetch(`/api/status`);
       if (!stResp.ok) return null;
       const st = await stResp.json();
       const tipH = st.height || 0;
@@ -3265,7 +3441,7 @@
           for (let i = 0; i < candidateNullifiers.length; i += CHUNK) {
             if (myToken !== state.syncCancelToken || !state.wallet) return;
             const batch = candidateNullifiers.slice(i, i + CHUNK);
-            const nfResp = await fetch(`${base}/api/nullifiers/check`, {
+            const nfResp = await rpcFetch(`/api/nullifiers/check`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ nullifiers: batch }),
@@ -3397,6 +3573,7 @@
         es.addEventListener('connected', (ev) => {
           if (state.sseSource !== es || !state.wallet) return;
           state.sseConnected = true;
+          state.sseErrorCount = 0;
           try {
             const d = JSON.parse(ev.data || '{}');
             const h = d.height || state.lastHeight || 0;
@@ -3416,6 +3593,7 @@
         es.addEventListener('block', (ev) => {
           if (state.sseSource !== es || !state.wallet) return;
           state.sseConnected = true;
+          state.sseErrorCount = 0;
           let payload;
           try { payload = JSON.parse(ev.data || '{}'); } catch { return; }
           state.sseQueue = state.sseQueue.then(() => handleSSEBlockEvent(payload)).catch(() => {});
@@ -3424,6 +3602,18 @@
         es.onerror = () => {
           if (state.sseSource !== es || !state.wallet) return;
           state.sseConnected = false;
+          state.sseErrorCount = (state.sseErrorCount || 0) + 1;
+          if (state.sseErrorCount >= 2 && state.rpcEndpoints.length > 1) {
+            state.sseErrorCount = 0;
+            const curIdx = state.rpcEndpoints.indexOf(state.rpcUrl);
+            const nextEp = state.rpcEndpoints[(curIdx + 1) % state.rpcEndpoints.length];
+            state.rpcUrl = nextEp;
+            localStorage.setItem(RPC_STORAGE_KEY, nextEp);
+            updateRPCStatusBadge();
+            updateSSEStatusPills(false, `Failover SSE -> ${nextEp.replace(/^https?:\/\//i, '')}`);
+            setTimeout(() => { if (state.wallet) connectLiveSSE(); }, 600);
+            return;
+          }
           updateSSEStatusPills(false, 'Reconnecting SSE…');
         };
       } catch {
@@ -3936,7 +4126,7 @@
         let chainStatus = 'Offline WASM Verified (RPC check skipped)';
         try {
           const base = state.rpcUrl.replace(/\/+$/, '');
-          const resp = await fetch(`${base}/api/proof/verify`, {
+          const resp = await rpcFetch(`/api/proof/verify`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ payment_proof: proofStr, expected_address: expectedAddr }),
@@ -4189,7 +4379,7 @@
     async function fetchConsistentMerklePaths(base, notes) {
       for (let attempt = 0; attempt < 3; attempt++) {
         const results = await Promise.all(notes.map(async (n) => {
-          const resp = await fetch(`${base}/api/merkle/path?leaf=${n.leaf_index}`);
+          const resp = await rpcFetch(`/api/merkle/path?leaf=${n.leaf_index}`);
           if (resp.status === 404) return { legacy: true };
           if (!resp.ok) throw new Error(`RPC /api/merkle/path?leaf=${n.leaf_index} returned HTTP ${resp.status}`);
           const data = await resp.json();
@@ -4329,7 +4519,7 @@
                 let fullOutputs = [];
                 let s = 0, h = state.lastHeight, r = state.lastRoot;
                 while (true) {
-                  const resp = await fetch(`${base}/api/outputs?since=${s}&limit=1000`);
+                  const resp = await rpcFetch(`/api/outputs?since=${s}&limit=1000`);
                   const page = await resp.json();
                   if (Array.isArray(page.outputs)) fullOutputs.push(...page.outputs);
                   h = page.height || h;
@@ -4354,7 +4544,7 @@
               const proved = await wasmCallAsync('buildAndProvePayment', JSON.stringify(proveReq));
               if (!state.wallet || batchErr) return;
 
-              const subResp = await fetch(`${base}/api/tx/submit`, {
+              const subResp = await rpcFetch(`/api/tx/submit`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: proved.tx_json,
@@ -4597,7 +4787,7 @@
                 }));
                 if (!state.wallet || firstErr) return;
 
-                const subResp = await fetch(`${base}/api/tx/submit`, {
+                const subResp = await rpcFetch(`/api/tx/submit`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: proved.tx_json,
@@ -4790,9 +4980,9 @@
       const sel = document.getElementById('delegate-val-select');
       try {
         const [vRes, dRes] = await Promise.all([
-          fetch(`${base}/api/validators`).then(r => r.json()),
+          rpcFetch(`/api/validators`).then(r => r.json()),
           state.wallet
-            ? fetch(`${base}/api/staking/delegations?delegator=${encodeURIComponent(state.wallet.spend_pk_hash)}`).then(r => r.json())
+            ? rpcFetch(`/api/staking/delegations?delegator=${encodeURIComponent(state.wallet.spend_pk_hash)}`).then(r => r.json())
             : Promise.resolve({ delegations: [] }),
         ]);
         const vals = vRes.validators || [];
@@ -4873,7 +5063,7 @@
         const amtAtomic = String(Math.round(amtQTP * 1e8));
         const signed = wasmCall('signDelegate', state.wallet.seed_hex, valID, state.wallet.address, amtAtomic, Math.floor(Date.now() / 1000));
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/staking/delegate`, {
+        const resp = await rpcFetch(`/api/staking/delegate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -4894,7 +5084,7 @@
       try {
         const signed = wasmCall('signClaimRewards', state.wallet.seed_hex, valID, Math.floor(Date.now() / 1000));
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/staking/claim`, {
+        const resp = await rpcFetch(`/api/staking/claim`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -4912,7 +5102,7 @@
       try {
         const signed = wasmCall('signUndelegate', state.wallet.seed_hex, valID, state.lastHeight || 0);
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/staking/undelegate`, {
+        const resp = await rpcFetch(`/api/staking/undelegate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -4939,7 +5129,7 @@
         if (asset) params.set('asset', asset);
         if (side) params.set('side', side);
         if (state.wallet) params.set('participant', state.wallet.spend_pk_hash);
-        const res = await fetch(`${base}/api/swaps/offers?${params.toString()}`).then(r => r.json());
+        const res = await rpcFetch(`/api/swaps/offers?${params.toString()}`).then(r => r.json());
         const offers = (res.offers || []).filter(o => o.status === 'OPEN');
         tbody.innerHTML = offers.length
           ? offers.map(o => {
@@ -5007,7 +5197,7 @@
         };
         const signed = wasmCall('signPostOffer', state.wallet.seed_hex, JSON.stringify(payload));
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/swaps/offers/post`, {
+        const resp = await rpcFetch(`/api/swaps/offers/post`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -5052,7 +5242,7 @@
         };
         const signed = wasmCall('signTakeOffer', state.wallet.seed_hex, JSON.stringify(takeParams));
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/swaps/offers/take`, {
+        const resp = await rpcFetch(`/api/swaps/offers/take`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -5073,7 +5263,7 @@
       try {
         const signed = wasmCall('signCancelOffer', state.wallet.seed_hex, offerID);
         const base = state.rpcUrl.replace(/\/+$/, '');
-        const resp = await fetch(`${base}/api/swaps/offers/cancel`, {
+        const resp = await rpcFetch(`/api/swaps/offers/cancel`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: signed.request_json,
@@ -5087,33 +5277,44 @@
       }
     }
 
-    // ---------- RPC Settings ----------
+    // ---------- RPC Settings (Multi-Sentry Pool) ----------
     function saveRPCUrl() {
-      const val = document.getElementById('rpc-url-input').value.trim().replace(/\/+$/, '');
-      if (!val) return;
+      const raw = document.getElementById('rpc-url-input').value.trim();
+      if (!raw) return;
+      const eps = parseRpcEndpoints(raw);
       state.syncCancelToken++;
       state.syncInFlight = false;
-      state.rpcUrl = val;
+      state.rpcEndpoints = eps;
+      state.rpcUrl = eps[0];
+      state.sseErrorCount = 0;
       state.scannedUntil = 0;
       state.ownedNotesByLeaf = {};
       state.lastOutputs = [];
       state.lastHeight = 0;
-      localStorage.setItem(RPC_STORAGE_KEY, val);
-      showToast(`RPC set to ${val}`);
+      localStorage.setItem(RPC_STORAGE_KEY, eps[0]);
+      localStorage.setItem(RPC_POOL_STORAGE_KEY, eps.join(', '));
+      document.getElementById('rpc-url-input').value = eps.join(', ');
+      updateRPCStatusBadge();
+      showToast(`Saved ${eps.length} RPC sentry endpoint${eps.length > 1 ? 's' : ''} (primary: ${eps[0]})`);
       syncChainState();
       connectLiveSSE();
+      if (eps.length >= 2) verifyCrossSentryConsensus();
     }
 
     function resetDefaultRPC() {
       state.syncCancelToken++;
       state.syncInFlight = false;
+      state.rpcEndpoints = [DEFAULT_RPC];
       state.rpcUrl = DEFAULT_RPC;
+      state.sseErrorCount = 0;
       state.scannedUntil = 0;
       state.ownedNotesByLeaf = {};
       state.lastOutputs = [];
       state.lastHeight = 0;
       localStorage.setItem(RPC_STORAGE_KEY, DEFAULT_RPC);
+      localStorage.setItem(RPC_POOL_STORAGE_KEY, DEFAULT_RPC);
       document.getElementById('rpc-url-input').value = DEFAULT_RPC;
+      updateRPCStatusBadge();
       showToast('RPC reset to explorer.quantapay.org');
       syncChainState();
       connectLiveSSE();

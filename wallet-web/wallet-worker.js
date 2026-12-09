@@ -31,6 +31,17 @@ self.onmessage = async (ev) => {
     return;
   }
 
+  if (msg.type === 'zeroize') {
+    try {
+      if (ready && self.QuantaPayWASM && typeof self.QuantaPayWASM.zeroizeMemory === 'function') {
+        self.QuantaPayWASM.zeroizeMemory();
+      }
+    } catch (_) {}
+    ready = false;
+    self.postMessage({ type: 'zeroized' });
+    return;
+  }
+
   if (msg.type === 'call') {
     const id = msg.id;
     try {
