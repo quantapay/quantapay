@@ -750,6 +750,29 @@
                 <div class="muted" style="font-size:12px; margin-top:6px;">Each sale gets a unique encrypted Order ID (<span class="mono">POS-XXXX</span>) so parallel checkouts match cleanly, including multi-tx Auto-Split payments!</div>
               </div>
             </div>
+            <div style="background:var(--bg-elev); border:1px solid var(--border); border-radius:11px; padding:12px 14px; margin-bottom:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                <strong style="font-size:13px;">💵 USD Pricing &amp; Stage-1 Zero-Custody Stablecoin Auto-Settle (L1-Only · Zero L2 / Bridge Risk)</strong>
+                <span id="pos-oracle-pill" class="pill">BFT 2/3 TWAP · ~$0.005 Fee Floor</span>
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; align-items:end;">
+                <div class="form-row" style="margin-bottom:0;">
+                  <label class="field-label">Price in USD (optional)</label>
+                  <input id="pos-usd-amount" type="number" step="0.01" min="0" placeholder="e.g. 5.00" />
+                </div>
+                <div class="form-row" style="margin-bottom:0;">
+                  <label class="field-label">Target L1 Stablecoin</label>
+                  <select id="pos-stable-asset" style="width:100%; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+                    <option value="USDC">USDC (Ethereum L1 HTLC)</option>
+                    <option value="USDT">USDT (Ethereum L1 HTLC)</option>
+                    <option value="LUSD">LUSD (Decentralized L1 HTLC)</option>
+                    <option value="DAI">DAI (Ethereum L1 HTLC)</option>
+                  </select>
+                </div>
+                <button class="btn btn-primary btn-sm" type="button" onclick="fetchPOSStableQuote()">↻ Quote QTP &amp; Stablecoin</button>
+              </div>
+              <div id="pos-stable-quote-msg" class="muted mono" style="font-size:12px; margin-top:8px;">Price in USD or QTP — Stage-1 settles non-custodially to USDC/USDT/LUSD via P2P HTLC (zero bridge custody).</div>
+            </div>
             <div id="pos-error" class="banner banner-err hidden"></div>
             <button class="btn btn-emerald" onclick="startPOSCheckout()">⚡ Launch POS Checkout</button>
           </div>
@@ -794,7 +817,10 @@
 
             <div id="pos-confirmed-box" class="hidden" style="max-width:620px; margin:12px auto 0 auto;">
               <div id="pos-confirmed-details" class="banner banner-ok" style="text-align:left; font-size:13px;"></div>
-              <button class="btn btn-emerald" onclick="resetPOSCheckout()">+ Start New Sale</button>
+              <div class="inline-row" style="justify-content:center; margin-top:8px;">
+                <button class="btn btn-emerald" onclick="resetPOSCheckout()">+ Start New Sale</button>
+                <button class="btn btn-primary" onclick="launchStablecoinSettlementFromPOS()">💵 Settle to Stablecoin (Zero-Custody HTLC) →</button>
+              </div>
             </div>
           </div>
         </div>
@@ -2265,6 +2291,7 @@
       renderContactsSelect();
       updatePaymentURI();
       refreshMyDirectoryStatus();
+      refreshOracleTelemetry();
       document.getElementById('rpc-url-input').value = state.rpcEndpoints.join(', ');
       updateRPCStatusBadge();
       const scanUrlEl = document.getElementById('scan-server-url-input');
@@ -3732,7 +3759,10 @@
       document.getElementById('stat-height').textContent = `#${height.toLocaleString()}`;
       document.getElementById('stat-root').textContent = `Root: ${root ? root.slice(0, 14) + '…' : '—'}`;
       document.getElementById('stat-fee').textContent = formatQTP(minFee);
-      document.getElementById('stat-rpc-short').textContent = base.replace(/^https?:\/\//, '');
+      const oracleSuffix = state.oracleInfo && state.oracleInfo.twap_price_micro_usd > 0
+        ? ` · ${state.oracleInfo.implied_fee_usd} (TWAP ${state.oracleInfo.twap_price_usd})`
+        : '';
+      document.getElementById('stat-rpc-short').textContent = base.replace(/^https?:\/\//, '') + oracleSuffix;
       document.getElementById('send-avail-label').textContent = formatQTP(balAtomic);
       document.getElementById('send-fee-label').textContent = formatQTP(minFee);
       document.getElementById('notes-count-pill').textContent = `${unspent.length.toLocaleString()} unspent`;
@@ -4207,6 +4237,79 @@
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    // ---------- Phase 10.5B: BFT 2/3 TWAP Oracle Fee Telemetry & Stage-1 Non-Custodial Stablecoin Auto-Settle ----------
+    async function refreshOracleTelemetry() {
+      if (!state.wallet || state.offlineEmbedded) return;
+      try {
+        const resp = await rpcFetch('/api/oracle/status');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!data || !data.oracle) return;
+        state.oracleInfo = data.oracle;
+        if (data.effective_min_fee_atomic > 0) {
+          state.minTxFee = data.effective_min_fee_atomic;
+        }
+        const pill = document.getElementById('pos-oracle-pill');
+        if (pill) {
+          if (data.oracle.twap_price_micro_usd > 0) {
+            pill.className = data.oracle.stale_frozen ? 'pill pill-amber' : 'pill pill-emerald';
+            pill.textContent = `BFT TWAP ${data.oracle.twap_price_usd}/QTP · Fee ${data.oracle.implied_fee_usd}${data.oracle.stale_frozen ? ' (Frozen)' : ''}`;
+          } else {
+            pill.className = 'pill';
+            pill.textContent = `Auto-Fee Floor: ${data.oracle.auto_base_fee_qtp} (Target ${data.oracle.target_fee_usd})`;
+          }
+        }
+        renderWalletStateUI();
+      } catch (_) {}
+    }
+
+    async function fetchPOSStableQuote() {
+      const msgEl = document.getElementById('pos-stable-quote-msg');
+      const asset = (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
+      const usdVal = parseFloat(document.getElementById('pos-usd-amount')?.value || '');
+      const qtpVal = parseFloat(document.getElementById('pos-amount')?.value || '');
+      if (msgEl) msgEl.textContent = `Fetching live ${asset} zero-custody L1 HTLC quote…`;
+      try {
+        const qs = new URLSearchParams({ asset });
+        if (usdVal > 0) qs.set('amount_usd', usdVal.toFixed(4));
+        else if (qtpVal > 0) qs.set('amount_qtp', qtpVal.toFixed(8));
+        const resp = await rpcFetch('/api/commerce/stable-quote?' + qs.toString());
+        const q = await resp.json();
+        if (!resp.ok) throw new Error(q.error || `HTTP ${resp.status}`);
+        state.lastStableQuote = q;
+        if (usdVal > 0 && q.qtp_amount_atomic > 0) {
+          document.getElementById('pos-amount').value = (q.qtp_amount_atomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+        }
+        if (msgEl) {
+          const srcLabel = q.rate_source === 'LIVE_P2P_HTLC_ORDERBOOK'
+            ? `Live P2P HTLC Maker (${escapeHtml(q.best_p2p_offer?.maker_label || 'Maker')}) @ $${escapeHtml(q.effective_rate_usd)}/QTP`
+            : (q.oracle_twap_micro_usd > 0
+              ? `BFT 2/3 TWAP ${escapeHtml(q.oracle_twap_usd)}/QTP (${q.open_p2p_offers_count} open ${escapeHtml(asset)} offers)`
+              : `Oracle uninitialized & ${q.open_p2p_offers_count} open ${escapeHtml(asset)} makers — enter QTP directly or post a BUY_QTP offer in Swap tab.`);
+          const estLine = Number(q.estimated_stable_amount || 0) > 0
+            ? ` → ${escapeHtml(q.qtp_amount_qtp)} ≈ <strong>${escapeHtml(q.estimated_stable_amount)} ${escapeHtml(asset)}</strong>`
+            : '';
+          msgEl.innerHTML = `<span style="color:var(--emerald);">✓ ${srcLabel}${estLine} · Zero Custody · Zero L2</span>`;
+        }
+      } catch (e) {
+        if (msgEl) msgEl.innerHTML = `<span style="color:var(--rose);">✗ ${escapeHtml(e.message)}</span>`;
+      }
+    }
+
+    function launchStablecoinSettlementFromPOS() {
+      const asset = (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
+      const settledAtomic = (state.posActive && state.posActive.confirmedAtomic) ? state.posActive.confirmedAtomic : 0;
+      switchTab('swap');
+      const assetFilter = document.getElementById('ob-filter-asset');
+      if (assetFilter) {
+        assetFilter.value = asset;
+        assetFilter.dispatchEvent(new Event('change'));
+      }
+      if (typeof loadSwapOrderbook === 'function') loadSwapOrderbook();
+      const qtpStr = settledAtomic > 0 ? formatQTP(settledAtomic) : 'your POS balance';
+      showToast(`💵 Showing zero-custody ${asset} P2P HTLC buyers to settle ${qtpStr} with zero volatility!`);
     }
 
     // ---------- Phase 10.5A: Short PQ Pointers (qtp1s...), @handles, Invoices, Refund Pointers, Contacts & Camera QR ----------

@@ -252,7 +252,7 @@ func (d *Daemon) handleEvents(w http.ResponseWriter, r *http.Request) {
 	initPayload, _ := json.Marshal(map[string]any{
 		"height":          d.pool.Height(),
 		"state_root":      d.pool.Root().Hex(),
-		"min_tx_fee":      d.host.ActiveRuntime().MinTxFee,
+		"min_tx_fee":      d.EffectiveMinFee(),
 		"next_leaf_index": d.pool.OutputCount(),
 		"zk_tree_depth":   stark.ZKTreeDepth,
 		"sse_clients":     d.events.ClientCount(),

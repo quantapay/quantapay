@@ -19,6 +19,7 @@ import (
 	"pqpay/pkg/directory"
 	"pqpay/pkg/governance"
 	"pqpay/pkg/monetary"
+	"pqpay/pkg/oracle"
 	"pqpay/pkg/p2p"
 	"pqpay/pkg/pqcrypto"
 	pqruntime "pqpay/pkg/runtime"
@@ -54,6 +55,8 @@ type Config struct {
 	WeakSubjectivityCheckpoints []zkpool.WeakSubjectivityCheckpoint   // Pinned (Height, Root) anchors rejecting Long-Range Attack forks
 	TorProxy                    string                                // Optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion peering
 	TorAll                      bool                                  // If true and TorProxy is set, route ALL outbound P2P peering through Tor SOCKS5
+	OracleEpochBlocks           uint64                                // BFT 2/3 TWAP oracle epoch cadence in blocks (default 60 testnet / 600 mainnet)
+	OraclePriceMicroUSD         uint64                                // Optional validator auto-reporter QTP/USD reference price in micro-USD (0 = disabled)
 }
 
 // Daemon is a running pqpayd node instance.
@@ -70,6 +73,7 @@ type Daemon struct {
 	staking    *staking.Registry
 	swaps      *swap.Registry
 	directory  *directory.Registry
+	oracle     *oracle.Engine
 	faucet     *faucetLimiter
 	events     *eventHub
 	feeMarket  *feeMarketState
@@ -82,6 +86,7 @@ type Daemon struct {
 	persistMu            sync.Mutex
 	hasCheckpoint        bool
 	lastCheckpointHeight uint64
+	lastOracleVoteEpoch  uint64
 	submitMu             sync.Mutex
 	submitTimes          []time.Time
 	mempool              map[pqcrypto.Hash]*zkpool.ZKTransaction
@@ -257,15 +262,22 @@ func Start(cfg Config) (*Daemon, error) {
 	var stakeSnap *staking.Snapshot
 	var swapSnap *swap.Snapshot
 	var dirSnap *directory.Snapshot
+	var oracleSnap *oracle.Snapshot
 	if diskState != nil {
 		vaultSnap = diskState.Vaults
 		stakeSnap = diskState.Staking
 		swapSnap = diskState.Swaps
 		dirSnap = diskState.Directory
+		oracleSnap = diskState.Oracle
 	}
 	vaultReg := vault.Restore(vaultSnap)
 	swapReg := swap.Restore(swapSnap)
 	dirReg := directory.Restore(dirSnap)
+	oracleEpochBlks := cfg.OracleEpochBlocks
+	if oracleEpochBlks == 0 {
+		oracleEpochBlks = oracle.DefaultEpochBlocks
+	}
+	oracleEng := oracle.Restore(oracleSnap, oracleEpochBlks)
 	stakePol := cfg.StakingPolicy
 	if stakePol.MinStakeAtomic == 0 {
 		stakePol = staking.DefaultTestnetPolicy()
@@ -288,13 +300,18 @@ func Start(cfg Config) (*Daemon, error) {
 				if act, gerr := gov.OnBlockFinalized(b.Height); gerr == nil && act != nil {
 					pool.SetPolicy(act.Policy)
 				}
+				wSnap := stakeReg.ActiveWeights()
 				for _, op := range b.StateOps {
-					if op.Kind == zkpool.StateOpDirectoryRegister {
+					switch op.Kind {
+					case zkpool.StateOpDirectoryRegister:
 						_, _ = dirReg.ApplyStateOp(op, b.Height)
-					} else {
+					case zkpool.StateOpOraclePriceVote:
+						_ = oracleEng.ApplyStateOp(op, b.Height, wSnap)
+					default:
 						_, _ = stakeReg.ApplyStateOp(op, b.Height, pool)
 					}
 				}
+				oracleEng.OnBlockFinalized(b.Height, wSnap)
 				if b.ValidatorPay > 0 {
 					signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
 					for _, v := range b.QuorumCert {
@@ -337,6 +354,9 @@ func Start(cfg Config) (*Daemon, error) {
 				}
 				if m.Directory != nil {
 					dirReg = directory.Restore(m.Directory)
+				}
+				if m.Oracle != nil {
+					oracleEng = oracle.Restore(m.Oracle, oracleEpochBlks)
 				}
 				replayedMeta++
 			}
@@ -411,11 +431,12 @@ func Start(cfg Config) (*Daemon, error) {
 		staking:              stakeReg,
 		swaps:                swapReg,
 		directory:            dirReg,
+		oracle:               oracleEng,
 		hasCheckpoint:        diskState != nil,
 		lastCheckpointHeight: baseCheckpointHeight,
 		faucet:         faucet,
 		events:         newEventHub(),
-		feeMarket:      newFeeMarketState(host.ActiveRuntime().MinTxFee, cfg.MaxBlockTxs),
+		feeMarket:      newFeeMarketState(oracleEng.AutoBaseFeeAtomic(host.ActiveRuntime().MinTxFee), cfg.MaxBlockTxs),
 		bft:            bft,
 		mempool:        make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
 		stateOpPool:    make(map[pqcrypto.Hash]zkpool.StateOp),
@@ -672,6 +693,7 @@ func (d *Daemon) saveCheckpointLocked() {
 		Staking:   d.staking.Snapshot(),
 		Swaps:     d.swaps.Snapshot(),
 		Directory: d.directory.Snapshot(),
+		Oracle:    d.oracle.Snapshot(),
 	}
 	if err := d.store.SaveCheckpoint(st); err != nil {
 		log.Printf("[pqpayd] WARN: failed to save binary checkpoint: %v", err)
@@ -694,6 +716,7 @@ func (d *Daemon) persistLocked() {
 			Staking:   d.staking.Snapshot(),
 			Swaps:     d.swaps.Snapshot(),
 			Directory: d.directory.Snapshot(),
+			Oracle:    d.oracle.Snapshot(),
 		}
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to write initial checkpoint: %v", err)
@@ -709,6 +732,7 @@ func (d *Daemon) persistLocked() {
 		Staking:   d.staking.Snapshot(),
 		Swaps:     d.swaps.Snapshot(),
 		Directory: d.directory.Snapshot(),
+		Oracle:    d.oracle.Snapshot(),
 	}
 	if err := d.store.AppendMeta(meta); err != nil {
 		log.Printf("[pqpayd] WARN: failed to append metadata WAL record: %v", err)
@@ -731,6 +755,7 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 			Staking:   d.staking.Snapshot(),
 			Swaps:     d.swaps.Snapshot(),
 			Directory: d.directory.Snapshot(),
+			Oracle:    d.oracle.Snapshot(),
 		}
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to compact binary checkpoint at #%d: %v", b.Height, err)
@@ -753,18 +778,59 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 	}
 }
 
+func (d *Daemon) maybeAutoVoteOracle(height uint64) {
+	if d.cfg.OraclePriceMicroUSD == 0 || d.oracle == nil {
+		return
+	}
+	weights := d.activeOracleWeights()
+	selfID := d.ValidatorID()
+	if len(weights) > 0 && weights[selfID] == 0 {
+		return
+	}
+	ep := d.oracle.EpochForHeight(height)
+	d.mu.Lock()
+	if ep <= d.lastOracleVoteEpoch {
+		d.mu.Unlock()
+		return
+	}
+	d.lastOracleVoteEpoch = ep
+	d.mu.Unlock()
+
+	vote, err := oracle.SignPriceVote(d.identity, ep, d.cfg.OraclePriceMicroUSD)
+	if err != nil {
+		return
+	}
+	op, err := oracle.EncodeStateOp(vote)
+	if err != nil {
+		return
+	}
+	if d.admitStateOp(op) && d.net != nil {
+		_ = d.net.BroadcastStateOp(op)
+	}
+}
+
 func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 	d.pruneMempool(b)
 	d.pruneStateOps(b)
-	if d.feeMarket != nil {
-		d.feeMarket.ObserveBlock(len(b.Txs), d.host.ActiveRuntime().MinTxFee)
-	}
 	if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
 		d.pool.SetPolicy(act.Policy)
 		log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
 			b.Height, act.Version, act.Name, act.MinTxFee)
 	}
 	d.applyBlockStateOps(b)
+	if d.oracle != nil {
+		if closed, twap := d.oracle.OnBlockFinalized(b.Height, d.activeOracleWeights()); closed {
+			newBase := d.BaseMinTxFee()
+			if d.feeMarket != nil {
+				d.feeMarket.SyncBaseFloor(newBase)
+			}
+			log.Printf("[pqpayd] ORACLE EPOCH FINALIZED at height #%d | TWAP=%s | AutoBaseFee=%s | stale_frozen=%v",
+				b.Height, oracle.FormatMicroUSD(twap), monetary.FormatQTP(newBase), d.oracle.IsStaleFrozen())
+		}
+	}
+	if d.feeMarket != nil {
+		d.feeMarket.ObserveBlock(len(b.Txs), d.BaseMinTxFee())
+	}
 	if d.staking != nil {
 		if b.ValidatorPay > 0 {
 			signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
@@ -783,6 +849,7 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 	}
 	d.persistBlock(b)
 	d.publishBlockEvent(b)
+	d.maybeAutoVoteOracle(b.Height)
 }
 
 func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
@@ -839,15 +906,20 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 		}
 		d.pruneMempool(b)
 		d.pruneStateOps(b)
-		if d.feeMarket != nil {
-			d.feeMarket.ObserveBlock(len(b.Txs), d.host.ActiveRuntime().MinTxFee)
-		}
 		if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
 			d.pool.SetPolicy(act.Policy)
 			log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
 				b.Height, act.Version, act.Name, act.MinTxFee)
 		}
 		d.applyBlockStateOps(b)
+		if d.oracle != nil {
+			if closed, _ := d.oracle.OnBlockFinalized(b.Height, d.activeOracleWeights()); closed && d.feeMarket != nil {
+				d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
+			}
+		}
+		if d.feeMarket != nil {
+			d.feeMarket.ObserveBlock(len(b.Txs), d.BaseMinTxFee())
+		}
 		if d.staking != nil {
 			if b.ValidatorPay > 0 {
 				signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
