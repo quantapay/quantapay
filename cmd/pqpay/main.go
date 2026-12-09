@@ -39,6 +39,8 @@ func main() {
 		runVaultCmd(os.Args[2:])
 	case "validator":
 		runValidatorCmd(os.Args[2:])
+	case "init-validator":
+		runInitValidatorCmd(os.Args[2:])
 	case "swap":
 		runSwapCmd(os.Args[2:])
 	case "proof":
@@ -94,6 +96,7 @@ func usage() {
 	fmt.Println("  pqpay faucet --address=qtpzk1...                                 Claim free testnet QTP")
 	fmt.Println("  pqpay vault  <list|create|approve|cancel|execute>                PQ timelocked social recovery vaults")
 	fmt.Println("  pqpay validator <list|register|unbond>                           Permissionless ML-DSA-65 validator staking")
+	fmt.Println("  pqpay init-validator --network=testnet|mainnet --moniker=...     Safe Zero-Touch local validator bootstrap (--tor, --visor, --check)")
 	fmt.Println("  pqpay swap   <secret|list|create|claim|refund>                   Trustless QTP <-> USDC/USDT HTLC atomic swaps")
 	fmt.Println("  pqpay devnet [--validators=5] [--txs=15]  Run live PQ TLS 1.3 Snowman devnet")
 	fmt.Println("  pqpay contracts                           Run live multi-node Escrow + HTLC + Private Token demo")
