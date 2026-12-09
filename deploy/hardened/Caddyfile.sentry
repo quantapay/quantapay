@@ -33,14 +33,16 @@ wallet.quantapay.org {
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
-		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=()"
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
 }
 
 explorer.quantapay.org {
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server

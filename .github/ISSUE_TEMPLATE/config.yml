@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Report a Security Vulnerability (Private)"
+    url: https://github.com/quantapay/quantapay/security/advisories/new
+    about: "NEVER post cryptographic, STARK, BFT, consensus, or DoS vulnerabilities in public issues. Use GitHub Private Vulnerability Reporting."
+  - name: "General Questions, Proposals & Validator Chat (Discussions)"
+    url: https://github.com/quantapay/quantapay/discussions
+    about: "Ask setup questions, discuss protocol ideas, or coordinate with other testnet operators."
