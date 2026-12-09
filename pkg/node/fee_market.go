@@ -6,6 +6,7 @@ import (
 	"sort"
 	"sync"
 
+	"pqpay/pkg/directory"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
@@ -225,15 +226,24 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	if err := op.ValidateBasic(); err != nil {
 		return false
 	}
-	if d.staking == nil {
-		return false
-	}
-	if err := d.staking.ValidateStateOp(op, d.pool.Height()+1, d.pool); err != nil {
-		return false
-	}
-	// If the op carries a shielded BondTx, admit & gossip it via Dandelion++ too.
-	if btx := staking.ExtractBondTx(op); btx != nil {
-		_ = d.SubmitRawZKTransaction(btx)
+	if op.Kind == zkpool.StateOpDirectoryRegister {
+		if d.directory == nil {
+			return false
+		}
+		if err := d.directory.ValidateStateOp(op); err != nil {
+			return false
+		}
+	} else {
+		if d.staking == nil {
+			return false
+		}
+		if err := d.staking.ValidateStateOp(op, d.pool.Height()+1, d.pool); err != nil {
+			return false
+		}
+		// If the op carries a shielded BondTx, admit & gossip it via Dandelion++ too.
+		if btx := staking.ExtractBondTx(op); btx != nil {
+			_ = d.SubmitRawZKTransaction(btx)
+		}
 	}
 	oid := op.OpID()
 	d.mu.Lock()
@@ -283,14 +293,33 @@ func (d *Daemon) pruneStateOps(b *zkpool.ZKBlock) {
 
 // validateBlockStateOps validates every consensus StateOp inside a proposed block before BFT prevoting.
 func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
-	if b == nil || len(b.StateOps) == 0 || d.staking == nil {
+	if b == nil || len(b.StateOps) == 0 {
 		return nil
 	}
-	// Validate sequentially against a single cloned snapshot so multiple ops in one block compose cleanly.
-	snap := d.staking.Snapshot()
-	clone := staking.Restore(snap.Policy, nil, snap)
+	// Validate sequentially against cloned snapshots so multiple ops in one block compose cleanly.
+	var stakeClone *staking.Registry
+	if d.staking != nil {
+		snap := d.staking.Snapshot()
+		stakeClone = staking.Restore(snap.Policy, nil, snap)
+	}
+	var dirClone *directory.Registry
+	if d.directory != nil {
+		dirClone = directory.Restore(d.directory.Snapshot())
+	}
 	for i, op := range b.StateOps {
-		if _, err := clone.ApplyStateOp(op, b.Height, d.pool); err != nil {
+		if op.Kind == zkpool.StateOpDirectoryRegister {
+			if dirClone == nil {
+				return fmt.Errorf("block #%d state_op[%d]: directory unavailable", b.Height, i)
+			}
+			if _, err := dirClone.ApplyStateOp(op, b.Height); err != nil {
+				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
+			}
+			continue
+		}
+		if stakeClone == nil {
+			return fmt.Errorf("block #%d state_op[%d]: staking unavailable", b.Height, i)
+		}
+		if _, err := stakeClone.ApplyStateOp(op, b.Height, d.pool); err != nil {
 			return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
 		}
 	}
@@ -299,11 +328,22 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 
 // applyBlockStateOps deterministically executes every committed StateOp in block b across all nodes.
 func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
-	if b == nil || len(b.StateOps) == 0 || d.staking == nil {
+	if b == nil || len(b.StateOps) == 0 {
 		return
 	}
 	rosterChanged := false
 	for i, op := range b.StateOps {
+		if op.Kind == zkpool.StateOpDirectoryRegister {
+			if d.directory != nil {
+				if _, err := d.directory.ApplyStateOp(op, b.Height); err != nil {
+					log.Printf("[pqpayd] WARN: block #%d directory state_op[%d] skipped: %v", b.Height, i, err)
+				}
+			}
+			continue
+		}
+		if d.staking == nil {
+			continue
+		}
 		changed, err := d.staking.ApplyStateOp(op, b.Height, d.pool)
 		if err != nil {
 			log.Printf("[pqpayd] WARN: block #%d state_op[%d] skipped during apply: %v", b.Height, i, err)

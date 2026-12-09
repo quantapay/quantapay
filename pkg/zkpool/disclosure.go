@@ -419,12 +419,50 @@ type PaymentURI struct {
 	Memo        string `json:"memo,omitempty"`
 }
 
-// FormatPaymentURI builds a canonical QR-friendly "quantapay:<addr>?amount=...&memo=..." URI.
+func validatePaymentURITarget(raw string) (string, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return "", errors.New("empty payment URI target")
+	}
+	lower := strings.ToLower(t)
+	if strings.HasPrefix(lower, "qtp1s") && len(lower) == 69 {
+		if _, err := hex.DecodeString(lower[5:]); err == nil {
+			return lower, nil
+		}
+		return "", errors.New("invalid qtp1s short pointer hex")
+	}
+	if strings.HasPrefix(lower, "@") {
+		h := lower[1:]
+		if len(h) < 3 || len(h) > 32 {
+			return "", errors.New("invalid @handle length (must be 3..32 chars)")
+		}
+		for i := 0; i < len(h); i++ {
+			c := h[i]
+			ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			sep := c == '-' || c == '_' || c == '.'
+			if i == 0 || i == len(h)-1 {
+				if !ok {
+					return "", errors.New("@handle must start and end with letter or digit")
+				}
+			} else if !ok && !sep {
+				return "", errors.New("invalid character in @handle")
+			}
+		}
+		return "@" + h, nil
+	}
+	if _, err := ParseZKAddress(t); err != nil {
+		return "", err
+	}
+	return t, nil
+}
+
+// FormatPaymentURI builds a canonical QR-friendly "quantapay:<addr|qtp1s...|@handle>?amount=...&memo=..." URI.
 func FormatPaymentURI(address string, amountAtomic uint64, memo string) (string, error) {
-	address = strings.TrimSpace(address)
-	if _, err := ParseZKAddress(address); err != nil {
+	normAddr, err := validatePaymentURITarget(address)
+	if err != nil {
 		return "", fmt.Errorf("invalid address for payment URI: %w", err)
 	}
+	address = normAddr
 	if len(memo) > pqcrypto.MaxMemoSize {
 		return "", fmt.Errorf("memo exceeds %d bytes", pqcrypto.MaxMemoSize)
 	}
@@ -451,7 +489,7 @@ func FormatPaymentURI(address string, amountAtomic uint64, memo string) (string,
 	return PaymentURIScheme + ":" + address, nil
 }
 
-// ParsePaymentURI decodes and strictly validates a "quantapay:<qtpzk1...>?amount=...&memo=..." URI.
+// ParsePaymentURI decodes and strictly validates a "quantapay:<qtpzk1...|qtp1s...|@handle>?amount=...&memo=..." URI.
 func ParsePaymentURI(raw string) (*PaymentURI, error) {
 	raw = strings.TrimSpace(raw)
 	if !strings.HasPrefix(strings.ToLower(raw), PaymentURIScheme+":") {
@@ -465,10 +503,11 @@ func ParsePaymentURI(raw string) (*PaymentURI, error) {
 	if addr == "" {
 		addr = strings.TrimPrefix(u.Path, "/")
 	}
-	if _, err := ParseZKAddress(addr); err != nil {
+	normAddr, err := validatePaymentURITarget(addr)
+	if err != nil {
 		return nil, fmt.Errorf("invalid address in payment URI: %w", err)
 	}
-	out := &PaymentURI{Address: addr}
+	out := &PaymentURI{Address: normAddr}
 	q := u.Query()
 	if amtStr := strings.TrimSpace(q.Get("amount")); amtStr != "" {
 		atoms, err := parseQTPDecimal(amtStr)

@@ -45,6 +45,10 @@ func main() {
 		runProofCmd(os.Args[2:])
 	case "uri":
 		runURICmd(os.Args[2:])
+	case "directory":
+		runDirectoryCmd(os.Args[2:])
+	case "invoice":
+		runInvoiceCmd(os.Args[2:])
 	case "release":
 		runReleaseCmd(os.Args[2:])
 	case "scan-server":
@@ -74,6 +78,8 @@ func usage() {
 	fmt.Println("  pqpay wallet <init|address|mnemonic|split|recover|balance|send|viewkey|audit>  Cold wallet + Viewing Key CLI")
 	fmt.Println("  pqpay proof  verify --proof=qtppayproof1... [--to=qtpzk1...] [--rpc=...]       Verify selective payment receipts")
 	fmt.Println("  pqpay uri    <encode|parse> ...                                                Generate/parse quantapay: QR URIs")
+	fmt.Println("  pqpay directory <pointer|register|resolve> ...                                 69-char SHA3-verified qtp1s... pointers & @handles")
+	fmt.Println("  pqpay invoice <create|parse> ...                                               PayPal/Venmo-style stateless qtpinv1... invoices")
 	fmt.Println("  pqpay release <keygen|sign|verify> ...                                         M-of-N ML-DSA-87 signed release manifests")
 	fmt.Println("  pqpay scan-server [--rpc=...] [--listen=127.0.0.1:8090] [--view-key=qtpvk1...] Read-only Viewing Key Light Scan Server (<50ms sync)")
 	fmt.Println("  pqpay faucet --address=qtpzk1...                                 Claim free testnet QTP")

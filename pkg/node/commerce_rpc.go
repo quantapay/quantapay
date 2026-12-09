@@ -1,0 +1,144 @@
+package node
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"pqpay/pkg/directory"
+)
+
+// handleDirectoryRegister registers a 69-char SHA3-verified qtp1s... short pointer and
+// optional ML-DSA-87 owned @handle across consensus (BFT StateOps in multi-node mesh,
+// or immediate persisted state in single-node mode).
+func (d *Daemon) handleDirectoryRegister(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	var req directory.RegisterRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
+		return
+	}
+	ptr, _, normHandle, _, err := directory.VerifyRegisterRequest(&req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := d.directory.ValidateRegister(&req); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if d.useConsensusStakingSync() {
+		op, err := directory.EncodeStateOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if !d.admitStateOp(op) {
+			// Still allow idempotent re-submission if already in pool or committed.
+			if rec, ok := d.directory.Resolve(ptr); ok {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"status":               "registered",
+					"consensus_replicated": true,
+					"pointer":              rec.Pointer,
+					"handle":               rec.Handle,
+					"record":               rec,
+				})
+				return
+			}
+		}
+		if d.net != nil {
+			_ = d.net.BroadcastStateOp(op)
+		}
+		d.wakeBFT()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":               "directory_register_queued",
+			"consensus_replicated": true,
+			"op_id":                op.OpID().Hex(),
+			"pointer":              ptr,
+			"handle":               normHandle,
+		})
+		return
+	}
+
+	rec, err := d.directory.ApplyRegister(&req, d.pool.Height())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	d.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":               "registered",
+		"consensus_replicated": false,
+		"pointer":              rec.Pointer,
+		"handle":               rec.Handle,
+		"record":               rec,
+	})
+}
+
+// handleDirectoryResolve resolves a 69-char qtp1s... short pointer OR @handle into its
+// full ML-KEM-1024 qtpzk1... stealth address plus ML-DSA-87 ownership proof.
+func (d *Daemon) handleDirectoryResolve(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "q query parameter required (qtp1s... or @handle)"})
+		return
+	}
+	rec, ok := d.directory.Resolve(q)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"found": false,
+			"query": q,
+			"error": "short pointer or @handle not found in directory",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"found":             true,
+		"pointer":           rec.Pointer,
+		"handle":            rec.Handle,
+		"label":             rec.Label,
+		"address":           rec.Address,
+		"spend_pk_hash":     rec.SpendPKHash.Hex(),
+		"registered_height": rec.RegisteredHeight,
+		"updated_height":    rec.UpdatedHeight,
+		"sig":               rec.Sig,
+	})
+}
+
+// handleDirectoryList returns registered @handles and short pointer counts.
+func (d *Daemon) handleDirectoryList(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	ptrs, handles := d.directory.Count()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total_pointers": ptrs,
+		"total_handles":  handles,
+		"entries":        d.directory.List(limit),
+	})
+}
+
+func dirPtrCount(r *directory.Registry) int {
+	if r == nil {
+		return 0
+	}
+	p, _ := r.Count()
+	return p
+}
+
+func dirHandleCount(r *directory.Registry) int {
+	if r == nil {
+		return 0
+	}
+	_, h := r.Count()
+	return h
+}

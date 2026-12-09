@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"pqpay/pkg/consensus"
+	"pqpay/pkg/directory"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/recovery"
@@ -109,10 +110,13 @@ func walletFromSeedHex(s string) (*zkpool.ZKWallet, *pqcrypto.Identity, error) {
 
 func identityPayload(id *pqcrypto.Identity) map[string]any {
 	zw := zkpool.NewZKWallet(id)
+	addr := zw.Address().Encode()
+	ptr, _ := directory.ComputePointer(addr)
 	return map[string]any{
 		"seed_hex":      hex.EncodeToString(id.Seed[:]),
 		"mnemonic":      recovery.EncodeMnemonic(id.Seed),
-		"address":       zw.Address().Encode(),
+		"address":       addr,
+		"short_pointer": ptr,
 		"viewing_key":   zw.ExportViewingKey().Encode(),
 		"spend_pk_hash": id.SpendPKHash.Hex(),
 		"validator_id":  consensus.ValidatorID(id).Hex(),
@@ -1042,9 +1046,146 @@ func jsSignCancelOffer(_ js.Value, args []js.Value) any {
 	return jsonOK(map[string]any{"request_json": string(b)})
 }
 
+func jsComputeShortPointer(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("address argument required"))
+	}
+	ptr, err := directory.ComputePointer(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{"pointer": ptr})
+}
+
+func jsVerifyShortPointer(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("pointer and address arguments required"))
+	}
+	ptr := strings.TrimSpace(args[0].String())
+	addr := strings.TrimSpace(args[1].String())
+	if err := directory.VerifyPointer(ptr, addr); err != nil {
+		return jsonOK(map[string]any{"valid": false, "reason": err.Error()})
+	}
+	return jsonOK(map[string]any{"valid": true, "pointer": strings.ToLower(ptr)})
+}
+
+func jsSignDirectoryRegister(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("seedHex argument required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	handle := ""
+	if len(args) >= 2 {
+		handle = args[1].String()
+	}
+	label := ""
+	if len(args) >= 3 {
+		label = args[2].String()
+	}
+	addr := zkpool.NewZKWallet(id).Address().Encode()
+	req, err := directory.SignRegisterRequest(id, addr, handle, label)
+	if err != nil {
+		return jsonErr(err)
+	}
+	ptr, err := directory.ComputePointer(addr)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(req)
+	return jsonOK(map[string]any{
+		"request_json": string(b),
+		"pointer":      ptr,
+		"handle":       req.Handle,
+		"label":        req.Label,
+	})
+}
+
+func jsEncodeInvoice(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("invoice JSON argument required"))
+	}
+	var inv directory.Invoice
+	if err := json.Unmarshal([]byte(args[0].String()), &inv); err != nil {
+		return jsonErr(fmt.Errorf("parse invoice JSON: %w", err))
+	}
+	if inv.Version == 0 {
+		inv.Version = 1
+	}
+	if strings.TrimSpace(inv.ID) == "" {
+		inv.ID = directory.GenerateInvoiceID()
+	}
+	code, err := inv.Encode()
+	if err != nil {
+		return jsonErr(err)
+	}
+	perPerson := inv.PerPersonAtomic()
+	return jsonOK(map[string]any{
+		"invoice_code":      code,
+		"id":                inv.ID,
+		"to":                inv.To,
+		"amount_atomic":     inv.AmountAtomic,
+		"per_person_atomic": perPerson,
+		"per_person_qtp":    monetary.FormatQTP(perPerson),
+		"split_ways":        inv.SplitWays,
+	})
+}
+
+func jsParseInvoice(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("invoice string required"))
+	}
+	inv, err := directory.ParseInvoice(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	perPerson := inv.PerPersonAtomic()
+	return jsonOK(map[string]any{
+		"invoice":           inv,
+		"per_person_atomic": perPerson,
+		"per_person_qtp":    monetary.FormatQTP(perPerson),
+		"expired":           inv.IsExpired(time.Now()),
+	})
+}
+
+func jsFormatRefundMemo(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("baseMemo and refundPointer required"))
+	}
+	memo, err := directory.FormatRefundMemo(args[0].String(), args[1].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	return jsonOK(map[string]any{
+		"memo":     memo,
+		"byte_len": len(memo),
+	})
+}
+
+func jsExtractRefundPointer(_ js.Value, args []js.Value) any {
+	if len(args) < 1 {
+		return jsonErr(errors.New("memo argument required"))
+	}
+	memo := args[0].String()
+	ptr, ok := directory.ExtractRefundPointer(memo)
+	clean := memo
+	if ok {
+		if idx := strings.LastIndex(memo, directory.RefundMemoTag); idx >= 0 {
+			clean = strings.TrimSpace(memo[:idx])
+		}
+	}
+	return jsonOK(map[string]any{
+		"has_refund":     ok,
+		"refund_pointer": ptr,
+		"clean_memo":     clean,
+	})
+}
+
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.11.4-pq-128bit-hardened")
+	api.Set("version", "0.16.0-pq-128bit-commerce")
 	api.Set("zeroizeMemory", js.FuncOf(jsZeroizeMemory))
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
@@ -1053,6 +1194,13 @@ func main() {
 	api.Set("parseShareInfo", js.FuncOf(jsParseShareInfo))
 	api.Set("combineShamir", js.FuncOf(jsCombineShamir))
 	api.Set("validateAddress", js.FuncOf(jsValidateAddress))
+	api.Set("computeShortPointer", js.FuncOf(jsComputeShortPointer))
+	api.Set("verifyShortPointer", js.FuncOf(jsVerifyShortPointer))
+	api.Set("signDirectoryRegister", js.FuncOf(jsSignDirectoryRegister))
+	api.Set("encodeInvoice", js.FuncOf(jsEncodeInvoice))
+	api.Set("parseInvoice", js.FuncOf(jsParseInvoice))
+	api.Set("formatRefundMemo", js.FuncOf(jsFormatRefundMemo))
+	api.Set("extractRefundPointer", js.FuncOf(jsExtractRefundPointer))
 	api.Set("scanOutputs", js.FuncOf(jsScanOutputs))
 	api.Set("buildAndProvePayment", js.FuncOf(jsBuildAndProvePayment))
 	api.Set("exportViewingKey", js.FuncOf(jsExportViewingKey))

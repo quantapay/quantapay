@@ -514,13 +514,18 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		_ = conn.Close()
 		return errors.New("node closed")
 	}
+	var replacedConn *tls.Conn
 	if existing, dup := n.peers[pc.id]; dup {
-		n.mu.Unlock()
-		_ = conn.Close()
-		_ = existing
-		return nil
+		if existing.softwareVersion == pc.softwareVersion {
+			n.mu.Unlock()
+			_ = conn.Close()
+			return nil
+		}
+		// Peer reconnected after a rolling binary upgrade while the previous TCP/Tor
+		// socket is still half-open: promote the fresh authenticated connection cleanly.
+		replacedConn = existing.conn
 	}
-	if len(n.peers) >= n.guard.maxPeers() {
+	if replacedConn == nil && len(n.peers) >= n.guard.maxPeers() {
 		n.mu.Unlock()
 		_ = conn.Close()
 		return errors.New("max peer connections reached")
@@ -530,6 +535,9 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		n.peersByValidator[pc.validatorID] = pc
 	}
 	n.mu.Unlock()
+	if replacedConn != nil {
+		_ = replacedConn.Close()
+	}
 
 	n.wg.Add(1)
 	go n.readLoop(pc)
