@@ -20,6 +20,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pqpay/pkg/buildinfo"
@@ -205,6 +206,7 @@ type Node struct {
 	snapSync     *snapshotSyncState
 	compact      *compactBlockState
 	wire         wireCounters
+	chaosDrop    atomic.Pointer[func(fromValidator pqcrypto.Hash, msgType MsgType) bool]
 
 	mu               sync.RWMutex
 	peers            map[pqcrypto.Hash]*peerConn
@@ -311,6 +313,16 @@ func (n *Node) NegotiatedCurves() []tls.CurveID {
 		out = append(out, p.curveID)
 	}
 	return out
+}
+
+// SetChaosDropFilter installs an optional inbound message drop filter for Phase 11.3
+// network-partition and packet-loss Chaos tests. Nil (production default) has zero overhead.
+func (n *Node) SetChaosDropFilter(fn func(fromValidator pqcrypto.Hash, msgType MsgType) bool) {
+	if fn == nil {
+		n.chaosDrop.Store(nil)
+		return
+	}
+	n.chaosDrop.Store(&fn)
 }
 
 // SetSOCKS5Proxy configures an optional RFC 1928 SOCKS5 proxy (such as Tor on 127.0.0.1:9050).
@@ -576,6 +588,9 @@ func (n *Node) readLoop(pc *peerConn) {
 				log.Printf("[p2p] BANNED peer %s (%s)", pc.id.Short(), reason)
 				return
 			}
+			continue
+		}
+		if dropFn := n.chaosDrop.Load(); dropFn != nil && (*dropFn)(pc.validatorID, env.Type) {
 			continue
 		}
 		n.handleEnvelope(pc.id, env)

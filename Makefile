@@ -1,4 +1,4 @@
-.PHONY: test build-oci build-arm64 build-amd64 build-darwin build-wasm release clean
+.PHONY: test audit-verify build-oci build-arm64 build-amd64 build-darwin build-wasm release clean
 
 DIST_DIR := dist
 VERSION  ?= $(shell git describe --tags --exact-match 2>/dev/null || echo dev)
@@ -7,6 +7,12 @@ LDFLAGS  := -s -w -buildid= -X pqpay/pkg/buildinfo.Version=$(VERSION)
 
 test:
 	go test -race -count=1 ./...
+
+audit-verify:
+	python3 audit/verifier_py/verify_stark.py --mode supply
+	go test -race -v ./pkg/stark -run TestIndependentPythonSecondImplementationVerifier
+	go test -race -v ./pkg/node -run TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery
+	GOMAXPROCS=2 go test -race -count=1 ./...
 
 build-oci: build-arm64 build-amd64
 
