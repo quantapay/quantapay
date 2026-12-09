@@ -14,9 +14,10 @@ import (
 const (
 	// Per-message payload size ceilings enforced BEFORE JSON unmarshaling to prevent
 	// memory-exhaustion attacks using MaxFrameBytes (64 MiB is reserved for blocks/snapshots).
-	MaxZKTxPayloadBytes    = 2 << 20  // 2 MiB (depth-32 1-in/2-out ZK tx JSON is ~250 KiB)
-	MaxVotePayloadBytes    = 64 << 10 // 64 KiB (ML-DSA-65/87 vote is ~6 KiB)
-	MaxSyncReqPayloadBytes = 4 << 10  // 4 KiB
+	MaxZKTxPayloadBytes    = 2 << 20   // 2 MiB (depth-32 1-in/2-out ZK tx JSON is ~250 KiB)
+	MaxVotePayloadBytes    = 64 << 10  // 64 KiB (ML-DSA-65/87 vote is ~6 KiB)
+	MaxQCPayloadBytes      = 1 << 20   // 1 MiB (up to 150+ ML-DSA-65 votes in one aggregated QC)
+	MaxSyncReqPayloadBytes = 4 << 10   // 4 KiB
 
 	// MaxInboundPeers bounds total concurrent P2P sockets to resist connection-exhaustion DoS.
 	MaxInboundPeers = 128
@@ -177,8 +178,10 @@ func payloadLimitFor(msgType MsgType) int {
 	switch msgType {
 	case MsgZKTxStem, MsgZKTxFluff, MsgTxStem, MsgTxFluff:
 		return MaxZKTxPayloadBytes
-	case MsgZKBlockVote, MsgPollVote:
+	case MsgZKBlockVote, MsgZKVoteDirect, MsgPollVote:
 		return MaxVotePayloadBytes
+	case MsgZKQuorumCert:
+		return MaxQCPayloadBytes
 	case MsgZKSyncReq:
 		return MaxSyncReqPayloadBytes
 	case MsgZKBlockTxReq:

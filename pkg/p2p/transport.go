@@ -64,6 +64,8 @@ const (
 	MsgZKBlockTxReq        MsgType = 16
 	MsgZKBlockTxResp       MsgType = 17
 	MsgStateOp             MsgType = 18
+	MsgZKVoteDirect        MsgType = 19 // Phase 10.1 HotStuff O(N) unicast vote -> round leader (no mesh re-gossip!)
+	MsgZKQuorumCert        MsgType = 20 // Phase 10.1 HotStuff O(N) leader-aggregated PolkaQC / CommitQC fan-out
 )
 
 // ZKSyncRequest asks a peer for finalized ZKBlocks strictly above AfterHeight.
@@ -86,11 +88,13 @@ type Envelope struct {
 	wireFlags uint8           // unexported: 0=JSON, 1=gob, 2=gzip+gob
 }
 
-// PeerAuthMessage cryptographically binds a node's ML-DSA-87 identity to the TLS 1.3 channel.
+// PeerAuthMessage cryptographically binds a node's ML-DSA-87 peer identity and ML-DSA-65
+// validator identity to the PQ TLS 1.3 channel (preventing HotStuff validator-ID spoofing).
 type PeerAuthMessage struct {
 	PeerID       pqcrypto.Hash               `json:"peer_id"`
 	Validator    pqcrypto.Hash               `json:"validator_id"`
 	Sig          *pqcrypto.SignatureEnvelope `json:"sig"`
+	ValidatorSig *pqcrypto.SignatureEnvelope `json:"validator_sig,omitempty"`
 	Capabilities uint32                      `json:"caps,omitempty"`
 }
 
@@ -113,20 +117,25 @@ type Handlers struct {
 	OnZKSyncSnapshot    func(snap *zkpool.PoolSnapshot)
 	OnZKProposal        func(b *zkpool.ZKBlock)
 	OnZKVote            func(v *zkpool.ZKVote)
+	// OnZKQuorumCert verifies and processes a HotStuff O(N) leader-aggregated QC.
+	// Returns valid=false for cryptographically forged QCs (triggers misbehavior strike & blocks relay);
+	// relay=true when the QC is active and may be forwarded if TTL > 0 (partial-mesh / Tor hops).
+	OnZKQuorumCert      func(qc *zkpool.ZKQuorumCert) (valid bool, relay bool)
 	// OnStateOp validates & admits an ML-DSA-signed consensus state op (e.g., staking registration/delegation).
 	// Return true to relay across the PQ TLS 1.3 mesh.
 	OnStateOp           func(op zkpool.StateOp) bool
 }
 
 type peerConn struct {
-	id            pqcrypto.Hash
-	validatorID   pqcrypto.Hash
-	addr          string
-	conn          *tls.Conn
-	writeMu       sync.Mutex
-	curveID       tls.CurveID
-	binaryWire    bool
-	compactBlocks bool
+	id             pqcrypto.Hash
+	validatorID    pqcrypto.Hash
+	addr           string
+	conn           *tls.Conn
+	writeMu        sync.Mutex
+	curveID        tls.CurveID
+	binaryWire     bool
+	compactBlocks  bool
+	hotstuffLinear bool
 }
 
 func (p *peerConn) send(env *Envelope) error {
@@ -194,14 +203,16 @@ type Node struct {
 	compact      *compactBlockState
 	wire         wireCounters
 
-	mu          sync.RWMutex
-	peers       map[pqcrypto.Hash]*peerConn
-	seenStem      map[pqcrypto.Hash]struct{}
-	seenFluff     map[pqcrypto.Hash]struct{}
-	seenBlocks    map[pqcrypto.Hash]struct{}
-	seenProposals map[pqcrypto.Hash]struct{}
-	seenVotes     map[pqcrypto.Hash]struct{}
-	seenStateOps  map[pqcrypto.Hash]struct{}
+	mu               sync.RWMutex
+	peers            map[pqcrypto.Hash]*peerConn
+	peersByValidator map[pqcrypto.Hash]*peerConn
+	seenStem         map[pqcrypto.Hash]struct{}
+	seenFluff        map[pqcrypto.Hash]struct{}
+	seenBlocks       map[pqcrypto.Hash]struct{}
+	seenProposals    map[pqcrypto.Hash]struct{}
+	seenVotes        map[pqcrypto.Hash]struct{}
+	seenQCs          map[pqcrypto.Hash]struct{}
+	seenStateOps     map[pqcrypto.Hash]struct{}
 	stemPeerID    pqcrypto.Hash
 	stemProbPct   int // 0..100 probability of continuing stem phase
 	socks5Proxy   string
@@ -253,13 +264,15 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		guard:         newPeerGuard(DefaultRateLimitConfig()),
 		snapSync:      newSnapshotSyncState(),
 		compact:       newCompactBlockState(),
-		peers:         make(map[pqcrypto.Hash]*peerConn),
-		seenStem:      make(map[pqcrypto.Hash]struct{}),
-		seenFluff:     make(map[pqcrypto.Hash]struct{}),
-		seenBlocks:    make(map[pqcrypto.Hash]struct{}),
-		seenProposals: make(map[pqcrypto.Hash]struct{}),
-		seenVotes:     make(map[pqcrypto.Hash]struct{}),
-		seenStateOps:  make(map[pqcrypto.Hash]struct{}),
+		peers:            make(map[pqcrypto.Hash]*peerConn),
+		peersByValidator: make(map[pqcrypto.Hash]*peerConn),
+		seenStem:         make(map[pqcrypto.Hash]struct{}),
+		seenFluff:        make(map[pqcrypto.Hash]struct{}),
+		seenBlocks:       make(map[pqcrypto.Hash]struct{}),
+		seenProposals:    make(map[pqcrypto.Hash]struct{}),
+		seenVotes:        make(map[pqcrypto.Hash]struct{}),
+		seenQCs:          make(map[pqcrypto.Hash]struct{}),
+		seenStateOps:     make(map[pqcrypto.Hash]struct{}),
 		stemProbPct:  75,
 		stopCh:       make(chan struct{}),
 	}
@@ -389,17 +402,24 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		return fmt.Errorf("export TLS keying material: %w", err)
 	}
 
-	// Sign channel binding + our PeerID + ValidatorID with ML-DSA-87.
+	// Sign channel binding + our PeerID + ValidatorID with ML-DSA-87 AND ML-DSA-65
+	// so no Sybil peer can ever spoof another validator's ID in HotStuff unicast routing.
 	authDigest := pqcrypto.HashDomain("pqpay.peer.auth.v1", ekm, n.peerID[:], n.validatorID[:])
 	sig, err := pqcrypto.SignMessage(n.id.SpendKey, pqcrypto.CtxPeerAuth, authDigest[:])
 	if err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("sign peer auth: %w", err)
 	}
+	valSig, err := pqcrypto.SignMessage(n.id.ConsensusKey, pqcrypto.CtxPeerAuth, authDigest[:])
+	if err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("sign validator auth: %w", err)
+	}
 	authPayload, err := json.Marshal(&PeerAuthMessage{
 		PeerID:       n.peerID,
 		Validator:    n.validatorID,
 		Sig:          sig,
+		ValidatorSig: valSig,
 		Capabilities: LocalCapabilities,
 	})
 	if err != nil {
@@ -458,10 +478,29 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		return fmt.Errorf("peer ML-DSA-87 auth failed: %w", err)
 	}
 
+	// Cryptographically verify ML-DSA-65 ownership of ValidatorID before trusting HotStuff
+	// unicast routing (legacy v0.11.4 peers omit ValidatorSig and cleanly stay in fallback mode).
+	validatorAuthed := false
+	if remoteAuth.ValidatorSig != nil {
+		if remoteAuth.ValidatorSig.Alg != pqcrypto.SigAlgMLDSA65 ||
+			pqcrypto.PubKeyHash(remoteAuth.ValidatorSig) != remoteAuth.Validator {
+			_ = conn.Close()
+			return errors.New("peer validator ML-DSA-65 pubkey hash mismatch")
+		}
+		if err := pqcrypto.VerifyMessage(remoteAuth.ValidatorSig, pqcrypto.CtxPeerAuth, expectedDigest[:]); err != nil {
+			_ = conn.Close()
+			return fmt.Errorf("peer ML-DSA-65 validator auth failed: %w", err)
+		}
+		validatorAuthed = true
+	}
+
 	pc.id = remoteAuth.PeerID
-	pc.validatorID = remoteAuth.Validator
+	if validatorAuthed {
+		pc.validatorID = remoteAuth.Validator
+	}
 	pc.binaryWire = (remoteAuth.Capabilities & CapBinaryWire) != 0
 	pc.compactBlocks = (remoteAuth.Capabilities & CapCompactBlocks) != 0
+	pc.hotstuffLinear = validatorAuthed && (remoteAuth.Capabilities&CapHotStuffLinear) != 0
 	_ = conn.SetReadDeadline(time.Time{})
 
 	n.mu.Lock()
@@ -482,6 +521,9 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		return errors.New("max peer connections reached")
 	}
 	n.peers[pc.id] = pc
+	if validatorAuthed && !pc.validatorID.IsZero() {
+		n.peersByValidator[pc.validatorID] = pc
+	}
 	n.mu.Unlock()
 
 	n.wg.Add(1)
@@ -495,6 +537,11 @@ func (n *Node) readLoop(pc *peerConn) {
 		n.mu.Lock()
 		if cur, ok := n.peers[pc.id]; ok && cur == pc {
 			delete(n.peers, pc.id)
+		}
+		if !pc.validatorID.IsZero() {
+			if cur, ok := n.peersByValidator[pc.validatorID]; ok && cur == pc {
+				delete(n.peersByValidator, pc.validatorID)
+			}
 		}
 		n.mu.Unlock()
 		_ = pc.conn.Close()
@@ -836,6 +883,41 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.broadcastTypedExcept(from, MsgZKBlockVote, 0, &v)
 		}
 
+	case MsgZKVoteDirect:
+		// Phase 10.1 HotStuff O(N) direct unicast vote -> leader ONLY (zero mesh re-gossip!).
+		var v zkpool.ZKVote
+		if err := decodeEnvelopePayload(env, &v); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKVoteDirect payload", false)
+			return
+		}
+		if n.handlers.OnZKVote != nil {
+			n.handlers.OnZKVote(&v)
+		}
+
+	case MsgZKQuorumCert:
+		// Phase 10.1 HotStuff O(N) leader-aggregated QC fan-out (1 -> N):
+		// Verify cryptographic ML-DSA-65 quorum BEFORE marking seen or relaying so a
+		// Byzantine peer can neither shadow an honest QC nor amplify forged QCs.
+		var qc zkpool.ZKQuorumCert
+		if err := decodeEnvelopePayload(env, &qc); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKQuorumCert payload", false)
+			return
+		}
+		valid, relay := true, true
+		if n.handlers.OnZKQuorumCert != nil {
+			valid, relay = n.handlers.OnZKQuorumCert(&qc)
+		}
+		if !valid {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid ZKQuorumCert", true)
+			return
+		}
+		if n.markQCSeen(qc.QCDigest()) {
+			n.wire.linearQCsRecv.Add(1)
+			if relay && env.TTL > 0 {
+				n.broadcastQCAdaptive(from, &qc, env.TTL-1)
+			}
+		}
+
 	case MsgStateOp:
 		var op zkpool.StateOp
 		if err := decodeEnvelopePayload(env, &op); err != nil {
@@ -889,6 +971,141 @@ func (n *Node) BroadcastZKVote(v *zkpool.ZKVote) error {
 	n.markVoteSeen(v.VoteDigest())
 	n.broadcastTypedExcept(pqcrypto.Hash{}, MsgZKBlockVote, 0, v)
 	return nil
+}
+
+// SendZKVoteLinear implements Phase 10.1 HotStuff O(N) vote-to-leader routing:
+//   - If leaderID is directly connected AND advertises CapHotStuffLinear, sends ONE direct
+//     unicast MsgZKVoteDirect frame to the leader (zero O(N^2) mesh gossip!).
+//   - Otherwise (partial mesh / multi-hop Tor or legacy v0.11.4 leader), seamlessly falls back
+//     to BroadcastZKVote so liveness is preserved across mixed topologies & rolling upgrades.
+func (n *Node) SendZKVoteLinear(leaderID pqcrypto.Hash, v *zkpool.ZKVote) (unicast bool, err error) {
+	if v == nil {
+		return false, nil
+	}
+	if !leaderID.IsZero() && leaderID != n.validatorID {
+		n.mu.RLock()
+		pc := n.peersByValidator[leaderID]
+		n.mu.RUnlock()
+		if pc != nil && pc.hotstuffLinear {
+			if serr := pc.sendTyped(MsgZKVoteDirect, 0, v, &n.wire); serr == nil {
+				n.wire.unicastVotesSent.Add(1)
+				return true, nil
+			}
+		}
+	}
+	n.wire.broadcastVotesFallback.Add(1)
+	return false, n.BroadcastZKVote(v)
+}
+
+// BroadcastZKVoteToLegacyOnly delivers an individual vote ONLY to legacy peers that do not
+// yet advertise CapHotStuffLinear (avoiding redundant gossip to upgraded linear-BFT peers).
+func (n *Node) BroadcastZKVoteToLegacyOnly(v *zkpool.ZKVote) {
+	if v == nil {
+		return
+	}
+	n.mu.RLock()
+	var legacy []*peerConn
+	for _, p := range n.peers {
+		if !p.hotstuffLinear {
+			legacy = append(legacy, p)
+		}
+	}
+	n.mu.RUnlock()
+	if len(legacy) == 0 {
+		return
+	}
+	n.markVoteSeen(v.VoteDigest())
+	for _, p := range legacy {
+		_ = p.sendTyped(MsgZKBlockVote, 0, v, &n.wire)
+	}
+}
+
+// HasAllDirectHotStuffPeers reports whether every active validator in validatorIDs
+// (excluding this node itself) is directly connected with an ML-DSA-65 authenticated
+// CapHotStuffLinear link. When true, the round leader sets relayTTL=0 on PolkaQC so
+// followers perform ZERO redundant QC re-gossip (true mathematical O(N) traffic!).
+func (n *Node) HasAllDirectHotStuffPeers(validatorIDs []pqcrypto.Hash) bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	for _, id := range validatorIDs {
+		if id.IsZero() || id == n.validatorID {
+			continue
+		}
+		pc := n.peersByValidator[id]
+		if pc == nil || !pc.hotstuffLinear {
+			return false
+		}
+	}
+	return true
+}
+
+// BroadcastZKQuorumCert fans out a leader-aggregated PolkaQC or CommitQC once (1 -> N) to all
+// CapHotStuffLinear peers (with relayTTL=0 in full meshes for zero re-gossip, or relayTTL>0
+// for partial-mesh / multi-hop Tor topologies), and expands individual votes for legacy peers.
+func (n *Node) BroadcastZKQuorumCert(qc *zkpool.ZKQuorumCert, relayTTL uint8) error {
+	if qc == nil || len(qc.Votes) == 0 {
+		return nil
+	}
+	n.markQCSeen(qc.QCDigest())
+	n.broadcastQCAdaptive(pqcrypto.Hash{}, qc, relayTTL)
+	return nil
+}
+
+func (n *Node) broadcastQCAdaptive(exclude pqcrypto.Hash, qc *zkpool.ZKQuorumCert, relayTTL uint8) {
+	n.mu.RLock()
+	targets := make([]*peerConn, 0, len(n.peers))
+	for id, p := range n.peers {
+		if id != exclude {
+			targets = append(targets, p)
+		}
+	}
+	n.mu.RUnlock()
+	if len(targets) == 0 {
+		return
+	}
+
+	var binFrame []byte
+	for _, p := range targets {
+		if p.hotstuffLinear {
+			if p.binaryWire {
+				if binFrame == nil {
+					if payload, flags, err := encodeGobPayload(qc); err == nil {
+						binFrame, _ = marshalBinaryFrame(MsgZKQuorumCert, relayTTL, flags, payload)
+					}
+				}
+				if binFrame != nil {
+					if err := p.sendRawFrame(binFrame); err == nil {
+						n.wire.binarySent.Add(1)
+						n.wire.linearQCsSent.Add(1)
+					}
+					continue
+				}
+			}
+			if err := p.sendTyped(MsgZKQuorumCert, relayTTL, qc, &n.wire); err == nil {
+				n.wire.linearQCsSent.Add(1)
+			}
+			continue
+		}
+		// Backward-compatible rolling upgrade fallback for pre-10.1 peers: send individual votes.
+		for _, v := range qc.Votes {
+			if v != nil {
+				_ = p.sendTyped(MsgZKBlockVote, 0, v, &n.wire)
+			}
+		}
+	}
+}
+
+func (n *Node) markQCSeen(id pqcrypto.Hash) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.seenQCs[id]; ok {
+		return false
+	}
+	if len(n.seenQCs) >= maxSeenEntries {
+		n.seenQCs = make(map[pqcrypto.Hash]struct{})
+	}
+	n.seenQCs[id] = struct{}{}
+	return true
 }
 
 // BroadcastStateOp gossips an ML-DSA-signed consensus state op (e.g., staking registration/delegation)
@@ -1192,6 +1409,7 @@ func (n *Node) Close() error {
 		peers = append(peers, p)
 	}
 	n.peers = make(map[pqcrypto.Hash]*peerConn)
+	n.peersByValidator = make(map[pqcrypto.Hash]*peerConn)
 	n.mu.Unlock()
 
 	err := n.listener.Close()
