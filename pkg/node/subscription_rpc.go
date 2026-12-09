@@ -13,15 +13,22 @@ import (
 
 type subscriptionView struct {
 	*subscription.Record
-	AmountUSDFormatted string `json:"amount_usd_formatted,omitempty"`
-	BalanceFormatted   string `json:"balance_formatted"`
-	YieldFormatted     string `json:"yield_formatted"`
-	MaxQTPFormatted    string `json:"max_qtp_formatted,omitempty"`
-	NextDueAtomic      uint64 `json:"next_due_atomic,omitempty"`
-	NextDueFormatted   string `json:"next_due_formatted,omitempty"`
-	NextDueErr         string `json:"next_due_error,omitempty"`
-	DueNow             bool   `json:"due_now"`
-	BlocksUntilDue     uint64 `json:"blocks_until_due"`
+	EffectiveStatus       string  `json:"effective_status"`
+	AmountUSDFormatted    string  `json:"amount_usd_formatted,omitempty"`
+	BalanceFormatted      string  `json:"balance_formatted"`
+	YieldBalanceFormatted string  `json:"yield_balance_formatted"`
+	ReserveFormatted      string  `json:"reserve_balance_formatted"`
+	YieldFormatted        string  `json:"yield_formatted"`
+	MaxQTPFormatted       string  `json:"max_qtp_formatted,omitempty"`
+	NextDueAtomic         uint64  `json:"next_due_atomic,omitempty"`
+	NextDueFormatted      string  `json:"next_due_formatted,omitempty"`
+	NextDueErr            string  `json:"next_due_error,omitempty"`
+	DueNow                bool    `json:"due_now"`
+	BlocksUntilDue        uint64  `json:"blocks_until_due"`
+	RunwayCycles          float64 `json:"runway_cycles"`
+	LowRunwayWarning      bool    `json:"low_runway_warning"`
+	YieldCoveragePct      int     `json:"yield_coverage_pct"`
+	GraceBlocksRemaining  uint64  `json:"grace_blocks_remaining,omitempty"`
 }
 
 func formatSubAmount(denom string, atomic uint64) string {
@@ -32,10 +39,18 @@ func formatSubAmount(denom string, atomic uint64) string {
 }
 
 func (d *Daemon) buildSubView(rec *subscription.Record, height, twap uint64, stale bool) subscriptionView {
+	health := subscription.ComputeHealth(rec, height, twap, stale)
 	v := subscriptionView{
-		Record:           rec,
-		BalanceFormatted: formatSubAmount(rec.Denom, rec.BalanceAtomic),
-		YieldFormatted:   formatSubAmount(rec.Denom, rec.YieldFundedAtomic),
+		Record:                rec,
+		EffectiveStatus:       health.EffectiveStatus,
+		BalanceFormatted:      formatSubAmount(rec.Denom, rec.BalanceAtomic),
+		YieldBalanceFormatted: formatSubAmount(rec.Denom, rec.YieldBalanceAtomic),
+		ReserveFormatted:      formatSubAmount(rec.Denom, rec.ReserveBalanceAtomic),
+		YieldFormatted:        formatSubAmount(rec.Denom, rec.YieldFundedAtomic),
+		RunwayCycles:          health.RunwayCycles,
+		LowRunwayWarning:      health.LowRunwayWarning,
+		YieldCoveragePct:      health.YieldCoveragePct,
+		GraceBlocksRemaining:  health.GraceBlocksRemaining,
 	}
 	if rec.AmountMicroUSD > 0 {
 		v.AmountUSDFormatted = oracle.FormatMicroUSD(rec.AmountMicroUSD)

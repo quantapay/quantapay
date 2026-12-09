@@ -121,3 +121,125 @@ func TestSubscriptionUSDOraclePullYieldTopUpSafetyCapsAndUnconditionalCancel(t *
 		t.Fatalf("snapshot/restore mismatch: ok=%v rec=%+v", ok, got)
 	}
 }
+
+func TestYieldFirstWaterfallFallbackGracePeriodAndRunway(t *testing.T) {
+	subscriber, _ := pqcrypto.GenerateIdentity()
+	merchant, _ := pqcrypto.GenerateIdentity()
+	merchantAddr := zkpool.NewZKWallet(merchant).Address().Encode()
+
+	reg := New()
+	price500 := 500 * oracle.MicroUSDPerUSD // $10/cycle = 0.02 QTP (2,000,000 atomic)
+
+	// 1. Create YIELD_FIRST_FALLBACK with 0.03 QTP reserve buffer and 100-block grace period.
+	createReq, err := SignCreate(subscriber, &CreateRequest{
+		MerchantPKHash:      merchant.SpendPKHash,
+		MerchantAddress:     merchantAddr,
+		MerchantLabel:       "@cloud-ai",
+		PlanName:            "AI Pro ($10/cycle)",
+		Denom:               DenomUSD,
+		AmountMicroUSD:      10 * oracle.MicroUSDPerUSD,
+		MaxQTPPerPullAtomic: 10_000_000,
+		PeriodBlocks:        50,
+		GracePeriodBlocks:   100,
+		FundingMode:         FundingYieldFirstFallback,
+		SettlementAsset:     "USDC",
+		InitialDeposit:      3_000_000, // 0.03 QTP reserve
+		Nonce:               99,
+	})
+	if err != nil {
+		t.Fatalf("SignCreate: %v", err)
+	}
+	rec, err := reg.Create(createReq, 10)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if rec.ReserveBalanceAtomic != 3_000_000 || rec.YieldBalanceAtomic != 0 {
+		t.Fatalf("expected 3,000,000 reserve / 0 yield, got %+v", rec)
+	}
+
+	// Route 0.012 QTP real staking yield (covers 60% of the $10 cycle!).
+	topYield, _ := SignTopUp(subscriber, rec.ID, 1_200_000, true, 1)
+	if _, err := reg.TopUp(topYield); err != nil {
+		t.Fatalf("TopUp yield: %v", err)
+	}
+
+	// Cycle 1 pull: MUST draw 1,200,000 from Yield FIRST + only 800,000 shortfall from Reserve!
+	pull1, _ := SignPull(merchant, rec.ID, 1)
+	rec1, receipt1, err := reg.Pull(pull1, 10, price500, false)
+	if err != nil {
+		t.Fatalf("Cycle 1 pull: %v", err)
+	}
+	if receipt1.UsedYieldAtomic != 1_200_000 || receipt1.UsedReserveAtomic != 800_000 {
+		t.Fatalf("waterfall split mismatch: usedYield=%d usedReserve=%d", receipt1.UsedYieldAtomic, receipt1.UsedReserveAtomic)
+	}
+	if rec1.YieldBalanceAtomic != 0 || rec1.ReserveBalanceAtomic != 2_200_000 {
+		t.Fatalf("post-cycle-1 buckets mismatch: yield=%d reserve=%d", rec1.YieldBalanceAtomic, rec1.ReserveBalanceAtomic)
+	}
+	h1 := ComputeHealth(rec1, 10, price500, false)
+	if h1.EffectiveStatus != StatusActive || h1.YieldCoveragePct != 60 || !h1.LowRunwayWarning || h1.RunwayCycles != 1.10 {
+		t.Fatalf("unexpected Cycle-1 health: %+v", h1)
+	}
+
+	// Cycle 2 pull at height 60: staking yield dipped to 0, seamlessly falls back to reserve (0.02 QTP)!
+	pull2, _ := SignPull(merchant, rec.ID, 2)
+	rec2, receipt2, err := reg.Pull(pull2, 60, price500, false)
+	if err != nil {
+		t.Fatalf("Cycle 2 fallback pull: %v", err)
+	}
+	if receipt2.UsedYieldAtomic != 0 || receipt2.UsedReserveAtomic != 2_000_000 || rec2.ReserveBalanceAtomic != 200_000 {
+		t.Fatalf("cycle 2 fallback mismatch: receipt=%+v rec=%+v", receipt2, rec2)
+	}
+
+	// Cycle 3 due at height 110, but only 0.002 QTP left -> PAST_DUE inside grace period [110, 210), then PAUSED at 210!
+	hGrace := ComputeHealth(rec2, 130, price500, false)
+	if hGrace.EffectiveStatus != StatusPastDue || hGrace.GraceBlocksRemaining != 80 {
+		t.Fatalf("expected PAST_DUE with 80 grace blocks left, got %+v", hGrace)
+	}
+	hPaused := ComputeHealth(rec2, 210, price500, false)
+	if hPaused.EffectiveStatus != StatusPaused || hPaused.GraceBlocksRemaining != 0 {
+		t.Fatalf("expected PAUSED after grace window, got %+v", hPaused)
+	}
+	pull3, _ := SignPull(merchant, rec.ID, 3)
+	if _, _, err := reg.Pull(pull3, 130, price500, false); err == nil {
+		t.Fatal("expected insufficient balance error during PAST_DUE grace period")
+	}
+
+	// Subscriber tops up staking yield (+0.02 QTP) -> seamlessly recovers to ACTIVE with zero penalties or back-billing!
+	recoverTop, _ := SignTopUp(subscriber, rec.ID, 2_000_000, true, 2)
+	recRecov, err := reg.TopUp(recoverTop)
+	if err != nil {
+		t.Fatalf("recovery TopUp: %v", err)
+	}
+	hRecov := ComputeHealth(recRecov, 220, price500, false)
+	if hRecov.EffectiveStatus != StatusActive {
+		t.Fatalf("expected ACTIVE after recovery top-up, got %+v", hRecov)
+	}
+	rec3, receipt3, err := reg.Pull(pull3, 220, price500, false)
+	if err != nil {
+		t.Fatalf("Cycle 3 pull after recovery: %v", err)
+	}
+	if receipt3.UsedYieldAtomic != 2_000_000 || rec3.NextPullHeight != 270 {
+		t.Fatalf("unexpected recovery pull result: receipt=%+v next=%d", receipt3, rec3.NextPullHeight)
+	}
+
+	// Strict YIELD_ONLY invariant: MUST NOT touch non-yield reserve deposit!
+	yoReq, _ := SignCreate(subscriber, &CreateRequest{
+		MerchantPKHash:      merchant.SpendPKHash,
+		MerchantAddress:     merchantAddr,
+		PlanName:            "Strict Yield Only",
+		Denom:               DenomQTP,
+		MaxQTPPerPullAtomic: 1_000_000,
+		PeriodBlocks:        10,
+		FundingMode:         FundingYieldOnly,
+		SettlementAsset:     "USDC",
+		InitialDeposit:      0,
+		Nonce:               100,
+	})
+	yoRec, _ := reg.Create(yoReq, 10)
+	nonYieldDep, _ := SignTopUp(subscriber, yoRec.ID, 5_000_000, false, 3)
+	_, _ = reg.TopUp(nonYieldDep)
+	yoPull, _ := SignPull(merchant, yoRec.ID, 1)
+	if _, _, err := reg.Pull(yoPull, 10, price500, false); err == nil {
+		t.Fatal("SECURITY FAILURE: YIELD_ONLY touched non-yield reserve deposit")
+	}
+}

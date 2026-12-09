@@ -1201,6 +1201,7 @@ func jsSignCreateSubscription(_ js.Value, args []js.Value) any {
 		AmountMicroUSD      uint64 `json:"amount_micro_usd"`
 		MaxQTPPerPullAtomic uint64 `json:"max_qtp_per_pull_atomic"`
 		PeriodBlocks        uint64 `json:"period_blocks"`
+		GracePeriodBlocks   uint64 `json:"grace_period_blocks"`
 		FundingMode         string `json:"funding_mode"`
 		SettlementAsset     string `json:"settlement_asset"`
 		InitialDeposit      uint64 `json:"initial_deposit"`
@@ -1225,6 +1226,7 @@ func jsSignCreateSubscription(_ js.Value, args []js.Value) any {
 		AmountMicroUSD:      params.AmountMicroUSD,
 		MaxQTPPerPullAtomic: params.MaxQTPPerPullAtomic,
 		PeriodBlocks:        params.PeriodBlocks,
+		GracePeriodBlocks:   params.GracePeriodBlocks,
 		FundingMode:         params.FundingMode,
 		SettlementAsset:     params.SettlementAsset,
 		InitialDeposit:      params.InitialDeposit,
@@ -1310,7 +1312,7 @@ func jsSignCancelSubscription(_ js.Value, args []js.Value) any {
 
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.18.0-pq-128bit-subscriptions")
+	api.Set("version", "0.18.1-pq-128bit-subscriptions")
 	api.Set("zeroizeMemory", js.FuncOf(jsZeroizeMemory))
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))

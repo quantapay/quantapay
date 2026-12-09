@@ -31,26 +31,30 @@ import (
 
 const (
 	StatusActive   = "ACTIVE"
+	StatusPastDue  = "PAST_DUE" // Grace period active (balance < due, zero debt/liquidation, auto-recovers on TopUp)
+	StatusPaused   = "PAUSED"   // Grace period expired cleanly (zero debt, subscriber can resume via TopUp or 1-click cancel)
 	StatusCanceled = "CANCELED"
 
 	DenomUSD  = "USD"  // Stage 1: USD cap converted deterministically via BFT 2/3 TWAP oracle
 	DenomQUSD = "QUSD" // Stage 2: Direct native L1 qUSD (1e6 micro-qUSD = $1.00, zero FX risk)
 	DenomQTP  = "QTP"  // Fixed QTP atomic cap per cycle
 
-	FundingDeposit        = "DEPOSIT"        // Pre-funded dedicated subscription balance
-	FundingYieldOnly      = "YIELD_ONLY"     // 0% liquidation risk: funded by real staking yield
-	FundingCollateral300  = "COLLATERAL_300" // Stage-2 conservative CR >= 300% surplus collateral auto-pay
+	FundingYieldFirstFallback = "YIELD_FIRST_FALLBACK" // Recommended: real staking yield first, shortfall seamlessly from reserve buffer (0% liq)
+	FundingDeposit            = "DEPOSIT"              // Pre-funded dedicated subscription buffer
+	FundingYieldOnly          = "YIELD_ONLY"           // Strict 0% reserve touch: pulls ONLY from routed real staking yield
+	FundingCollateral300      = "COLLATERAL_300"       // Stage-2 conservative CR >= 300% surplus collateral auto-pay
 
 	CtxSubCreate = "pqpay.sub.create.v1"
 	CtxSubPull   = "pqpay.sub.pull.v1"
 	CtxSubTopUp  = "pqpay.sub.topup.v1"
 	CtxSubCancel = "pqpay.sub.cancel.v1"
 
-	MinPeriodBlocks     uint64 = 1
-	MaxSubscriptions           = 10_000
-	MaxPlanNameLen             = 64
-	MaxMerchantLabelLen        = 48
-	ConservativeCRBps   uint64 = 30_000 // 300% minimum CR floor for COLLATERAL_300 mode
+	MinPeriodBlocks          uint64 = 1
+	DefaultGracePeriodBlocks uint64 = 1440 // Graceful dunning window before PAUSED (zero debt, zero liquidation)
+	MaxSubscriptions                = 10_000
+	MaxPlanNameLen                  = 64
+	MaxMerchantLabelLen             = 48
+	ConservativeCRBps        uint64 = 30_000 // 300% minimum CR floor for COLLATERAL_300 mode
 )
 
 // PullReceipt records one completed periodic billing pull for auditability.
@@ -58,37 +62,54 @@ type PullReceipt struct {
 	CycleNumber       uint64 `json:"cycle_number"`
 	BlockHeight       uint64 `json:"block_height"`
 	PulledAtomic      uint64 `json:"pulled_atomic"`
+	UsedYieldAtomic   uint64 `json:"used_yield_atomic,omitempty"`
+	UsedReserveAtomic uint64 `json:"used_reserve_atomic,omitempty"`
 	PulledFormatted   string `json:"pulled_formatted"`
 	OracleTWAPMicro   uint64 `json:"oracle_twap_micro_usd,omitempty"`
 	RemainingAtomic   uint64 `json:"remaining_atomic"`
 }
 
+// HealthReport computes live yield coverage, runway cycles, and zero-debt grace status.
+type HealthReport struct {
+	EffectiveStatus        string  `json:"effective_status"`
+	AvailableForModeAtomic uint64  `json:"available_for_mode_atomic"`
+	RunwayCycles           float64 `json:"runway_cycles"`
+	LowRunwayWarning       bool    `json:"low_runway_warning"`
+	YieldCoveragePct       int     `json:"yield_coverage_pct"`
+	GraceBlocksRemaining   uint64  `json:"grace_blocks_remaining,omitempty"`
+}
+
 // Record holds the full consensus-replicated state of a zero-custody L1 subscription vault.
 type Record struct {
-	ID                  pqcrypto.Hash `json:"id"`
-	SubscriberPKHash    pqcrypto.Hash `json:"subscriber_pk_hash"`
-	MerchantPKHash      pqcrypto.Hash `json:"merchant_pk_hash"`
-	MerchantAddress     string        `json:"merchant_address"`
-	MerchantLabel       string        `json:"merchant_label,omitempty"`
-	PlanName            string        `json:"plan_name"`
-	Denom               string        `json:"denom"`               // USD | QUSD | QTP
-	AmountMicroUSD      uint64        `json:"amount_micro_usd"`    // Used when Denom == USD or QUSD ($1.00 = 1_000_000)
-	MaxQTPPerPullAtomic uint64        `json:"max_qtp_per_pull_atomic"` // Hard safety cap per cycle in QTP atomic (USD/QTP modes)
-	PeriodBlocks        uint64        `json:"period_blocks"`       // Minimum blocks between merchant pulls
-	FundingMode         string        `json:"funding_mode"`        // DEPOSIT | YIELD_ONLY | COLLATERAL_300
-	SettlementAsset     string        `json:"settlement_asset"`    // USDC | USDT | LUSD | QUSD | QTP
-	BalanceAtomic       uint64        `json:"balance_atomic"`      // Escrowed balance (QTP atomic for USD/QTP, micro-qUSD for QUSD)
-	YieldFundedAtomic   uint64        `json:"yield_funded_atomic"` // Cumulative amount routed from real staking rewards
-	TotalPulledAtomic   uint64        `json:"total_pulled_atomic"`
-	RefundedAtomic      uint64        `json:"refunded_atomic"`
-	PullCount           uint64        `json:"pull_count"`
-	CreatedHeight       uint64        `json:"created_height"`
-	LastPullHeight      uint64        `json:"last_pull_height"`
-	NextPullHeight      uint64        `json:"next_pull_height"`
-	CanceledHeight      uint64        `json:"canceled_height,omitempty"`
-	Status              string        `json:"status"`
-	Nonce               uint64        `json:"nonce"`
-	RecentPulls         []PullReceipt `json:"recent_pulls,omitempty"`
+	ID                   pqcrypto.Hash `json:"id"`
+	SubscriberPKHash     pqcrypto.Hash `json:"subscriber_pk_hash"`
+	MerchantPKHash       pqcrypto.Hash `json:"merchant_pk_hash"`
+	MerchantAddress      string        `json:"merchant_address"`
+	MerchantLabel        string        `json:"merchant_label,omitempty"`
+	PlanName             string        `json:"plan_name"`
+	Denom                string        `json:"denom"`                    // USD | QUSD | QTP
+	AmountMicroUSD       uint64        `json:"amount_micro_usd"`         // Used when Denom == USD or QUSD ($1.00 = 1_000_000)
+	MaxQTPPerPullAtomic  uint64        `json:"max_qtp_per_pull_atomic"`  // Hard safety cap per cycle in QTP atomic (USD/QTP modes)
+	PeriodBlocks         uint64        `json:"period_blocks"`            // Minimum blocks between merchant pulls
+	GracePeriodBlocks    uint64        `json:"grace_period_blocks"`      // Zero-debt grace window before PAUSED
+	FundingMode          string        `json:"funding_mode"`             // YIELD_FIRST_FALLBACK | YIELD_ONLY | DEPOSIT | COLLATERAL_300
+	SettlementAsset      string        `json:"settlement_asset"`         // USDC | USDT | LUSD | QUSD | QTP
+	BalanceAtomic        uint64        `json:"balance_atomic"`           // Total escrowed balance = YieldBalanceAtomic + ReserveBalanceAtomic
+	YieldBalanceAtomic   uint64        `json:"yield_balance_atomic"`     // Remaining unspent real staking yield bucket
+	ReserveBalanceAtomic uint64        `json:"reserve_balance_atomic"`   // Remaining unspent pre-funded fallback buffer
+	YieldFundedAtomic    uint64        `json:"yield_funded_atomic"`      // Cumulative amount routed from real staking rewards
+	YieldSpentAtomic     uint64        `json:"yield_spent_atomic"`       // Cumulative amount paid out of real staking yield
+	ReserveSpentAtomic   uint64        `json:"reserve_spent_atomic"`     // Cumulative amount paid out of fallback reserve
+	TotalPulledAtomic    uint64        `json:"total_pulled_atomic"`
+	RefundedAtomic       uint64        `json:"refunded_atomic"`
+	PullCount            uint64        `json:"pull_count"`
+	CreatedHeight        uint64        `json:"created_height"`
+	LastPullHeight       uint64        `json:"last_pull_height"`
+	NextPullHeight       uint64        `json:"next_pull_height"`
+	CanceledHeight       uint64        `json:"canceled_height,omitempty"`
+	Status               string        `json:"status"`
+	Nonce                uint64        `json:"nonce"`
+	RecentPulls          []PullReceipt `json:"recent_pulls,omitempty"`
 }
 
 // CreateRequest is signed by the Subscriber's ML-DSA-87 SpendKey.
@@ -102,6 +123,7 @@ type CreateRequest struct {
 	AmountMicroUSD      uint64                      `json:"amount_micro_usd"`
 	MaxQTPPerPullAtomic uint64                      `json:"max_qtp_per_pull_atomic"`
 	PeriodBlocks        uint64                      `json:"period_blocks"`
+	GracePeriodBlocks   uint64                      `json:"grace_period_blocks,omitempty"`
 	FundingMode         string                      `json:"funding_mode"`
 	SettlementAsset     string                      `json:"settlement_asset"`
 	InitialDeposit      uint64                      `json:"initial_deposit"`
@@ -154,14 +176,16 @@ func normalizeDenom(raw string) (string, error) {
 
 func normalizeFundingMode(raw string) (string, error) {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "", FundingDeposit:
+	case "", FundingYieldFirstFallback:
+		return FundingYieldFirstFallback, nil
+	case FundingDeposit:
 		return FundingDeposit, nil
 	case FundingYieldOnly:
 		return FundingYieldOnly, nil
 	case FundingCollateral300:
 		return FundingCollateral300, nil
 	default:
-		return "", fmt.Errorf("unsupported funding_mode %q (expected DEPOSIT, YIELD_ONLY, or COLLATERAL_300)", raw)
+		return "", fmt.Errorf("unsupported funding_mode %q (expected YIELD_FIRST_FALLBACK, YIELD_ONLY, DEPOSIT, or COLLATERAL_300)", raw)
 	}
 }
 
@@ -188,8 +212,7 @@ func createDigest(req *CreateRequest) pqcrypto.Hash {
 	binary.LittleEndian.PutUint64(nums[16:24], req.PeriodBlocks)
 	binary.LittleEndian.PutUint64(nums[24:32], req.InitialDeposit)
 	binary.LittleEndian.PutUint64(nums[32:40], req.Nonce)
-	return pqcrypto.HashDomain(
-		CtxSubCreate,
+	parts := [][]byte{
 		req.SubscriberPKHash[:],
 		req.MerchantPKHash[:],
 		[]byte(req.MerchantAddress),
@@ -202,7 +225,13 @@ func createDigest(req *CreateRequest) pqcrypto.Hash {
 		[]byte{0},
 		[]byte(req.SettlementAsset),
 		nums[:],
-	)
+	}
+	if req.GracePeriodBlocks > 0 {
+		var gb [8]byte
+		binary.LittleEndian.PutUint64(gb[:], req.GracePeriodBlocks)
+		parts = append(parts, gb[:])
+	}
+	return pqcrypto.HashDomain(CtxSubCreate, parts...)
 }
 
 func pullDigest(subID, merchPK pqcrypto.Hash, cycle uint64) pqcrypto.Hash {
@@ -509,6 +538,93 @@ func ComputeDueAtomic(rec *Record, twapMicroUSD uint64, oracleStale bool) (uint6
 	}
 }
 
+// normalizeBuckets migrates pre-v0.18.1 single-balance records cleanly without resetting state.
+func normalizeBuckets(rec *Record) {
+	if rec == nil {
+		return
+	}
+	if rec.GracePeriodBlocks == 0 {
+		rec.GracePeriodBlocks = DefaultGracePeriodBlocks
+	}
+	if rec.YieldBalanceAtomic == 0 && rec.ReserveBalanceAtomic == 0 && rec.BalanceAtomic > 0 {
+		if rec.FundingMode == FundingYieldOnly {
+			rec.YieldBalanceAtomic = rec.BalanceAtomic
+		} else {
+			rec.ReserveBalanceAtomic = rec.BalanceAtomic
+		}
+	}
+	rec.BalanceAtomic = rec.YieldBalanceAtomic + rec.ReserveBalanceAtomic
+}
+
+// AvailableForMode returns the spendable atomic balance eligible under rec.FundingMode.
+func AvailableForMode(rec *Record) uint64 {
+	if rec == nil {
+		return 0
+	}
+	cp := *rec
+	normalizeBuckets(&cp)
+	if cp.FundingMode == FundingYieldOnly {
+		return cp.YieldBalanceAtomic
+	}
+	return cp.YieldBalanceAtomic + cp.ReserveBalanceAtomic
+}
+
+// ComputeHealth evaluates live yield coverage, runway cycles, and deterministic zero-debt grace status.
+func ComputeHealth(rec *Record, height, twapMicroUSD uint64, oracleStale bool) HealthReport {
+	if rec == nil {
+		return HealthReport{EffectiveStatus: StatusCanceled}
+	}
+	cp := *rec
+	normalizeBuckets(&cp)
+	avail := AvailableForMode(&cp)
+	rep := HealthReport{
+		EffectiveStatus:        cp.Status,
+		AvailableForModeAtomic: avail,
+	}
+	if cp.Status == StatusCanceled {
+		return rep
+	}
+
+	due, err := ComputeDueAtomic(&cp, twapMicroUSD, oracleStale)
+	if err == nil && due > 0 {
+		runway := float64(avail) / float64(due)
+		rep.RunwayCycles = float64(uint64(runway*100+0.5)) / 100.0
+		rep.LowRunwayWarning = runway < 2.0
+
+		if height >= cp.NextPullHeight && avail < due {
+			graceEnd := cp.NextPullHeight + cp.GracePeriodBlocks
+			if graceEnd < cp.NextPullHeight {
+				graceEnd = ^uint64(0)
+			}
+			if height < graceEnd {
+				rep.EffectiveStatus = StatusPastDue
+				rep.GraceBlocksRemaining = graceEnd - height
+			} else {
+				rep.EffectiveStatus = StatusPaused
+			}
+		}
+	}
+
+	if cp.TotalPulledAtomic > 0 {
+		spentYield := cp.YieldSpentAtomic
+		if spentYield == 0 && cp.FundingMode == FundingYieldOnly {
+			spentYield = cp.TotalPulledAtomic
+		}
+		pct := int((spentYield * 100) / cp.TotalPulledAtomic)
+		if pct > 100 {
+			pct = 100
+		}
+		rep.YieldCoveragePct = pct
+	} else if err == nil && due > 0 {
+		pct := int((cp.YieldBalanceAtomic * 100) / due)
+		if pct > 100 {
+			pct = 100
+		}
+		rep.YieldCoveragePct = pct
+	}
+	return rep
+}
+
 // Registry maintains consensus-replicated L1 subscriptions across all validators.
 type Registry struct {
 	mu   sync.RWMutex
@@ -532,6 +648,7 @@ func Restore(snap *Snapshot) *Registry {
 		}
 		cp := *rec
 		cp.RecentPulls = append([]PullReceipt(nil), rec.RecentPulls...)
+		normalizeBuckets(&cp)
 		r.subs[cp.ID] = &cp
 	}
 	return r
@@ -577,24 +694,37 @@ func (r *Registry) Create(req *CreateRequest, height uint64) (*Record, error) {
 	if len(r.subs) >= MaxSubscriptions {
 		return nil, fmt.Errorf("subscription registry cap reached (%d)", MaxSubscriptions)
 	}
+	graceBlks := cpReq.GracePeriodBlocks
+	if graceBlks == 0 {
+		graceBlks = DefaultGracePeriodBlocks
+	}
+	var yieldBal, reserveBal uint64
+	if cpReq.FundingMode == FundingYieldOnly {
+		yieldBal = cpReq.InitialDeposit
+	} else {
+		reserveBal = cpReq.InitialDeposit
+	}
 	rec := &Record{
-		ID:                  id,
-		SubscriberPKHash:    cpReq.SubscriberPKHash,
-		MerchantPKHash:      cpReq.MerchantPKHash,
-		MerchantAddress:     cpReq.MerchantAddress,
-		MerchantLabel:       cpReq.MerchantLabel,
-		PlanName:            cpReq.PlanName,
-		Denom:               cpReq.Denom,
-		AmountMicroUSD:      cpReq.AmountMicroUSD,
-		MaxQTPPerPullAtomic: cpReq.MaxQTPPerPullAtomic,
-		PeriodBlocks:        cpReq.PeriodBlocks,
-		FundingMode:         cpReq.FundingMode,
-		SettlementAsset:     cpReq.SettlementAsset,
-		BalanceAtomic:       cpReq.InitialDeposit,
-		CreatedHeight:       height,
-		NextPullHeight:      height, // First cycle is immediately pullable once created (standard Stripe Day-0 billing)
-		Status:              StatusActive,
-		Nonce:               cpReq.Nonce,
+		ID:                   id,
+		SubscriberPKHash:     cpReq.SubscriberPKHash,
+		MerchantPKHash:       cpReq.MerchantPKHash,
+		MerchantAddress:      cpReq.MerchantAddress,
+		MerchantLabel:        cpReq.MerchantLabel,
+		PlanName:             cpReq.PlanName,
+		Denom:                cpReq.Denom,
+		AmountMicroUSD:       cpReq.AmountMicroUSD,
+		MaxQTPPerPullAtomic:  cpReq.MaxQTPPerPullAtomic,
+		PeriodBlocks:         cpReq.PeriodBlocks,
+		GracePeriodBlocks:    graceBlks,
+		FundingMode:          cpReq.FundingMode,
+		SettlementAsset:      cpReq.SettlementAsset,
+		BalanceAtomic:        cpReq.InitialDeposit,
+		YieldBalanceAtomic:   yieldBal,
+		ReserveBalanceAtomic: reserveBal,
+		CreatedHeight:        height,
+		NextPullHeight:       height, // First cycle is immediately pullable once created (standard Stripe Day-0 billing)
+		Status:               StatusActive,
+		Nonce:                cpReq.Nonce,
 	}
 	r.subs[id] = rec
 	out := *rec
@@ -602,7 +732,10 @@ func (r *Registry) Create(req *CreateRequest, height uint64) (*Record, error) {
 }
 
 // Pull executes one bounded merchant billing cycle strictly respecting NextPullHeight,
-// USD/TWAP conversion, MaxQTPPerPullAtomic cap, and escrowed BalanceAtomic.
+// USD/TWAP conversion, MaxQTPPerPullAtomic cap, and Waterfall FundingMode rules:
+//   - YIELD_ONLY: pulls strictly from YieldBalanceAtomic (never touches reserve buffer)
+//   - YIELD_FIRST_FALLBACK: consumes YieldBalanceAtomic FIRST, then draws only the shortfall from ReserveBalanceAtomic
+//   - DEPOSIT / COLLATERAL_300: consumes YieldBalanceAtomic (if routed) then ReserveBalanceAtomic
 func (r *Registry) Pull(req *PullRequest, height, twapMicroUSD uint64, oracleStale bool) (*Record, *PullReceipt, error) {
 	if err := VerifyPull(req); err != nil {
 		return nil, nil, err
@@ -613,6 +746,7 @@ func (r *Registry) Pull(req *PullRequest, height, twapMicroUSD uint64, oracleSta
 	if !ok {
 		return nil, nil, errors.New("subscription not found")
 	}
+	normalizeBuckets(rec)
 	if rec.Status != StatusActive {
 		return nil, nil, fmt.Errorf("subscription is %s (no further pulls permitted)", rec.Status)
 	}
@@ -629,10 +763,34 @@ func (r *Registry) Pull(req *PullRequest, height, twapMicroUSD uint64, oracleSta
 	if err != nil {
 		return nil, nil, err
 	}
-	if rec.BalanceAtomic < due {
-		return nil, nil, fmt.Errorf("insufficient subscription balance (%d < due %d); subscriber top-up or staking yield needed", rec.BalanceAtomic, due)
+
+	var usedYield, usedReserve uint64
+	switch rec.FundingMode {
+	case FundingYieldOnly:
+		if rec.YieldBalanceAtomic < due {
+			return nil, nil, fmt.Errorf("insufficient staking-yield balance (%d < due %d) under YIELD_ONLY mode; route staking yield or switch to YIELD_FIRST_FALLBACK", rec.YieldBalanceAtomic, due)
+		}
+		usedYield = due
+		rec.YieldBalanceAtomic -= due
+	default:
+		// YIELD_FIRST_FALLBACK, DEPOSIT, COLLATERAL_300: always spend real staking yield FIRST,
+		// drawing from the pre-funded reserve buffer ONLY for any shortfall when staking APR dips!
+		if rec.YieldBalanceAtomic+rec.ReserveBalanceAtomic < due {
+			return nil, nil, fmt.Errorf("insufficient subscription balance (%d < due %d); grace period active — top up buffer or route staking yield", rec.YieldBalanceAtomic+rec.ReserveBalanceAtomic, due)
+		}
+		if rec.YieldBalanceAtomic >= due {
+			usedYield = due
+			rec.YieldBalanceAtomic -= due
+		} else {
+			usedYield = rec.YieldBalanceAtomic
+			rec.YieldBalanceAtomic = 0
+			usedReserve = due - usedYield
+			rec.ReserveBalanceAtomic -= usedReserve
+		}
 	}
-	rec.BalanceAtomic -= due
+	rec.BalanceAtomic = rec.YieldBalanceAtomic + rec.ReserveBalanceAtomic
+	rec.YieldSpentAtomic += usedYield
+	rec.ReserveSpentAtomic += usedReserve
 	rec.TotalPulledAtomic += due
 	rec.PullCount++
 	rec.LastPullHeight = height
@@ -643,12 +801,14 @@ func (r *Registry) Pull(req *PullRequest, height, twapMicroUSD uint64, oracleSta
 		formatted = oracle.FormatMicroUSD(due) + " qUSD"
 	}
 	receipt := PullReceipt{
-		CycleNumber:     rec.PullCount,
-		BlockHeight:     height,
-		PulledAtomic:    due,
-		PulledFormatted: formatted,
-		OracleTWAPMicro: twapMicroUSD,
-		RemainingAtomic: rec.BalanceAtomic,
+		CycleNumber:       rec.PullCount,
+		BlockHeight:       height,
+		PulledAtomic:      due,
+		UsedYieldAtomic:   usedYield,
+		UsedReserveAtomic: usedReserve,
+		PulledFormatted:   formatted,
+		OracleTWAPMicro:   twapMicroUSD,
+		RemainingAtomic:   rec.BalanceAtomic,
 	}
 	rec.RecentPulls = append(rec.RecentPulls, receipt)
 	if len(rec.RecentPulls) > 12 {
@@ -659,7 +819,7 @@ func (r *Registry) Pull(req *PullRequest, height, twapMicroUSD uint64, oracleSta
 	return &out, &receipt, nil
 }
 
-// TopUp credits additional escrowed balance (or routed real staking yield) to an active subscription.
+// TopUp credits additional reserve buffer or routed real staking yield to a non-canceled subscription.
 func (r *Registry) TopUp(req *TopUpRequest) (*Record, error) {
 	if err := VerifyTopUp(req); err != nil {
 		return nil, err
@@ -670,7 +830,8 @@ func (r *Registry) TopUp(req *TopUpRequest) (*Record, error) {
 	if !ok {
 		return nil, errors.New("subscription not found")
 	}
-	if rec.Status != StatusActive {
+	normalizeBuckets(rec)
+	if rec.Status == StatusCanceled {
 		return nil, fmt.Errorf("cannot top up %s subscription", rec.Status)
 	}
 	if rec.SubscriberPKHash != req.SubscriberPKHash {
@@ -679,10 +840,14 @@ func (r *Registry) TopUp(req *TopUpRequest) (*Record, error) {
 	if rec.BalanceAtomic+req.AddAtomic < rec.BalanceAtomic {
 		return nil, errors.New("balance overflow")
 	}
-	rec.BalanceAtomic += req.AddAtomic
 	if req.FromStakingYield {
+		rec.YieldBalanceAtomic += req.AddAtomic
 		rec.YieldFundedAtomic += req.AddAtomic
+	} else {
+		rec.ReserveBalanceAtomic += req.AddAtomic
 	}
+	rec.BalanceAtomic = rec.YieldBalanceAtomic + rec.ReserveBalanceAtomic
+	rec.Status = StatusActive // Seamlessly recovers from PAST_DUE / PAUSED with zero penalties!
 	out := *rec
 	out.RecentPulls = append([]PullReceipt(nil), rec.RecentPulls...)
 	return &out, nil
@@ -700,6 +865,7 @@ func (r *Registry) Cancel(req *CancelRequest, height uint64) (*Record, error) {
 	if !ok {
 		return nil, errors.New("subscription not found")
 	}
+	normalizeBuckets(rec)
 	if rec.SubscriberPKHash != req.SubscriberPKHash {
 		return nil, errors.New("only the subscriber can cancel this subscription")
 	}
@@ -708,7 +874,9 @@ func (r *Registry) Cancel(req *CancelRequest, height uint64) (*Record, error) {
 		return &out, nil
 	}
 	rec.Status = StatusCanceled
-	rec.RefundedAtomic = rec.BalanceAtomic
+	rec.RefundedAtomic = rec.YieldBalanceAtomic + rec.ReserveBalanceAtomic
+	rec.YieldBalanceAtomic = 0
+	rec.ReserveBalanceAtomic = 0
 	rec.BalanceAtomic = 0
 	rec.CanceledHeight = height
 	out := *rec
