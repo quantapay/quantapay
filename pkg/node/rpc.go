@@ -191,7 +191,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	consensusMode := "Single-Validator"
 	if bftEnabled {
-		consensusMode = fmt.Sprintf("Multi-Validator BFT (%d/%d ML-DSA-65 QC)", quorumReq, len(rosterHex))
+		consensusMode = fmt.Sprintf("HotStuff Linear O(N) BFT (%d/%d ML-DSA-65 QC)", quorumReq, len(rosterHex))
 	}
 
 	founderEnforced := false
@@ -227,6 +227,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"block_interval_ms":    d.cfg.BlockInterval.Milliseconds(),
 		"fast_block_delay_ms":  d.cfg.FastBlockDelay.Milliseconds(),
 		"event_driven_bft":     true,
+		"hotstuff_linear_bft":  true,
 		"sse_enabled":          true,
 		"sse_clients":          d.events.ClientCount(),
 		"mempool_size":         memSize,

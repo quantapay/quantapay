@@ -428,6 +428,9 @@ func Start(cfg Config) (*Daemon, error) {
 		OnZKVote: func(v *zkpool.ZKVote) {
 			d.handleRemoteVote(v)
 		},
+		OnZKQuorumCert: func(qc *zkpool.ZKQuorumCert) (bool, bool) {
+			return d.handleRemoteQuorumCert(qc)
+		},
 		OnStateOp: func(op zkpool.StateOp) bool {
 			return d.admitStateOp(op)
 		},

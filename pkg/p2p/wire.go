@@ -30,38 +30,50 @@ const (
 	compressThresholdBytes = 4096
 
 	// Peer capability bits advertised in PeerAuthMessage.Capabilities.
-	CapBinaryWire    uint32 = 1 << 0
-	CapCompactBlocks uint32 = 1 << 1
+	CapBinaryWire     uint32 = 1 << 0
+	CapCompactBlocks  uint32 = 1 << 1
+	CapHotStuffLinear uint32 = 1 << 2 // Phase 10.1: O(N) leader-aggregated unicast voting & QC fan-out
 
 	// LocalCapabilities lists all P2P protocol upgrades supported by this binary.
-	LocalCapabilities = CapBinaryWire | CapCompactBlocks
+	LocalCapabilities = CapBinaryWire | CapCompactBlocks | CapHotStuffLinear
 )
 
-// WireStats exposes live Phase 9.2 binary framing & Compact Block bandwidth metrics (/api/status).
+// WireStats exposes live Phase 9.2 binary framing, Compact Block, and Phase 10.1
+// HotStuff linear O(N) consensus bandwidth metrics (/api/status).
 type WireStats struct {
-	BinaryWireEnabled    bool   `json:"binary_wire_enabled"`
-	CompactBlocksEnabled bool   `json:"compact_blocks_enabled"`
-	BinaryPeers          int    `json:"binary_peers"`
-	CompactPeers         int    `json:"compact_peers"`
-	BinaryFramesSent     uint64 `json:"binary_frames_sent"`
-	BinaryFramesRecv     uint64 `json:"binary_frames_recv"`
-	JSONFramesSent       uint64 `json:"json_frames_sent"`
-	JSONFramesRecv       uint64 `json:"json_frames_recv"`
-	CompactBlocksSent    uint64 `json:"compact_blocks_sent"`
-	CompactBlockHits     uint64 `json:"compact_block_hits"`
-	CompactBlockMisses   uint64 `json:"compact_block_misses"`
-	CompactBytesSaved    uint64 `json:"compact_bytes_saved"`
+	BinaryWireEnabled      bool   `json:"binary_wire_enabled"`
+	CompactBlocksEnabled   bool   `json:"compact_blocks_enabled"`
+	HotStuffLinearEnabled  bool   `json:"hotstuff_linear_enabled"`
+	BinaryPeers            int    `json:"binary_peers"`
+	CompactPeers           int    `json:"compact_peers"`
+	HotStuffPeers          int    `json:"hotstuff_peers"`
+	BinaryFramesSent       uint64 `json:"binary_frames_sent"`
+	BinaryFramesRecv       uint64 `json:"binary_frames_recv"`
+	JSONFramesSent         uint64 `json:"json_frames_sent"`
+	JSONFramesRecv         uint64 `json:"json_frames_recv"`
+	CompactBlocksSent      uint64 `json:"compact_blocks_sent"`
+	CompactBlockHits       uint64 `json:"compact_block_hits"`
+	CompactBlockMisses     uint64 `json:"compact_block_misses"`
+	CompactBytesSaved      uint64 `json:"compact_bytes_saved"`
+	UnicastVotesSent       uint64 `json:"unicast_votes_sent"`
+	BroadcastVotesFallback uint64 `json:"broadcast_votes_fallback"`
+	LinearQCsSent          uint64 `json:"linear_qcs_sent"`
+	LinearQCsRecv          uint64 `json:"linear_qcs_recv"`
 }
 
 type wireCounters struct {
-	binarySent        atomic.Uint64
-	binaryRecv        atomic.Uint64
-	jsonSent          atomic.Uint64
-	jsonRecv          atomic.Uint64
-	compactSent       atomic.Uint64
-	compactHits       atomic.Uint64
-	compactMisses     atomic.Uint64
-	compactBytesSaved atomic.Uint64
+	binarySent             atomic.Uint64
+	binaryRecv             atomic.Uint64
+	jsonSent               atomic.Uint64
+	jsonRecv               atomic.Uint64
+	compactSent            atomic.Uint64
+	compactHits            atomic.Uint64
+	compactMisses          atomic.Uint64
+	compactBytesSaved      atomic.Uint64
+	unicastVotesSent       atomic.Uint64
+	broadcastVotesFallback atomic.Uint64
+	linearQCsSent          atomic.Uint64
+	linearQCsRecv          atomic.Uint64
 }
 
 func encodeGobPayload(v any) ([]byte, uint8, error) {
@@ -196,10 +208,10 @@ func (p *peerConn) sendEnvelopeFrame(env *Envelope, counters *wireCounters) erro
 	return nil
 }
 
-// WireStats returns live binary-framing and Compact Block performance counters.
+// WireStats returns live binary-framing, Compact Block, and HotStuff linear BFT counters.
 func (n *Node) WireStats() WireStats {
 	n.mu.RLock()
-	binPeers, cmpPeers := 0, 0
+	binPeers, cmpPeers, hsPeers := 0, 0, 0
 	for _, p := range n.peers {
 		if p.binaryWire {
 			binPeers++
@@ -207,20 +219,29 @@ func (n *Node) WireStats() WireStats {
 		if p.compactBlocks {
 			cmpPeers++
 		}
+		if p.hotstuffLinear {
+			hsPeers++
+		}
 	}
 	n.mu.RUnlock()
 	return WireStats{
-		BinaryWireEnabled:    true,
-		CompactBlocksEnabled: true,
-		BinaryPeers:          binPeers,
-		CompactPeers:         cmpPeers,
-		BinaryFramesSent:     n.wire.binarySent.Load(),
-		BinaryFramesRecv:     n.wire.binaryRecv.Load(),
-		JSONFramesSent:       n.wire.jsonSent.Load(),
-		JSONFramesRecv:       n.wire.jsonRecv.Load(),
-		CompactBlocksSent:    n.wire.compactSent.Load(),
-		CompactBlockHits:     n.wire.compactHits.Load(),
-		CompactBlockMisses:   n.wire.compactMisses.Load(),
-		CompactBytesSaved:    n.wire.compactBytesSaved.Load(),
+		BinaryWireEnabled:      true,
+		CompactBlocksEnabled:   true,
+		HotStuffLinearEnabled:  true,
+		BinaryPeers:            binPeers,
+		CompactPeers:           cmpPeers,
+		HotStuffPeers:          hsPeers,
+		BinaryFramesSent:       n.wire.binarySent.Load(),
+		BinaryFramesRecv:       n.wire.binaryRecv.Load(),
+		JSONFramesSent:         n.wire.jsonSent.Load(),
+		JSONFramesRecv:         n.wire.jsonRecv.Load(),
+		CompactBlocksSent:      n.wire.compactSent.Load(),
+		CompactBlockHits:       n.wire.compactHits.Load(),
+		CompactBlockMisses:     n.wire.compactMisses.Load(),
+		CompactBytesSaved:      n.wire.compactBytesSaved.Load(),
+		UnicastVotesSent:       n.wire.unicastVotesSent.Load(),
+		BroadcastVotesFallback: n.wire.broadcastVotesFallback.Load(),
+		LinearQCsSent:          n.wire.linearQCsSent.Load(),
+		LinearQCsRecv:          n.wire.linearQCsRecv.Load(),
 	}
 }

@@ -270,7 +270,7 @@ func TestBFTDualPolkaHigherRoundUnlockPreventsDeadlock(t *testing.T) {
 	d2.bft.candidates[hd0] = cand0
 	d2.recordVoteLocked(pv1r0)
 	d2.recordVoteLocked(pv2r0)
-	c0, fin0 := d2.advanceConsensusLocked(hd0)
+	_, c0, fin0, _ := d2.advanceConsensusLocked(hd0)
 	d2.bft.mu.Unlock()
 	if c0 == nil || fin0 != nil {
 		t.Fatalf("expected d2 to commit r=0 without finalizing yet: c0=%v fin0=%v", c0 != nil, fin0 != nil)
@@ -286,7 +286,7 @@ func TestBFTDualPolkaHigherRoundUnlockPreventsDeadlock(t *testing.T) {
 	d2.recordVoteLocked(pv1r2)
 	d2.recordVoteLocked(pv3r2)
 	d2.recordVoteLocked(cm3r2)
-	c2, fin2 := d2.advanceConsensusLocked(hd2)
+	_, c2, fin2, _ := d2.advanceConsensusLocked(hd2)
 	weights := make(map[pqcrypto.Hash]uint64, len(d2.bft.weights))
 	for k, v := range d2.bft.weights {
 		weights[k] = v

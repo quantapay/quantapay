@@ -803,54 +803,13 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 	return pqcrypto.HashDomain("pqpay.zkblock.v2", parts...)
 }
 
-// VerifyWeightedQuorumCert verifies that a finalized ZKBlock carries valid ML-DSA-65
-// Commit votes representing at least ceil(2/3) of total active bonded QTP stake.
+// VerifyWeightedQuorumCert verifies in parallel across CPU cores that a finalized ZKBlock carries
+// valid ML-DSA-65 Commit votes representing at least ceil(2/3) of total active bonded QTP stake.
 func VerifyWeightedQuorumCert(b *ZKBlock, activeWeights map[pqcrypto.Hash]uint64) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
 	}
-	if len(activeWeights) == 0 {
-		return nil
-	}
-	var totalStake uint64
-	for _, w := range activeWeights {
-		if totalStake+w < totalStake {
-			return errors.New("active validator stake overflow")
-		}
-		totalStake += w
-	}
-	if totalStake == 0 {
-		return nil
-	}
-	needed := WeightedQuorumThreshold(totalStake)
-	hd := b.HeaderDigest()
-	seen := make(map[pqcrypto.Hash]struct{}, len(b.QuorumCert))
-	var votedStake uint64
-	for _, v := range b.QuorumCert {
-		if err := VerifyZKVote(v); err != nil {
-			return fmt.Errorf("invalid QC vote: %w", err)
-		}
-		if v.Phase != VotePhaseCommit {
-			return errors.New("QC contains non-commit prevote")
-		}
-		if v.Height != b.Height || v.Round != b.Round || v.BlockDigest != hd {
-			return errors.New("QC vote height/round/digest mismatch")
-		}
-		w, authorized := activeWeights[v.VoterID]
-		if !authorized || w == 0 {
-			return fmt.Errorf("QC vote from unauthorized or zero-stake validator %s", v.VoterID.Short())
-		}
-		if _, dup := seen[v.VoterID]; dup {
-			continue
-		}
-		seen[v.VoterID] = struct{}{}
-		votedStake += w
-	}
-	if votedStake < needed {
-		return fmt.Errorf("insufficient ML-DSA-65 stake-weighted quorum: got %d, need %d (total=%d)",
-			votedStake, needed, totalStake)
-	}
-	return nil
+	return verifyWeightedVotesParallel(b.QuorumCert, b.Height, b.Round, VotePhaseCommit, b.HeaderDigest(), activeWeights)
 }
 
 // VerifyQuorumCert verifies that a finalized ZKBlock carries at least `quorum` distinct
