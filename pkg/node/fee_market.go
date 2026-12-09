@@ -11,6 +11,7 @@ import (
 	"pqpay/pkg/oracle"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
+	"pqpay/pkg/subscription"
 	"pqpay/pkg/zkpool"
 )
 
@@ -262,23 +263,38 @@ func (d *Daemon) stateOpPoolSize() int {
 	return n
 }
 
+func (d *Daemon) oracleTWAPSnapshot() (uint64, bool) {
+	if d.oracle == nil {
+		return 0, false
+	}
+	return d.oracle.TWAPPriceMicroUSD(), d.oracle.IsStaleFrozen()
+}
+
 func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	if err := op.ValidateBasic(); err != nil {
 		return false
 	}
-	switch op.Kind {
-	case zkpool.StateOpDirectoryRegister:
+	switch {
+	case op.Kind == zkpool.StateOpDirectoryRegister:
 		if d.directory == nil {
 			return false
 		}
 		if err := d.directory.ValidateStateOp(op); err != nil {
 			return false
 		}
-	case zkpool.StateOpOraclePriceVote:
+	case op.Kind == zkpool.StateOpOraclePriceVote:
 		if d.oracle == nil {
 			return false
 		}
 		if err := d.oracle.ValidateStateOp(op, d.pool.Height()+1, d.activeOracleWeights()); err != nil {
+			return false
+		}
+	case subscription.IsSubscriptionStateOp(op.Kind):
+		if d.subscriptions == nil {
+			return false
+		}
+		twap, stale := d.oracleTWAPSnapshot()
+		if err := d.subscriptions.ValidateStateOp(op, d.pool.Height()+1, twap, stale); err != nil {
 			return false
 		}
 	default:
@@ -309,6 +325,21 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	return true
 }
 
+func stateOpOrderRank(k zkpool.StateOpKind) int {
+	switch k {
+	case zkpool.StateOpSubCreate:
+		return 10
+	case zkpool.StateOpSubTopUp:
+		return 11
+	case zkpool.StateOpSubPull:
+		return 12
+	case zkpool.StateOpSubCancel:
+		return 13
+	default:
+		return 0
+	}
+}
+
 func (d *Daemon) drainStateOps() []zkpool.StateOp {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -320,6 +351,10 @@ func (d *Daemon) drainStateOps() []zkpool.StateOp {
 		out = append(out, op)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		ri, rj := stateOpOrderRank(out[i].Kind), stateOpOrderRank(out[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
 		return out[i].OpID().Hex() < out[j].OpID().Hex()
 	})
 	if len(out) > zkpool.MaxStateOpsPerBlock {
@@ -358,21 +393,33 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 	if d.oracle != nil {
 		oracleClone = oracle.Restore(d.oracle.Snapshot(), d.oracle.EpochBlocks())
 	}
+	var subClone *subscription.Registry
+	if d.subscriptions != nil {
+		subClone = subscription.Restore(d.subscriptions.Snapshot())
+	}
 	oracleWeights := d.activeOracleWeights()
+	twap, stale := d.oracleTWAPSnapshot()
 	for i, op := range b.StateOps {
-		switch op.Kind {
-		case zkpool.StateOpDirectoryRegister:
+		switch {
+		case op.Kind == zkpool.StateOpDirectoryRegister:
 			if dirClone == nil {
 				return fmt.Errorf("block #%d state_op[%d]: directory unavailable", b.Height, i)
 			}
 			if _, err := dirClone.ApplyStateOp(op, b.Height); err != nil {
 				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
 			}
-		case zkpool.StateOpOraclePriceVote:
+		case op.Kind == zkpool.StateOpOraclePriceVote:
 			if oracleClone == nil {
 				return fmt.Errorf("block #%d state_op[%d]: oracle unavailable", b.Height, i)
 			}
 			if err := oracleClone.ApplyStateOp(op, b.Height, oracleWeights); err != nil {
+				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
+			}
+		case subscription.IsSubscriptionStateOp(op.Kind):
+			if subClone == nil {
+				return fmt.Errorf("block #%d state_op[%d]: subscriptions unavailable", b.Height, i)
+			}
+			if _, err := subClone.ApplyStateOp(op, b.Height, twap, stale); err != nil {
 				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
 			}
 		default:
@@ -394,18 +441,25 @@ func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
 	}
 	rosterChanged := false
 	oracleWeights := d.activeOracleWeights()
+	twap, stale := d.oracleTWAPSnapshot()
 	for i, op := range b.StateOps {
-		switch op.Kind {
-		case zkpool.StateOpDirectoryRegister:
+		switch {
+		case op.Kind == zkpool.StateOpDirectoryRegister:
 			if d.directory != nil {
 				if _, err := d.directory.ApplyStateOp(op, b.Height); err != nil {
 					log.Printf("[pqpayd] WARN: block #%d directory state_op[%d] skipped: %v", b.Height, i, err)
 				}
 			}
-		case zkpool.StateOpOraclePriceVote:
+		case op.Kind == zkpool.StateOpOraclePriceVote:
 			if d.oracle != nil {
 				if err := d.oracle.ApplyStateOp(op, b.Height, oracleWeights); err != nil {
 					log.Printf("[pqpayd] WARN: block #%d oracle state_op[%d] skipped: %v", b.Height, i, err)
+				}
+			}
+		case subscription.IsSubscriptionStateOp(op.Kind):
+			if d.subscriptions != nil {
+				if _, err := d.subscriptions.ApplyStateOp(op, b.Height, twap, stale); err != nil {
+					log.Printf("[pqpayd] WARN: block #%d subscription state_op[%d] skipped: %v", b.Height, i, err)
 				}
 			}
 		default:

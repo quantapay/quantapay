@@ -25,6 +25,8 @@ func runScanServerCmd(args []string) {
 	torProxy := fs.String("tor-proxy", envOrDefault("PQPAY_SCAN_TOR_PROXY", os.Getenv("PQPAY_TOR_PROXY")), "optional Tor SOCKS5 proxy (e.g. 127.0.0.1:9050) for zero-leak upstream sync")
 	workers := fs.Int("workers", 0, "parallel ML-KEM-1024 worker goroutines (0 = NumCPU)")
 	pollInterval := fs.Duration("poll-interval", scanserver.DefaultPollInterval, "fallback poll interval when upstream SSE is disconnected")
+	webhookURL := fs.String("webhook-url", os.Getenv("PQPAY_SCAN_WEBHOOK_URL"), "optional Stripe-compatible merchant webhook HTTP(S) URL for payment.confirmed POSTs")
+	webhookSecret := fs.String("webhook-secret", os.Getenv("PQPAY_SCAN_WEBHOOK_SECRET"), "optional HMAC-SHA3-256 shared secret for X-QuantaPay-Signature verification")
 	_ = fs.Parse(args)
 
 	var initialVKs []string
@@ -45,6 +47,8 @@ func runScanServerCmd(args []string) {
 		Workers:             *workers,
 		PollInterval:        *pollInterval,
 		InitialViewKeys:     initialVKs,
+		WebhookURL:          strings.TrimSpace(*webhookURL),
+		WebhookSecret:       strings.TrimSpace(*webhookSecret),
 	})
 	if err != nil {
 		fatal(err)

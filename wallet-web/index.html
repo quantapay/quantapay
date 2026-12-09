@@ -440,7 +440,7 @@
       <div class="tabs no-print">
         <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">Overview &amp; Receive</button>
         <button class="tab-btn" data-tab="send" onclick="switchTab('send')">Send Private QTP</button>
-        <button class="tab-btn" data-tab="pos" onclick="switchTab('pos')">🏪 Merchant POS</button>
+        <button class="tab-btn" data-tab="pos" onclick="switchTab('pos')">🏪 POS &amp; Subscriptions</button>
         <button class="tab-btn" data-tab="audit" onclick="switchTab('audit')">Audit &amp; Proofs</button>
         <button class="tab-btn" data-tab="stake" onclick="switchTab('stake')">Stake &amp; Earn</button>
         <button class="tab-btn" data-tab="swap" onclick="switchTab('swap')">Swap (ETH / USD / XMR / ZEC)</button>
@@ -889,6 +889,107 @@
                 <button class="btn btn-secondary btn-sm" onclick="copyText(state.lastInvoiceCode, 'qtpinv1... code copied!')">Copy qtpinv1 Code</button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>🔄 Native Zero-Custody USD / Yield-Funded L1 Subscriptions</h3>
+              <div class="muted" style="font-size:12.5px;">Stripe-style recurring billing directly on L1 (zero L2, zero merchant custody). Price in <strong>USD</strong> (BFT 2/3 TWAP + hard QTP crash guard) or <strong>qUSD</strong>, fund from <strong>Real Staking Yield (0% liquidation risk)</strong>, settle to USDC/USDT/LUSD, and cancel in 1 click anytime.</div>
+            </div>
+            <div class="inline-row" style="gap:8px;">
+              <span id="sub-oracle-pill" class="pill pill-cyan">Oracle TWAP: —</span>
+              <button class="btn btn-secondary btn-sm" onclick="refreshSubscriptions()">↻ Refresh</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="form-row">
+              <label class="field-label">Merchant (<span class="mono">@handle</span>, <span class="mono">qtp1s...</span>, or <span class="mono">qtpzk1...</span>)</label>
+              <input id="sub-merchant-to" type="text" placeholder="e.g. @coffee or qtp1s..." onblur="resolveSubMerchantHint()" />
+              <div id="sub-merchant-hint" class="muted" style="font-size:11.5px; margin-top:4px;">Enter an <span class="mono">@handle</span> or <span class="mono">qtp1s...</span> to auto-resolve &amp; SHA3-verify the merchant's ML-DSA-87 ID.</div>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Plan Name</label>
+              <input id="sub-plan-name" type="text" maxlength="64" placeholder="e.g. Pro SaaS Monthly ($10)" />
+            </div>
+          </div>
+
+          <div id="sub-merchant-pk-wrap" class="form-row hidden">
+            <label class="field-label">Merchant SpendPKHash (64-hex, auto-filled for @handle / qtp1s...)</label>
+            <input id="sub-merchant-pk" type="text" class="mono" placeholder="64-character hex SpendPKHash" />
+          </div>
+
+          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:12px;">
+            <div class="form-row">
+              <label class="field-label">Pricing Denom</label>
+              <select id="sub-denom" onchange="updateSubFormHints()" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+                <option value="USD" selected>USD (BFT TWAP Oracle)</option>
+                <option value="QUSD">qUSD (Native L1 Stable)</option>
+                <option value="QTP">QTP (Fixed QTP)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label id="sub-usd-label" class="field-label">Cycle Price (USD)</label>
+              <input id="sub-usd-amt" type="number" step="0.01" min="0" value="10.00" />
+            </div>
+            <div class="form-row">
+              <label id="sub-maxqtp-label" class="field-label">Max QTP / Pull (Crash Guard)</label>
+              <input id="sub-max-qtp" type="number" step="0.0001" min="0" value="1.0" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Period (Blocks)</label>
+              <input id="sub-period" type="number" min="1" step="1" value="60" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Funding Mode</label>
+              <select id="sub-funding" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+                <option value="YIELD_ONLY" selected>YIELD_ONLY (Real Staking Yield · 0% Liq)</option>
+                <option value="DEPOSIT">DEPOSIT (Dedicated Buffer)</option>
+                <option value="COLLATERAL_300">COLLATERAL_300 (Stage-2 CR ≥ 300%)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Merchant Settlement</label>
+              <select id="sub-settle" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+                <option value="USDC" selected>USDC (Zero-Custody HTLC)</option>
+                <option value="USDT">USDT (Zero-Custody HTLC)</option>
+                <option value="LUSD">LUSD (Decentralized)</option>
+                <option value="QUSD">qUSD (Stage-2 Native L1)</option>
+                <option value="QTP">QTP (Direct Native)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label id="sub-deposit-label" class="field-label">Initial Buffer (QTP)</label>
+              <input id="sub-deposit" type="number" step="0.0001" min="0" value="0.5" />
+            </div>
+          </div>
+
+          <div id="sub-banner" class="banner hidden" style="margin-bottom:10px;"></div>
+          <div class="inline-row" style="justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <button id="btn-sub-create" class="btn btn-emerald btn-sm" onclick="doCreateSubscription()">Sign ML-DSA-87 &amp; Create Zero-Custody Subscription</button>
+            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); cursor:pointer;">
+              <input id="sub-show-all" type="checkbox" onchange="refreshSubscriptions()" /> Show all network subscriptions
+            </label>
+          </div>
+
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Plan / Role</th>
+                  <th>Pricing &amp; Funding</th>
+                  <th>Buffer / Yield Funded</th>
+                  <th>Next Due / Cycle</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="sub-tbody">
+                <tr><td colspan="6" class="muted">No active L1 subscriptions yet. Create one above or click Refresh.</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
@@ -2560,6 +2661,7 @@
       document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.tab === name);
       });
+      if (name === 'pos') { refreshSubscriptions(); }
       if (name === 'stake') refreshDelegatedStaking();
       if (name === 'vault') refreshSocialVaults();
       if (name === 'swap') { refreshSwapOrderbook(); refreshCrossChainSwaps(); }
@@ -6262,6 +6364,296 @@
       } catch (e) {
         banner.className = 'banner banner-err';
         banner.textContent = `Connection failed: ${e.message}`;
+      }
+    }
+
+    // ---------- Phase 10.5C: Native Zero-Custody USD / Yield-Funded L1 Subscriptions ----------
+    let lastResolvedSubMerchant = null;
+
+    function updateSubFormHints() {
+      const denom = (document.getElementById('sub-denom')?.value || 'USD').toUpperCase();
+      const usdEl = document.getElementById('sub-usd-amt');
+      const usdLbl = document.getElementById('sub-usd-label');
+      const maxEl = document.getElementById('sub-max-qtp');
+      const maxLbl = document.getElementById('sub-maxqtp-label');
+      const depLbl = document.getElementById('sub-deposit-label');
+      if (denom === 'QUSD') {
+        if (usdLbl) usdLbl.textContent = 'Cycle Price (qUSD)';
+        if (usdEl) usdEl.disabled = false;
+        if (maxLbl) maxLbl.textContent = 'Max QTP (unused in qUSD)';
+        if (maxEl) maxEl.disabled = true;
+        if (depLbl) depLbl.textContent = 'Initial Buffer (qUSD)';
+      } else if (denom === 'QTP') {
+        if (usdLbl) usdLbl.textContent = 'Cycle Price (unused)';
+        if (usdEl) usdEl.disabled = true;
+        if (maxLbl) maxLbl.textContent = 'Fixed QTP / Pull';
+        if (maxEl) maxEl.disabled = false;
+        if (depLbl) depLbl.textContent = 'Initial Buffer (QTP)';
+      } else {
+        if (usdLbl) usdLbl.textContent = 'Cycle Price (USD)';
+        if (usdEl) usdEl.disabled = false;
+        if (maxLbl) maxLbl.textContent = 'Max QTP / Pull (Crash Guard)';
+        if (maxEl) maxEl.disabled = false;
+        if (depLbl) depLbl.textContent = 'Initial Buffer (QTP)';
+      }
+    }
+
+    async function resolveSubMerchantHint() {
+      const raw = (document.getElementById('sub-merchant-to')?.value || '').trim();
+      const hint = document.getElementById('sub-merchant-hint');
+      const pkWrap = document.getElementById('sub-merchant-pk-wrap');
+      const pkInput = document.getElementById('sub-merchant-pk');
+      lastResolvedSubMerchant = null;
+      if (!raw) {
+        if (hint) hint.innerHTML = 'Enter an <span class="mono">@handle</span> or <span class="mono">qtp1s...</span> to auto-resolve &amp; SHA3-verify the merchant\'s ML-DSA-87 ID.';
+        if (pkWrap) pkWrap.classList.add('hidden');
+        return null;
+      }
+      if (raw.startsWith('@') || raw.toLowerCase().startsWith('qtp1s')) {
+        try {
+          const resp = await rpcFetch(`/api/directory/resolve?q=${encodeURIComponent(raw)}`);
+          const rec = await resp.json();
+          if (!resp.ok) throw new Error(rec.error || `HTTP ${resp.status}`);
+          const checkPtr = raw.toLowerCase().startsWith('qtp1s') ? raw : rec.pointer;
+          const ver = wasmCall('verifyShortPointer', checkPtr, rec.address);
+          if (!ver || !ver.valid) throw new Error('SHA3-256 pointer verification FAILED!');
+          lastResolvedSubMerchant = {
+            address: rec.address,
+            spend_pk_hash: rec.spend_pk_hash,
+            label: rec.handle ? `@${rec.handle}` : (rec.label || rec.pointer.slice(0, 14) + '…'),
+          };
+          if (pkInput) pkInput.value = rec.spend_pk_hash;
+          if (pkWrap) pkWrap.classList.add('hidden');
+          if (hint) {
+            hint.innerHTML = `<span style="color:var(--emerald);">✓ SHA3-256 Verified: ${escapeHtml(lastResolvedSubMerchant.label)}</span> · SpendPK <span class="mono">${escapeHtml(rec.spend_pk_hash.slice(0, 16))}…</span>`;
+          }
+          return lastResolvedSubMerchant;
+        } catch (e) {
+          if (hint) hint.innerHTML = `<span style="color:var(--rose);">✗ Resolve failed: ${escapeHtml(e.message)}</span>`;
+          if (pkWrap) pkWrap.classList.remove('hidden');
+          return null;
+        }
+      }
+      if (pkWrap) pkWrap.classList.remove('hidden');
+      if (hint) hint.innerHTML = 'Raw <span class="mono">qtpzk1...</span> detected — also enter the merchant\'s 64-hex SpendPKHash below (or use their <span class="mono">@handle</span> / <span class="mono">qtp1s...</span>).';
+      return null;
+    }
+
+    async function doCreateSubscription() {
+      const banner = document.getElementById('sub-banner');
+      const btn = document.getElementById('btn-sub-create');
+      if (!state.wallet) { showToast('Unlock your wallet first'); return; }
+      if (banner) banner.classList.add('hidden');
+      try {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> Signing ML-DSA-87…';
+        const rawTo = (document.getElementById('sub-merchant-to')?.value || '').trim();
+        const plan = (document.getElementById('sub-plan-name')?.value || '').trim();
+        if (!rawTo || !plan) throw new Error('Merchant and Plan Name are required');
+
+        let merchantAddr = rawTo;
+        let merchantPK = (document.getElementById('sub-merchant-pk')?.value || '').trim();
+        let merchantLabel = '';
+        if (rawTo.startsWith('@') || rawTo.toLowerCase().startsWith('qtp1s')) {
+          const resolved = await resolveSubMerchantHint();
+          if (!resolved) throw new Error('Could not resolve & SHA3-verify merchant @handle / qtp1s... pointer');
+          merchantAddr = resolved.address;
+          merchantPK = resolved.spend_pk_hash;
+          merchantLabel = resolved.label;
+        }
+        if (!/^[0-9a-fA-F]{64}$/.test(merchantPK)) {
+          throw new Error('Valid 64-hex Merchant SpendPKHash is required');
+        }
+        const denom = (document.getElementById('sub-denom')?.value || 'USD').toUpperCase();
+        const usdAmt = parseFloat(document.getElementById('sub-usd-amt')?.value || '0') || 0;
+        const maxQTP = parseFloat(document.getElementById('sub-max-qtp')?.value || '0') || 0;
+        const period = Math.max(1, parseInt(document.getElementById('sub-period')?.value || '60', 10) || 60);
+        const funding = (document.getElementById('sub-funding')?.value || 'YIELD_ONLY').toUpperCase();
+        const settle = (document.getElementById('sub-settle')?.value || 'USDC').toUpperCase();
+        const deposit = parseFloat(document.getElementById('sub-deposit')?.value || '0') || 0;
+
+        const amountMicroUSD = (denom === 'USD' || denom === 'QUSD') ? Math.round(usdAmt * 1e6) : 0;
+        const maxQTPAtomic = (denom === 'USD' || denom === 'QTP') ? Math.round(maxQTP * 1e8) : 0;
+        const depositAtomic = denom === 'QUSD' ? Math.round(deposit * 1e6) : Math.round(deposit * 1e8);
+
+        const signed = wasmCall('signCreateSubscription', state.wallet.seed_hex, JSON.stringify({
+          merchant_pk_hash: merchantPK,
+          merchant_address: merchantAddr,
+          merchant_label: merchantLabel,
+          plan_name: plan,
+          denom,
+          amount_micro_usd: amountMicroUSD,
+          max_qtp_per_pull_atomic: maxQTPAtomic,
+          period_blocks: period,
+          funding_mode: funding,
+          settlement_asset: settle,
+          initial_deposit: depositAtomic,
+          nonce: Date.now(),
+        }));
+        const resp = await rpcFetch('/api/subscriptions/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        if (banner) {
+          banner.className = 'banner banner-ok';
+          banner.textContent = `✓ Zero-Custody L1 Subscription created (${(data.subscription_id || signed.subscription_id || '').slice(0, 14)}…) · ${data.consensus_sync ? 'broadcasting to BFT validators (commits in ~1 block)' : 'active immediately'}`;
+          banner.classList.remove('hidden');
+        }
+        showToast('Zero-Custody Subscription submitted!');
+        setTimeout(() => refreshSubscriptions(), 2200);
+      } catch (e) {
+        if (banner) {
+          banner.className = 'banner banner-err';
+          banner.textContent = `Subscription failed: ${e.message}`;
+          banner.classList.remove('hidden');
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Sign ML-DSA-87 & Create Zero-Custody Subscription';
+      }
+    }
+
+    async function doTopUpSubscription(subID, denom, fromYield) {
+      if (!state.wallet) { showToast('Unlock your wallet first'); return; }
+      const unit = denom === 'QUSD' ? 'qUSD' : 'QTP';
+      const label = fromYield ? `Route real staking yield (${unit}) into subscription buffer:` : `Add ${unit} deposit to subscription buffer:`;
+      const raw = prompt(label, denom === 'QUSD' ? '10.00' : '0.25');
+      if (raw === null) return;
+      const val = parseFloat(raw);
+      if (!(val > 0)) { showToast('Enter a positive amount'); return; }
+      const addAtomic = denom === 'QUSD' ? Math.round(val * 1e6) : Math.round(val * 1e8);
+      try {
+        const signed = wasmCall('signTopUpSubscription', state.wallet.seed_hex, subID, addAtomic, !!fromYield, Date.now());
+        const resp = await rpcFetch('/api/subscriptions/topup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        showToast(fromYield ? '✓ Staking yield routed into subscription buffer!' : '✓ Subscription buffer topped up!');
+        setTimeout(() => refreshSubscriptions(), 2200);
+      } catch (e) {
+        showToast(`Top-up failed: ${e.message}`);
+      }
+    }
+
+    async function doPullSubscription(subID, nextCycle) {
+      if (!state.wallet) { showToast('Unlock your wallet first'); return; }
+      try {
+        const signed = wasmCall('signPullSubscription', state.wallet.seed_hex, subID, Number(nextCycle));
+        const resp = await rpcFetch('/api/subscriptions/pull', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        showToast(`⚡ Billing Cycle #${nextCycle} pull submitted!`);
+        setTimeout(() => refreshSubscriptions(), 2200);
+      } catch (e) {
+        showToast(`Pull rejected: ${e.message}`);
+      }
+    }
+
+    async function doCancelSubscription(subID) {
+      if (!state.wallet) { showToast('Unlock your wallet first'); return; }
+      const rec = (state.subById && state.subById[subID]) || null;
+      const label = rec ? rec.plan_name : subID.slice(0, 12);
+      if (!confirm(`Cancel "${label}" unconditionally and reclaim 100% of the remaining buffer immediately?`)) return;
+      try {
+        const signed = wasmCall('signCancelSubscription', state.wallet.seed_hex, subID);
+        const resp = await rpcFetch('/api/subscriptions/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        showToast('✓ Unconditional 1-Click Cancel submitted — remaining balance refunded!');
+        setTimeout(() => refreshSubscriptions(), 2200);
+      } catch (e) {
+        showToast(`Cancel failed: ${e.message}`);
+      }
+    }
+
+    async function refreshSubscriptions() {
+      const tbody = document.getElementById('sub-tbody');
+      const pill = document.getElementById('sub-oracle-pill');
+      if (!tbody) return;
+      try {
+        const data = await rpcFetch('/api/subscriptions').then(r => r.json());
+        if (pill) {
+          const twap = data.oracle_twap_micro_usd > 0 ? data.oracle_twap_usd : 'Awaiting 2/3 Votes';
+          pill.textContent = `Oracle TWAP: ${twap}${data.oracle_stale_frozen ? ' (STALE PAUSED)' : ''}`;
+          pill.className = data.oracle_stale_frozen ? 'pill pill-rose' : (data.oracle_twap_micro_usd > 0 ? 'pill pill-emerald' : 'pill pill-cyan');
+        }
+        const myPK = state.wallet ? state.wallet.spend_pk_hash : '';
+        const showAll = !!document.getElementById('sub-show-all')?.checked;
+        const rows = (data.subscriptions || []).filter(s => {
+          if (showAll || !myPK) return true;
+          return s.subscriber_pk_hash === myPK || s.merchant_pk_hash === myPK;
+        });
+        state.subById = {};
+        for (const s of rows) {
+          if (s && s.id) state.subById[s.id] = s;
+        }
+        if (rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="muted">No subscriptions found for this wallet yet. Create a zero-custody subscription above!</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map(s => {
+          const isSub = myPK && s.subscriber_pk_hash === myPK;
+          const isMerch = myPK && s.merchant_pk_hash === myPK;
+          const roleBadge = isSub
+            ? '<span class="pill pill-cyan" style="font-size:10.5px;">Subscriber</span>'
+            : (isMerch ? '<span class="pill pill-emerald" style="font-size:10.5px;">Merchant</span>' : '<span class="pill" style="font-size:10.5px;">Observer</span>');
+          const priceDesc = s.denom === 'USD'
+            ? `${escapeHtml(s.amount_usd_formatted)} / ${s.period_blocks} blks <div class="muted" style="font-size:11px;">Cap: ${escapeHtml(s.max_qtp_formatted || '—')}</div>`
+            : (s.denom === 'QUSD'
+              ? `${escapeHtml(s.amount_usd_formatted)} qUSD / ${s.period_blocks} blks`
+              : `${escapeHtml(s.max_qtp_formatted)} / ${s.period_blocks} blks`);
+          const fundBadge = `<span class="mono" style="font-size:11px; color:var(--cyan);">${escapeHtml(s.funding_mode)}</span> → <strong>${escapeHtml(s.settlement_asset)}</strong>`;
+          const dueInfo = s.status !== 'ACTIVE'
+            ? `<span class="muted">Ended at #${s.canceled_height || 0}</span>`
+            : (s.next_due_error
+              ? `<span style="color:var(--amber); font-size:11.5px;">${escapeHtml(s.next_due_error)}</span>`
+              : `<strong class="mono">${escapeHtml(s.next_due_formatted || '—')}</strong><div class="muted" style="font-size:11px;">${s.due_now ? 'Due NOW (Cycle #' + (s.pull_count + 1) + ')' : 'In ' + s.blocks_until_due + ' blocks (Cycle #' + (s.pull_count + 1) + ')'}</div>`);
+          const stPill = s.status === 'ACTIVE'
+            ? '<span class="pill pill-emerald">ACTIVE</span>'
+            : '<span class="pill pill-rose">CANCELED</span>';
+          let actions = '<span class="muted" style="font-size:11.5px;">—</span>';
+          if (s.status === 'ACTIVE') {
+            const btns = [];
+            if (isSub) {
+              const safeId = /^[0-9a-fA-F]{64}$/.test(s.id) ? s.id : '';
+              const safeDenom = ['USD', 'QUSD', 'QTP'].includes(s.denom) ? s.denom : 'USD';
+              btns.push(`<button class="btn btn-secondary btn-sm" style="padding:4px 8px; font-size:11px;" onclick="doTopUpSubscription('${safeId}','${safeDenom}',true)">+ Yield</button>`);
+              btns.push(`<button class="btn btn-secondary btn-sm" style="padding:4px 8px; font-size:11px;" onclick="doTopUpSubscription('${safeId}','${safeDenom}',false)">+ Deposit</button>`);
+              btns.push(`<button class="btn btn-danger btn-sm" style="padding:4px 8px; font-size:11px;" onclick="doCancelSubscription('${safeId}')">✕ Cancel</button>`);
+            }
+            if (isMerch) {
+              const safeId = /^[0-9a-fA-F]{64}$/.test(s.id) ? s.id : '';
+              btns.push(`<button class="btn btn-emerald btn-sm" style="padding:4px 8px; font-size:11px;" ${s.due_now ? '' : 'disabled'} onclick="doPullSubscription('${safeId}',${Number(s.pull_count) + 1})">⚡ Pull #${Number(s.pull_count) + 1}</button>`);
+            }
+            if (btns.length > 0) actions = `<div class="inline-row" style="gap:5px; flex-wrap:wrap;">${btns.join('')}</div>`;
+          }
+          return `
+            <tr>
+              <td><strong>${escapeHtml(s.plan_name)}</strong> ${roleBadge}<div class="mono muted" style="font-size:11px;">${escapeHtml(s.merchant_label || s.merchant_pk_hash.slice(0, 14) + '…')} · ID ${escapeHtml(s.id.slice(0, 10))}…</div></td>
+              <td>${priceDesc}<div style="margin-top:2px;">${fundBadge}</div></td>
+              <td class="mono">${escapeHtml(s.balance_formatted)}<div class="muted" style="font-size:11px;">Yield funded: ${escapeHtml(s.yield_formatted)} · Pulls: ${s.pull_count}</div></td>
+              <td>${dueInfo}</td>
+              <td>${stPill}</td>
+              <td>${actions}</td>
+            </tr>
+          `;
+        }).join('');
+      } catch (e) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted">Subscriptions endpoint pending validator upgrade to v0.18.0 (${escapeHtml(e.message)})</td></tr>`;
       }
     }
 

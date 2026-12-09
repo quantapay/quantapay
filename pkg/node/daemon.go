@@ -26,6 +26,7 @@ import (
 	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
 	"pqpay/pkg/storage"
+	"pqpay/pkg/subscription"
 	"pqpay/pkg/swap"
 	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
@@ -72,9 +73,10 @@ type Daemon struct {
 	vaults     *vault.Registry
 	staking    *staking.Registry
 	swaps      *swap.Registry
-	directory  *directory.Registry
-	oracle     *oracle.Engine
-	faucet     *faucetLimiter
+	directory     *directory.Registry
+	oracle        *oracle.Engine
+	subscriptions *subscription.Registry
+	faucet        *faucetLimiter
 	events     *eventHub
 	feeMarket  *feeMarketState
 	net        *p2p.Node
@@ -263,16 +265,19 @@ func Start(cfg Config) (*Daemon, error) {
 	var swapSnap *swap.Snapshot
 	var dirSnap *directory.Snapshot
 	var oracleSnap *oracle.Snapshot
+	var subSnap *subscription.Snapshot
 	if diskState != nil {
 		vaultSnap = diskState.Vaults
 		stakeSnap = diskState.Staking
 		swapSnap = diskState.Swaps
 		dirSnap = diskState.Directory
 		oracleSnap = diskState.Oracle
+		subSnap = diskState.Subscriptions
 	}
 	vaultReg := vault.Restore(vaultSnap)
 	swapReg := swap.Restore(swapSnap)
 	dirReg := directory.Restore(dirSnap)
+	subReg := subscription.Restore(subSnap)
 	oracleEpochBlks := cfg.OracleEpochBlocks
 	if oracleEpochBlks == 0 {
 		oracleEpochBlks = oracle.DefaultEpochBlocks
@@ -302,11 +307,13 @@ func Start(cfg Config) (*Daemon, error) {
 				}
 				wSnap := stakeReg.ActiveWeights()
 				for _, op := range b.StateOps {
-					switch op.Kind {
-					case zkpool.StateOpDirectoryRegister:
+					switch {
+					case op.Kind == zkpool.StateOpDirectoryRegister:
 						_, _ = dirReg.ApplyStateOp(op, b.Height)
-					case zkpool.StateOpOraclePriceVote:
+					case op.Kind == zkpool.StateOpOraclePriceVote:
 						_ = oracleEng.ApplyStateOp(op, b.Height, wSnap)
+					case subscription.IsSubscriptionStateOp(op.Kind):
+						_, _ = subReg.ApplyStateOp(op, b.Height, oracleEng.TWAPPriceMicroUSD(), oracleEng.IsStaleFrozen())
 					default:
 						_, _ = stakeReg.ApplyStateOp(op, b.Height, pool)
 					}
@@ -357,6 +364,9 @@ func Start(cfg Config) (*Daemon, error) {
 				}
 				if m.Oracle != nil {
 					oracleEng = oracle.Restore(m.Oracle, oracleEpochBlks)
+				}
+				if m.Subscriptions != nil {
+					subReg = subscription.Restore(m.Subscriptions)
 				}
 				replayedMeta++
 			}
@@ -432,6 +442,7 @@ func Start(cfg Config) (*Daemon, error) {
 		swaps:                swapReg,
 		directory:            dirReg,
 		oracle:               oracleEng,
+		subscriptions:        subReg,
 		hasCheckpoint:        diskState != nil,
 		lastCheckpointHeight: baseCheckpointHeight,
 		faucet:         faucet,
@@ -687,13 +698,14 @@ func (d *Daemon) saveCheckpointLocked() {
 	d.persistMu.Lock()
 	defer d.persistMu.Unlock()
 	st := &storage.DiskState{
-		Pool:    d.pool.Snapshot(),
-		Runtime: d.host.ActiveRuntime(),
-		Vaults:  d.vaults.Snapshot(),
-		Staking:   d.staking.Snapshot(),
-		Swaps:     d.swaps.Snapshot(),
-		Directory: d.directory.Snapshot(),
-		Oracle:    d.oracle.Snapshot(),
+		Pool:          d.pool.Snapshot(),
+		Runtime:       d.host.ActiveRuntime(),
+		Vaults:        d.vaults.Snapshot(),
+		Staking:       d.staking.Snapshot(),
+		Swaps:         d.swaps.Snapshot(),
+		Directory:     d.directory.Snapshot(),
+		Oracle:        d.oracle.Snapshot(),
+		Subscriptions: d.subscriptions.Snapshot(),
 	}
 	if err := d.store.SaveCheckpoint(st); err != nil {
 		log.Printf("[pqpayd] WARN: failed to save binary checkpoint: %v", err)
@@ -703,20 +715,21 @@ func (d *Daemon) saveCheckpointLocked() {
 	d.lastCheckpointHeight = st.Pool.Height
 }
 
-// persistLocked persists non-pool metadata mutations (vaults, staking, swaps, runtime)
+// persistLocked persists non-pool metadata mutations (vaults, staking, swaps, directory, oracle, subscriptions, runtime)
 // as an O(1) ~3 KB SHA3-framed WAL record instead of rewriting the full shielded output tree.
 func (d *Daemon) persistLocked() {
 	d.persistMu.Lock()
 	defer d.persistMu.Unlock()
 	if !d.hasCheckpoint {
 		st := &storage.DiskState{
-			Pool:    d.pool.Snapshot(),
-			Runtime: d.host.ActiveRuntime(),
-			Vaults:  d.vaults.Snapshot(),
-			Staking:   d.staking.Snapshot(),
-			Swaps:     d.swaps.Snapshot(),
-			Directory: d.directory.Snapshot(),
-			Oracle:    d.oracle.Snapshot(),
+			Pool:          d.pool.Snapshot(),
+			Runtime:       d.host.ActiveRuntime(),
+			Vaults:        d.vaults.Snapshot(),
+			Staking:       d.staking.Snapshot(),
+			Swaps:         d.swaps.Snapshot(),
+			Directory:     d.directory.Snapshot(),
+			Oracle:        d.oracle.Snapshot(),
+			Subscriptions: d.subscriptions.Snapshot(),
 		}
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to write initial checkpoint: %v", err)
@@ -727,12 +740,13 @@ func (d *Daemon) persistLocked() {
 		return
 	}
 	meta := &storage.MetaState{
-		Runtime: d.host.ActiveRuntime(),
-		Vaults:  d.vaults.Snapshot(),
-		Staking:   d.staking.Snapshot(),
-		Swaps:     d.swaps.Snapshot(),
-		Directory: d.directory.Snapshot(),
-		Oracle:    d.oracle.Snapshot(),
+		Runtime:       d.host.ActiveRuntime(),
+		Vaults:        d.vaults.Snapshot(),
+		Staking:       d.staking.Snapshot(),
+		Swaps:         d.swaps.Snapshot(),
+		Directory:     d.directory.Snapshot(),
+		Oracle:        d.oracle.Snapshot(),
+		Subscriptions: d.subscriptions.Snapshot(),
 	}
 	if err := d.store.AppendMeta(meta); err != nil {
 		log.Printf("[pqpayd] WARN: failed to append metadata WAL record: %v", err)
@@ -749,13 +763,14 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 	defer d.persistMu.Unlock()
 	if !d.hasCheckpoint || b.Height >= d.lastCheckpointHeight+storage.DefaultCheckpointInterval {
 		st := &storage.DiskState{
-			Pool:    d.pool.Snapshot(),
-			Runtime: d.host.ActiveRuntime(),
-			Vaults:  d.vaults.Snapshot(),
-			Staking:   d.staking.Snapshot(),
-			Swaps:     d.swaps.Snapshot(),
-			Directory: d.directory.Snapshot(),
-			Oracle:    d.oracle.Snapshot(),
+			Pool:          d.pool.Snapshot(),
+			Runtime:       d.host.ActiveRuntime(),
+			Vaults:        d.vaults.Snapshot(),
+			Staking:       d.staking.Snapshot(),
+			Swaps:         d.swaps.Snapshot(),
+			Directory:     d.directory.Snapshot(),
+			Oracle:        d.oracle.Snapshot(),
+			Subscriptions: d.subscriptions.Snapshot(),
 		}
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to compact binary checkpoint at #%d: %v", b.Height, err)

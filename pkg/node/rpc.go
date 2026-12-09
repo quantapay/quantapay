@@ -83,6 +83,13 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/oracle/vote", withPublicCORS(d.handleOracleVote))
 	mux.HandleFunc("/api/commerce/stable-quote", withPublicCORS(d.handleStableQuote))
 
+	// Phase 10.5C Native Zero-Custody USD/Stablecoin-Mapped & Yield-Funded L1 Subscription Vault.
+	mux.HandleFunc("/api/subscriptions", withPublicCORS(d.handleListSubscriptions))
+	mux.HandleFunc("/api/subscriptions/create", withPublicCORS(d.handleCreateSubscription))
+	mux.HandleFunc("/api/subscriptions/pull", withPublicCORS(d.handlePullSubscription))
+	mux.HandleFunc("/api/subscriptions/topup", withPublicCORS(d.handleTopUpSubscription))
+	mux.HandleFunc("/api/subscriptions/cancel", withPublicCORS(d.handleCancelSubscription))
+
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
 	mux.HandleFunc("/api/wallet/new", d.requireAuth(d.handleNewWallet))
@@ -274,6 +281,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"faucet_cooldown_sec":  int(d.faucet.cooldown.Seconds()),
 		"vault_count":          len(d.vaults.List()),
 		"swap_count":           len(d.swaps.List()),
+		"subscription_count":   d.subscriptions.Count(),
 		"directory_pointers":   dirPtrCount(d.directory),
 		"directory_handles":    dirHandleCount(d.directory),
 		"active_validators":      len(d.staking.ActiveRoster()),
