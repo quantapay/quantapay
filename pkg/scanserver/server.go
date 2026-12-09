@@ -79,10 +79,13 @@ type Server struct {
 	indexedOutputs uint64
 	dirty          bool
 
-	sseConnected    atomic.Bool
-	totalScanned    atomic.Uint64
-	totalMatched    atomic.Uint64
-	syncWakeCh      chan struct{}
+	sseConnected      atomic.Bool
+	totalScanned      atomic.Uint64
+	totalMatched      atomic.Uint64
+	webhooksDelivered atomic.Uint64
+	webhooksFailed    atomic.Uint64
+	webhookCh         chan WebhookEvent
+	syncWakeCh        chan struct{}
 	syncMu          sync.Mutex
 	started         time.Time
 	cancel          context.CancelFunc
@@ -113,14 +116,23 @@ func Start(cfg Config) (*Server, error) {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = DefaultPollInterval
 	}
+	cfg.WebhookURL = strings.TrimSpace(cfg.WebhookURL)
+	if err := validateWebhookURL(cfg.WebhookURL); err != nil {
+		return nil, err
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	var webhookCh chan WebhookEvent
+	if cfg.WebhookURL != "" {
+		webhookCh = make(chan WebhookEvent, webhookQueueCapacity)
+	}
 	s := &Server{
 		cfg:          cfg,
 		httpClient:   newUpstreamHTTPClient(cfg.TorProxy, 30*time.Second),
 		sseClient:    newUpstreamHTTPClient(cfg.TorProxy, 0),
 		accounts:     make(map[string]*accountState),
 		tokenToOwner: make(map[string]string),
+		webhookCh:    webhookCh,
 		syncWakeCh:   make(chan struct{}, 1),
 		started:      time.Now(),
 		cancel:       cancel,
@@ -162,6 +174,13 @@ func Start(cfg Config) (*Server, error) {
 		defer s.wg.Done()
 		s.sseLoop(ctx)
 	}()
+	if s.webhookCh != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.webhookLoop(ctx)
+		}()
+	}
 
 	return s, nil
 }
@@ -342,6 +361,9 @@ func (s *Server) Status() StatusResponse {
 		SSEConnected:      s.sseConnected.Load(),
 		TotalMatchedNotes: s.totalMatched.Load(),
 		TotalOutputsScan:  s.totalScanned.Load(),
+		WebhookEnabled:    s.webhookCh != nil,
+		WebhooksDelivered: s.webhooksDelivered.Load(),
+		WebhooksFailed:    s.webhooksFailed.Load(),
 		UptimeSec:         int64(time.Since(s.started).Seconds()),
 	}
 }
@@ -694,7 +716,12 @@ func (s *Server) applyCompactBatch(
 	}
 	s.mu.RUnlock()
 
-	matchedByAccount := make([][]CompactOutput, len(snaps))
+	type matchedItem struct {
+		co          CompactOutput
+		valueAtomic uint64
+		memo        string
+	}
+	matchedByAccount := make([][]matchedItem, len(snaps))
 	if len(outputs) > 0 && len(snaps) > 0 {
 		workers := s.cfg.Workers
 		if workers > len(outputs) {
@@ -706,13 +733,13 @@ func (s *Server) applyCompactBatch(
 					if co.I < acc.scannedUntil {
 						continue
 					}
-					if matchesCompactOutput(acc.dk, acc.ownerPK, co) {
-						matchedByAccount[ai] = append(matchedByAccount[ai], co)
+					if val, memo, ok := decryptCompactOutput(acc.dk, acc.ownerPK, co); ok {
+						matchedByAccount[ai] = append(matchedByAccount[ai], matchedItem{co: co, valueAtomic: val, memo: memo})
 					}
 				}
 			}
 		} else {
-			perWorker := make([][][]CompactOutput, workers)
+			perWorker := make([][][]matchedItem, workers)
 			chunk := (len(outputs) + workers - 1) / workers
 			var wg sync.WaitGroup
 			for w := 0; w < workers; w++ {
@@ -724,7 +751,7 @@ func (s *Server) applyCompactBatch(
 				if hi > len(outputs) {
 					hi = len(outputs)
 				}
-				perWorker[w] = make([][]CompactOutput, len(snaps))
+				perWorker[w] = make([][]matchedItem, len(snaps))
 				wg.Add(1)
 				go func(wi, from, to int) {
 					defer wg.Done()
@@ -735,8 +762,8 @@ func (s *Server) applyCompactBatch(
 							if co.I < acc.scannedUntil {
 								continue
 							}
-							if matchesCompactOutput(acc.dk, acc.ownerPK, co) {
-								local[ai] = append(local[ai], co)
+							if val, memo, ok := decryptCompactOutput(acc.dk, acc.ownerPK, co); ok {
+								local[ai] = append(local[ai], matchedItem{co: co, valueAtomic: val, memo: memo})
 							}
 						}
 					}
@@ -767,6 +794,7 @@ func (s *Server) applyCompactBatch(
 		frame []byte
 	}
 	var notifications []sseNotify
+	var webhookEvents []WebhookEvent
 
 	s.mu.Lock()
 	if height >= s.upstreamHeight {
@@ -790,7 +818,8 @@ func (s *Server) applyCompactBatch(
 		}
 		var newlyAdded []CompactOutput
 		if len(matchedByAccount[ai]) > 0 {
-			for _, co := range matchedByAccount[ai] {
+			for _, item := range matchedByAccount[ai] {
+				co := item.co
 				if _, dup := acc.matchedSet[co.I]; dup {
 					continue
 				}
@@ -799,6 +828,9 @@ func (s *Server) applyCompactBatch(
 				newlyAdded = append(newlyAdded, co)
 				s.totalMatched.Add(1)
 				s.dirty = true
+				if s.webhookCh != nil {
+					webhookEvents = append(webhookEvents, buildPaymentWebhookEvent(snap.ownerHex, co, item.valueAtomic, item.memo))
+				}
 			}
 			if len(newlyAdded) > 0 {
 				sort.Slice(acc.matched, func(i, j int) bool {
@@ -851,54 +883,65 @@ func (s *Server) applyCompactBatch(
 			}
 		}
 	}
+	for _, wev := range webhookEvents {
+		s.enqueueWebhook(wev)
+	}
 }
 
 // matchesCompactOutput runs zero-SpendKey ML-KEM-1024 decapsulation, 1-byte ViewTag fast-reject
 // (99.6% rejected before AES/Poseidon), AES-256-GCM decryption, and full Poseidon NoteCommitment
 // verification to confirm whether co cryptographically belongs to (dk, ownerPK).
 func matchesCompactOutput(dk *mlkem.DecapsulationKey1024, ownerPK stark.Digest, co CompactOutput) bool {
+	_, _, ok := decryptCompactOutput(dk, ownerPK, co)
+	return ok
+}
+
+func decryptCompactOutput(dk *mlkem.DecapsulationKey1024, ownerPK stark.Digest, co CompactOutput) (uint64, string, bool) {
 	if dk == nil || pqcrypto.KEMAlgorithmID(co.Alg) != pqcrypto.KEMAlgMLKEM1024 || len(co.KEM) != mlkem.CiphertextSize1024 {
-		return false
+		return 0, "", false
 	}
 	sharedSecret, err := dk.Decapsulate(co.KEM)
 	if err != nil {
-		return false
+		return 0, "", false
 	}
 	if pqcrypto.ComputeViewTag(sharedSecret) != co.VT {
-		return false
+		return 0, "", false
 	}
 	aeadKey, err := hkdf.Key(sha3.New256, sharedSecret, co.KEM, "pqpay.zknote.aead.v2", 32)
 	if err != nil {
-		return false
+		return 0, "", false
 	}
 	blk, err := aes.NewCipher(aeadKey)
 	if err != nil {
-		return false
+		return 0, "", false
 	}
 	gcm, err := cipher.NewGCM(blk)
 	if err != nil {
-		return false
+		return 0, "", false
 	}
 	cmBytes := co.C.Bytes()
 	aad := append(cmBytes[:], co.KEM...)
 	plain, err := gcm.Open(nil, co.N[:], co.CT, aad)
 	if err != nil || len(plain) < 26 {
-		return false
+		return 0, "", false
 	}
 	val := binary.LittleEndian.Uint64(plain[0:8])
 	b0 := binary.LittleEndian.Uint64(plain[8:16])
 	b1 := binary.LittleEndian.Uint64(plain[16:24])
 	if b0 >= stark.ModP || b1 >= stark.ModP {
-		return false
+		return 0, "", false
 	}
 	memoLen := int(binary.LittleEndian.Uint16(plain[24:26]))
 	if len(plain) != 26+memoLen || memoLen > pqcrypto.MaxMemoSize {
-		return false
+		return 0, "", false
 	}
 	blinding := [2]stark.Elem{stark.Elem(b0), stark.Elem(b1)}
 	recomputed := stark.PoseidonNoteCommitment(stark.NewElem(val), stark.Zero, blinding, ownerPK)
 	recB := recomputed.Bytes()
-	return subtle.ConstantTimeCompare(recB[:], cmBytes[:]) == 1
+	if subtle.ConstantTimeCompare(recB[:], cmBytes[:]) != 1 {
+		return 0, "", false
+	}
+	return val, string(plain[26 : 26+memoLen]), true
 }
 
 // --- Crash-safe persistence (0600 permissions, atomic temp+rename) ---

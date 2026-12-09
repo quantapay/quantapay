@@ -24,6 +24,7 @@ import (
 	"pqpay/pkg/recovery"
 	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
+	"pqpay/pkg/subscription"
 	"pqpay/pkg/swap"
 	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
@@ -1183,9 +1184,133 @@ func jsExtractRefundPointer(_ js.Value, args []js.Value) any {
 	})
 }
 
+func jsSignCreateSubscription(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and paramsJSON required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	var params struct {
+		MerchantPKHashHex   string `json:"merchant_pk_hash"`
+		MerchantAddress     string `json:"merchant_address"`
+		MerchantLabel       string `json:"merchant_label"`
+		PlanName            string `json:"plan_name"`
+		Denom               string `json:"denom"`
+		AmountMicroUSD      uint64 `json:"amount_micro_usd"`
+		MaxQTPPerPullAtomic uint64 `json:"max_qtp_per_pull_atomic"`
+		PeriodBlocks        uint64 `json:"period_blocks"`
+		FundingMode         string `json:"funding_mode"`
+		SettlementAsset     string `json:"settlement_asset"`
+		InitialDeposit      uint64 `json:"initial_deposit"`
+		Nonce               uint64 `json:"nonce"`
+	}
+	if err := json.Unmarshal([]byte(args[1].String()), &params); err != nil {
+		return jsonErr(fmt.Errorf("parse subscription params JSON: %w", err))
+	}
+	merchPK, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(params.MerchantPKHashHex), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid merchant_pk_hash: %w", err))
+	}
+	if params.Nonce == 0 {
+		params.Nonce = uint64(time.Now().UnixNano())
+	}
+	signed, err := subscription.SignCreate(id, &subscription.CreateRequest{
+		MerchantPKHash:      merchPK,
+		MerchantAddress:     params.MerchantAddress,
+		MerchantLabel:       params.MerchantLabel,
+		PlanName:            params.PlanName,
+		Denom:               params.Denom,
+		AmountMicroUSD:      params.AmountMicroUSD,
+		MaxQTPPerPullAtomic: params.MaxQTPPerPullAtomic,
+		PeriodBlocks:        params.PeriodBlocks,
+		FundingMode:         params.FundingMode,
+		SettlementAsset:     params.SettlementAsset,
+		InitialDeposit:      params.InitialDeposit,
+		Nonce:               params.Nonce,
+	})
+	if err != nil {
+		return jsonErr(err)
+	}
+	subID := subscription.ComputeSubscriptionID(id.SpendPKHash, merchPK, signed.Nonce)
+	b, _ := json.Marshal(signed)
+	return jsonOK(map[string]any{
+		"request_json":    string(b),
+		"subscription_id": subID.Hex(),
+	})
+}
+
+func jsSignPullSubscription(_ js.Value, args []js.Value) any {
+	if len(args) < 3 {
+		return jsonErr(errors.New("seedHex, subIDHex, cycleNumber required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	subID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid subscription_id: %w", err))
+	}
+	cycle := uint64(args[2].Float())
+	signed, err := subscription.SignPull(id, subID, cycle)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(signed)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignTopUpSubscription(_ js.Value, args []js.Value) any {
+	if len(args) < 5 {
+		return jsonErr(errors.New("seedHex, subIDHex, addAtomic, fromYield, nonce required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	subID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid subscription_id: %w", err))
+	}
+	addAtomic := uint64(args[2].Float())
+	fromYield := args[3].Bool()
+	nonce := uint64(args[4].Float())
+	if nonce == 0 {
+		nonce = uint64(time.Now().UnixNano())
+	}
+	signed, err := subscription.SignTopUp(id, subID, addAtomic, fromYield, nonce)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(signed)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
+func jsSignCancelSubscription(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and subIDHex required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	subID, err := pqcrypto.ParseHash(strings.TrimPrefix(strings.TrimSpace(args[1].String()), "0x"))
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid subscription_id: %w", err))
+	}
+	signed, err := subscription.SignCancel(id, subID)
+	if err != nil {
+		return jsonErr(err)
+	}
+	b, _ := json.Marshal(signed)
+	return jsonOK(map[string]any{"request_json": string(b)})
+}
+
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.17.0-pq-128bit-oracle-stable")
+	api.Set("version", "0.18.0-pq-128bit-subscriptions")
 	api.Set("zeroizeMemory", js.FuncOf(jsZeroizeMemory))
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
@@ -1223,6 +1348,10 @@ func main() {
 	api.Set("signPostOffer", js.FuncOf(jsSignPostOffer))
 	api.Set("signTakeOffer", js.FuncOf(jsSignTakeOffer))
 	api.Set("signCancelOffer", js.FuncOf(jsSignCancelOffer))
+	api.Set("signCreateSubscription", js.FuncOf(jsSignCreateSubscription))
+	api.Set("signPullSubscription", js.FuncOf(jsSignPullSubscription))
+	api.Set("signTopUpSubscription", js.FuncOf(jsSignTopUpSubscription))
+	api.Set("signCancelSubscription", js.FuncOf(jsSignCancelSubscription))
 	api.Set("generateXMRKeyShare", js.FuncOf(jsGenerateXMRKeyShare))
 	api.Set("buildSharedXMRAddress", js.FuncOf(jsBuildSharedXMRAddress))
 	api.Set("combineXMRSwapKeys", js.FuncOf(jsCombineXMRSwapKeys))

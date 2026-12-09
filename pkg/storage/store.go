@@ -20,6 +20,7 @@ import (
 	"pqpay/pkg/pqcrypto"
 	pqruntime "pqpay/pkg/runtime"
 	"pqpay/pkg/staking"
+	"pqpay/pkg/subscription"
 	"pqpay/pkg/swap"
 	"pqpay/pkg/vault"
 	"pqpay/pkg/zkpool"
@@ -37,24 +38,26 @@ const (
 
 // DiskState holds the full persisted node checkpoint snapshot.
 type DiskState struct {
-	Pool    *zkpool.PoolSnapshot     `json:"pool"`
-	Runtime *pqruntime.RuntimeBundle `json:"runtime"`
-	Vaults  *vault.Snapshot          `json:"vaults,omitempty"`
-	Staking   *staking.Snapshot        `json:"staking,omitempty"`
-	Swaps     *swap.Snapshot           `json:"swaps,omitempty"`
-	Directory *directory.Snapshot      `json:"directory,omitempty"`
-	Oracle    *oracle.Snapshot         `json:"oracle,omitempty"`
+	Pool          *zkpool.PoolSnapshot     `json:"pool"`
+	Runtime       *pqruntime.RuntimeBundle `json:"runtime"`
+	Vaults        *vault.Snapshot          `json:"vaults,omitempty"`
+	Staking       *staking.Snapshot        `json:"staking,omitempty"`
+	Swaps         *swap.Snapshot           `json:"swaps,omitempty"`
+	Directory     *directory.Snapshot      `json:"directory,omitempty"`
+	Oracle        *oracle.Snapshot         `json:"oracle,omitempty"`
+	Subscriptions *subscription.Snapshot   `json:"subscriptions,omitempty"`
 }
 
 // MetaState holds compact non-pool operational metadata persisted via O(1) WAL records
-// so RPC mutations (staking, vaults, swaps, directory, oracle, runtime) never rewrite the full shielded output tree.
+// so RPC mutations (staking, vaults, swaps, directory, oracle, subscriptions, runtime) never rewrite the full shielded output tree.
 type MetaState struct {
-	Runtime   *pqruntime.RuntimeBundle
-	Vaults    *vault.Snapshot
-	Staking   *staking.Snapshot
-	Swaps     *swap.Snapshot
-	Directory *directory.Snapshot
-	Oracle    *oracle.Snapshot
+	Runtime       *pqruntime.RuntimeBundle
+	Vaults        *vault.Snapshot
+	Staking       *staking.Snapshot
+	Swaps         *swap.Snapshot
+	Directory     *directory.Snapshot
+	Oracle        *oracle.Snapshot
+	Subscriptions *subscription.Snapshot
 }
 
 // StoreStats reports live storage footprint & WAL compaction metrics for observability.

@@ -66,6 +66,9 @@ type Config struct {
 	Workers             int           // Parallel ML-KEM-1024 worker count (default runtime.NumCPU())
 	PollInterval        time.Duration // Fallback poll interval when upstream SSE is disconnected
 	InitialViewKeys     []string      // Optional pre-configured qtpvk1... keys loaded on boot
+	WebhookURL          string        // Optional Stripe-compatible merchant webhook HTTP(S) endpoint
+	WebhookSecret       string        // Optional shared secret for HMAC-SHA3-256 X-QuantaPay-Signature
+	WebhookRetryBase    time.Duration // Optional retry base delay (default 500ms)
 }
 
 // DeriveAccountAuthToken derives a deterministic 256-bit account authentication token from
@@ -95,6 +98,9 @@ type StatusResponse struct {
 	SSEConnected      bool   `json:"sse_connected"`
 	TotalMatchedNotes uint64 `json:"total_matched_notes"`
 	TotalOutputsScan  uint64 `json:"total_outputs_scanned"`
+	WebhookEnabled    bool   `json:"webhook_enabled"`
+	WebhooksDelivered uint64 `json:"webhooks_delivered"`
+	WebhooksFailed    uint64 `json:"webhooks_failed"`
 	UptimeSec         int64  `json:"uptime_sec"`
 }
 
