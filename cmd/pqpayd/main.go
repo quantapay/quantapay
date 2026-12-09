@@ -37,6 +37,8 @@ func main() {
 	torAllRaw := flag.String("tor-all", os.Getenv("PQPAY_TOR_ALL"), "set true/1 to route ALL outbound P2P peers through --tor-proxy")
 	requireBondRaw := flag.String("require-bond", os.Getenv("PQPAY_REQUIRE_BOND"), "set true/1 to require verified on-chain zk-STARK staking BondTx for validator registration")
 	mainnetStakingRaw := flag.String("mainnet-staking", os.Getenv("PQPAY_MAINNET_STAKING"), "set true/1 to enforce hardened Mainnet staking policy (10k QTP bond, churn=1/epoch, 2000-blk bootstrap guard)")
+	rewardEpochBlksRaw := flag.String("reward-epoch-blocks", os.Getenv("PQPAY_REWARD_EPOCH_BLOCKS"), "Phase 9.5 epoch-batched coinbase payout interval in blocks (0=legacy per-block, e.g. 60 testnet / 600 mainnet)")
+	rewardBatchActRaw := flag.String("reward-batch-activation-height", os.Getenv("PQPAY_REWARD_BATCH_ACTIVATION_HEIGHT"), "consensus block height at which Phase 9.5 epoch-batched coinbase rewards activate (default 1 when --reward-epoch-blocks > 1)")
 	flag.Parse()
 
 	torAll := strings.EqualFold(strings.TrimSpace(*torAllRaw), "true") || strings.TrimSpace(*torAllRaw) == "1"
@@ -87,19 +89,31 @@ func main() {
 		}
 	}
 
+	policy := monetary.DevnetFullEconomicsPolicy()
+	if s := strings.TrimSpace(*rewardEpochBlksRaw); s != "" {
+		if v, err := strconv.ParseUint(s, 10, 64); err == nil && v > 1 {
+			policy.RewardBatchEpochBlocks = v
+		}
+	}
+	if s := strings.TrimSpace(*rewardBatchActRaw); s != "" {
+		if v, err := strconv.ParseUint(s, 10, 64); err == nil && v > 0 {
+			policy.RewardBatchActivationHeight = v
+		}
+	}
+
 	d, err := node.Start(node.Config{
-		DataDir:        *dataDir,
-		P2PListen:      *p2pListen,
-		RPCListen:      *rpcListen,
-		Peers:          peers,
-		Validator:      *validator,
-		Validators:     validators,
-		BlockInterval:  *blockInterval,
-		FastBlockDelay: fastBlockDelay,
-		FounderAddr:   *founderAddr,
-		RewardAddr:    *rewardAddr,
-		APIToken:      *apiToken,
-		Policy:           monetary.DevnetFullEconomicsPolicy(),
+		DataDir:          *dataDir,
+		P2PListen:        *p2pListen,
+		RPCListen:        *rpcListen,
+		Peers:            peers,
+		Validator:        *validator,
+		Validators:       validators,
+		BlockInterval:    *blockInterval,
+		FastBlockDelay:   fastBlockDelay,
+		FounderAddr:      *founderAddr,
+		RewardAddr:       *rewardAddr,
+		APIToken:         *apiToken,
+		Policy:           policy,
 		StakingPolicy:    stakePol,
 		TimelockBlks:     *timelockBlks,
 		FaucetAmountQTP:  faucetAmountQTP,

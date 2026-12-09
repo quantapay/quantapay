@@ -26,33 +26,98 @@ const (
 	DefaultFounderShareBps uint64 = 2_000
 )
 
-// Policy defines deterministic coin issuance, Epoch-0 founder streaming, and
-// Fee Smoothing Vault rules (zero inflation, smooth post-cap validator yield).
+// Policy defines deterministic coin issuance, Epoch-0 founder streaming,
+// Fee Smoothing Vault rules (zero inflation, smooth post-cap validator yield),
+// and optional protocol-level epoch-batched coinbase payout rules.
 type Policy struct {
-	MaxSupply           uint64
-	InitialReward       uint64 // Block reward in atomic units during Epoch 0
-	HalvingInterval     uint64 // Number of blocks per halving epoch (~4 years on mainnet -> ~88y emission)
-	FounderStreamEpochs uint64 // Epochs with founder subsidy split (1 = Epoch 0 only; 0 = disabled)
-	FounderShareBps     uint64 // Basis points (out of 10,000) of block subsidy routed to founder
-	FounderMaxTotal     uint64 // Hard cap on cumulative founder reward (e.g., 10% of MaxSupply)
-	FeeImmediateBps     uint64 // Basis points of tx fees paid immediately to block proposer (anti-empty-block incentive); 0 = 100% immediate when VaultReleaseBps==0
-	FeeVaultReleaseBps  uint64 // Basis points of Fee Smoothing Vault released per block (0 = vault disabled, 100% immediate)
+	MaxSupply                   uint64
+	InitialReward               uint64 // Block reward in atomic units during Epoch 0
+	HalvingInterval             uint64 // Number of blocks per halving epoch (~4 years on mainnet -> ~88y emission)
+	FounderStreamEpochs         uint64 // Epochs with founder subsidy split (1 = Epoch 0 only; 0 = disabled)
+	FounderShareBps             uint64 // Basis points (out of 10,000) of block subsidy routed to founder
+	FounderMaxTotal             uint64 // Hard cap on cumulative founder reward (e.g., 10% of MaxSupply)
+	FeeImmediateBps             uint64 // Basis points of tx fees paid immediately to block proposer (anti-empty-block incentive); 0 = 100% immediate when VaultReleaseBps==0
+	FeeVaultReleaseBps          uint64 // Basis points of Fee Smoothing Vault released per block (0 = vault disabled, 100% immediate)
+	RewardBatchEpochBlocks      uint64 // Blocks per epoch-batched shielded coinbase payout (0 or 1 = legacy per-block minting)
+	RewardBatchActivationHeight uint64 // First block height >=1 at which epoch-batched payouts activate (0 defaults to 1 when RewardBatchEpochBlocks > 1)
 }
 
 // MainnetPolicy targets ~500ms blocks with 4-year halvings (~88-year emission curve
 // strictly capped at 21M PQP), 0% pre-mine, Zcash-style 20% Epoch-0 founders' stream (=10% total),
-// and a Fee Smoothing Vault (20% immediate proposer tip + 80% smoothed at 0.05%/block).
+// a Fee Smoothing Vault (20% immediate proposer tip + 80% smoothed at 0.05%/block),
+// and 600-block epoch-batched coinbase minting (eliminating ~99% of chain note bloat).
 func MainnetPolicy() Policy {
 	return Policy{
-		MaxSupply:           DefaultMaxSupply,
-		InitialReward:       4_161_900, // 0.04161900 PQP per 500ms block (~22 halvings = ~88 years)
-		HalvingInterval:     252_288_000,
-		FounderStreamEpochs: 1,
-		FounderShareBps:     DefaultFounderShareBps,
-		FounderMaxTotal:     DefaultMaxSupply / 10, // Strictly <= 2,100,000 PQP (10%)
-		FeeImmediateBps:     2_000,                 // 20% immediate proposer incentive
-		FeeVaultReleaseBps:  5,                     // 0.05% smooth per-block vault release
+		MaxSupply:                   DefaultMaxSupply,
+		InitialReward:               4_161_900, // 0.04161900 PQP per 500ms block (~22 halvings = ~88 years)
+		HalvingInterval:             252_288_000,
+		FounderStreamEpochs:         1,
+		FounderShareBps:             DefaultFounderShareBps,
+		FounderMaxTotal:             DefaultMaxSupply / 10, // Strictly <= 2,100,000 PQP (10%)
+		FeeImmediateBps:             2_000,                 // 20% immediate proposer incentive
+		FeeVaultReleaseBps:          5,                     // 0.05% smooth per-block vault release
+		RewardBatchEpochBlocks:      600,                   // 1 consolidated coinbase note per validator/founder per 600-block epoch
+		RewardBatchActivationHeight: 1,                     // Active from Mainnet Block #1 Genesis
 	}
+}
+
+// EffectiveRewardBatchActivationHeight returns the canonical activation height (min 1)
+// when RewardBatchEpochBlocks > 1, or 0 when epoch batching is disabled.
+func (p Policy) EffectiveRewardBatchActivationHeight() uint64 {
+	if p.RewardBatchEpochBlocks <= 1 {
+		return 0
+	}
+	if p.RewardBatchActivationHeight == 0 {
+		return 1
+	}
+	return p.RewardBatchActivationHeight
+}
+
+// RewardBatchingActive reports whether protocol-level epoch-batched coinbase minting
+// is active at block height h.
+func (p Policy) RewardBatchingActive(height uint64) bool {
+	act := p.EffectiveRewardBatchActivationHeight()
+	return act > 0 && height >= act
+}
+
+// RewardPayoutEpoch returns the monotonic epoch counter that increments on every
+// epoch boundary relative to EffectiveRewardBatchActivationHeight:
+//   - rel = height - act + 1
+//   - rel in [1 .. E-1] -> 0 (accrue only, no flush yet)
+//   - rel in [E .. 2E-1] -> 1 (first payout epoch; founder flushes at rel == E, each validator flushes on first proposed block with payoutEpoch >= 1)
+//   - rel in [k*E .. (k+1)*E-1] -> k
+func (p Policy) RewardPayoutEpoch(height uint64) uint64 {
+	if !p.RewardBatchingActive(height) {
+		return 0
+	}
+	act := p.EffectiveRewardBatchActivationHeight()
+	rel := height - act + 1
+	return rel / p.RewardBatchEpochBlocks
+}
+
+// IsRewardEpochBoundary reports whether height h closes a reward batch epoch (founder flush block).
+func (p Policy) IsRewardEpochBoundary(height uint64) bool {
+	if !p.RewardBatchingActive(height) {
+		return false
+	}
+	act := p.EffectiveRewardBatchActivationHeight()
+	rel := height - act + 1
+	return rel%p.RewardBatchEpochBlocks == 0
+}
+
+// NextRewardEpochBoundary returns the next block height > currentHeight where the founder
+// epoch payout closes (0 if reward batching is disabled).
+func (p Policy) NextRewardEpochBoundary(currentHeight uint64) uint64 {
+	if p.RewardBatchEpochBlocks <= 1 {
+		return 0
+	}
+	act := p.EffectiveRewardBatchActivationHeight()
+	if currentHeight < act {
+		return act + p.RewardBatchEpochBlocks - 1
+	}
+	rel := currentHeight - act + 1
+	nextEpoch := (rel / p.RewardBatchEpochBlocks) + 1
+	return act + nextEpoch*p.RewardBatchEpochBlocks - 1
 }
 
 // DevnetPolicy uses generous block rewards and fast halvings for local devnets/tests.

@@ -277,6 +277,10 @@ func (h *Host) checkConstitution(b *RuntimeBundle) error {
 		return fmt.Errorf("constitutional violation: fee basis points out of [0, 10000] range (immediate=%d, vaultRelease=%d)",
 			b.Policy.FeeImmediateBps, b.Policy.FeeVaultReleaseBps)
 	}
+	if b.Policy.RewardBatchEpochBlocks > 100_000 {
+		return fmt.Errorf("constitutional violation: RewardBatchEpochBlocks %d exceeds 100,000 block cap",
+			b.Policy.RewardBatchEpochBlocks)
+	}
 	if c.RequireZeroKnowledge && !b.ZeroKnowledgeMode {
 		return errors.New("constitutional violation: cannot disable zero-knowledge privacy mode")
 	}
