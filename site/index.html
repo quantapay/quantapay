@@ -268,17 +268,17 @@
     <div class="container">
       <div class="badge-live">
         <span class="pulse"></span>
-        <span id="live-banner">3-Validator Multi-Cloud BFT Testnet Live · OCI San Jose + GCP Oregon</span>
+        <span id="live-banner">4-Validator Multi-Cloud + Tor BFT Testnet Live · 128-Bit STARK v4</span>
       </div>
       <h1><span class="grad-text">Post-Quantum, Zero-Knowledge</span><br/>Digital Cash Built for the Next Century</h1>
       <p class="hero-sub">
-        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, 100% mandatory Goldilocks zk-STARK privacy, stake-weighted 2-phase ML-DSA-65 BFT finality, censorship-resistant cross-chain atomic swaps (<strong>XMR / ZEC / ETH / LUSD / DAI / USDC / USDT / BTC</strong>), a hardcoded <strong>21,000,000 QTP</strong> cap, and forkless democratic governance — with zero trusted setup and zero external dependencies.
+        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, 100% mandatory 128-bit Goldilocks zk-STARK v4 privacy (~82.6 KB · ~0.88 s browser WASM proving), HotStuff linear O(N) ML-DSA-65 BFT finality, censorship-resistant cross-chain atomic swaps (<strong>XMR / ZEC / ETH / LUSD / DAI / USDC / USDT / BTC</strong>), Merchant POS &amp; zero-custody L1 subscriptions, a hardcoded <strong>21,000,000 QTP</strong> 3s monetary cap with USD-targeted auto-fees, and forkless democratic governance — with zero trusted setup and zero external dependencies.
       </p>
       <div class="hero-cta">
         <a href="https://wallet.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Open Web Wallet ↗</a>
         <a href="/wallet-guide.html" class="btn btn-secondary">Wallet Setup Guide</a>
         <a href="https://explorer.quantapay.org" class="btn btn-secondary" target="_blank" rel="noopener">Live Explorer ↗</a>
-        <a href="/whitepaper.html" class="btn btn-secondary">Whitepaper v1.2</a>
+        <a href="/whitepaper.html" class="btn btn-secondary">Whitepaper v1.4</a>
       </div>
 
       <div class="telemetry" aria-label="Live testnet telemetry">
@@ -324,30 +324,30 @@
 
         <div class="card">
           <div class="card-icon ic-emerald">ZK</div>
-          <h3>100% Mandatory Goldilocks zk-STARKs</h3>
-          <p>Pure hash-based zero-knowledge proofs over the 64-bit Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with F<sub>p&sup2;</sub> 128-bit DEEP-ALI + FRI security and depth-32 Poseidon trees (<strong>4.29B shielded notes</strong>). Every transaction is shielded by default.</p>
-          <span class="spec-pill">Depth-32 · ~9.2ms Verify · No Trusted Setup</span>
+          <h3>128-Bit Goldilocks zk-STARK v4</h3>
+          <p>Pure hash-based zero-knowledge proofs over the Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with 4-to-1 FRI folding, 56 queries + 16-bit PoW (<strong>128-bit PQ soundness</strong>), <code>BlockAggAIR</code>, and depth-32 Poseidon trees (<strong>4.29B notes</strong>). Verified by an independent Python verifier.</p>
+          <span class="spec-pill">82.6 KB Proof · ~0.88s WASM · make audit-verify</span>
         </div>
 
         <div class="card">
           <div class="card-icon ic-violet">TOR</div>
           <h3>Tor v3 <code>.onion</code>, Dandelion++ &amp; DoS Guard</h3>
-          <p>Built-in pure-Go RFC 1928 <strong>Tor SOCKS5</strong> dialer (<code>--tor-proxy</code> / <code>--tor-all</code>), <strong>Dandelion++</strong> stem/fluff routing, per-peer rate limiting with invalid-STARK auto-banning, and 1-byte <strong>ViewTag</strong> 256&times; fast wallet scanning.</p>
-          <span class="spec-pill">qtpzk1... Stealth · Per-Peer P2P DoS Shield</span>
+          <p>Built-in pure-Go RFC 1928 <strong>Tor SOCKS5</strong> dialer (<code>--tor-proxy</code> / <code>--tor-all</code>) supporting zero-inbound-port validators, <strong>Dandelion++</strong> stem routing, per-peer rate limiting, and 1-byte <strong>ViewTag</strong> 256&times; fast wallet scanning.</p>
+          <span class="spec-pill">qtpzk1... Stealth · Zero-Port Tor Validators</span>
         </div>
 
         <div class="card">
           <div class="card-icon ic-amber">BFT</div>
-          <h3>Stake-Weighted ML-DSA-65 BFT &amp; Delegated Staking</h3>
-          <p>Rotating-leader Tendermint-style <strong>Prevote &rarr; 2/3 Bonded-Stake Polka &rarr; Commit QuorumCert</strong> BFT with on-chain zk-STARK bonds, <strong>10 QTP delegated staking</strong> under active validators with O(1) reward accrual, epoch churn limits, and shared <strong>50% equivocation slashing</strong>.</p>
-          <span class="spec-pill">Sybil-Proof · ~15 MB RSS · 25/25 Failover Verified</span>
+          <h3>HotStuff O(N) BFT, DiskKV &amp; Progressive Staking</h3>
+          <p>Leader-aggregated <strong>ML-DSA-65 QuorumCert</strong> BFT with 512-tx parallel blocks, LSM <strong>DiskKV</strong>, epoch-batched rewards, <strong>Day-0 &rarr; Day-90 progressive Mainnet bond (250 &rarr; 10,000 QTP)</strong>, <strong>10 QTP delegation</strong>, 50% slashing, and zero-downtime <code>pqpay-visor</code> rolling updates.</p>
+          <span class="spec-pill">HotStuff O(N) · 2v2 Partition Chaos Verified</span>
         </div>
 
         <div class="card">
           <div class="card-icon ic-cyan">VLT</div>
-          <h3>Un-losable Shamir &amp; Social Vaults</h3>
-          <p>Information-theoretic <strong>GF(256) M-of-N Shamir</strong> seed splitting (immune even to infinite quantum power) paired with on-chain <strong>M-of-N Timelocked Social Recovery Vaults</strong> with owner veto and deterministic 10,000-gas Note-Predicate contracts.</p>
-          <span class="spec-pill">Zero-Custody WASM + 2 MB Air-Gapped HTML</span>
+          <h3>Merchant POS, L1 Subscriptions &amp; Shamir Vaults</h3>
+          <p>Short verifiable QR (<code>qtp1s</code> / <code>@handle</code>), read-only Viewing-Key (<code>qtpvk1...</code>) Stripe-compatible <strong>HMAC webhooks</strong>, zero-custody <strong>USD &amp; Yield-First L1 Subscriptions</strong>, <strong>GF(256) Shamir</strong> backups, and timelocked Social Recovery Vaults.</p>
+          <span class="spec-pill">Zero-Custody WASM + 2.7 MB Air-Gapped HTML</span>
         </div>
 
         <div class="card">
@@ -403,8 +403,8 @@
 
       <div class="split">
         <div class="chart-box">
-          <div style="font-size:13px;font-weight:600;margin-bottom:10px;">88-Year Emission Schedule &amp; Epoch-0 Streaming Cap</div>
-          <svg viewBox="0 0 540 245" width="100%" role="img" aria-label="QuantaPay 21M QTP emission curve over 88 years">
+          <div style="font-size:13px;font-weight:600;margin-bottom:10px;">~100-Year Emission Schedule (3s Blocks · 25 Halvings) &amp; Epoch-0 Cap</div>
+          <svg viewBox="0 0 540 245" width="100%" role="img" aria-label="QuantaPay 21M QTP emission curve over 100 years">
             <defs>
               <linearGradient id="fillCurve" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
@@ -436,7 +436,7 @@
             <text x="160" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 16</text>
             <text x="275" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 36</text>
             <text x="395" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 60</text>
-            <text x="512" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 88</text>
+            <text x="512" y="224" text-anchor="middle" fill="#8ea1bd" font-size="10" font-family="monospace">Yr 100</text>
 
             <!-- Epoch-0 marker -->
             <rect x="52" y="24" width="28" height="181" fill="rgba(251,191,36,0.07)"/>
@@ -474,9 +474,11 @@
               <tr><td>Lifetime Supply Split (21M)</td><td class="mono ok">90% Validators (18.9M) / 10% Founder (2.1M)</td></tr>
               <tr><td>Years 0–4 (Epoch 0 · 50% of supply)</td><td class="mono">80% Validator / 20% Founder per block (20% &times; 50% = 10% total)</td></tr>
               <tr><td>Year 4+ (Epoch 1+ · Forever)</td><td class="mono ok">100% Validators / 0% Founder forever</td></tr>
-              <tr><td>Halving Schedule</td><td class="mono">Every 4 years (~88-year curve, 500ms mainnet target)</td></tr>
+              <tr><td>Halving Schedule (Mainnet 3s)</td><td class="mono">0.24971460 QTP/blk · 42,048,000 blks / 4 yrs (~100y · 25 halvings)</td></tr>
+              <tr><td>Mainnet Validator Bond</td><td class="mono ok">Day-0 250 QTP &rarr; Day-90 10,000 QTP ramp (10 QTP delegation)</td></tr>
+              <tr><td>Auto-Fee Protection</td><td class="mono">BFT 2/3 TWAP Oracle USD-targeted MinTxFee (~$0.005) + EIP-1559</td></tr>
               <tr><td>Fee Smoothing Vault</td><td class="mono">20% immediate proposer tip + 80% smoothed vault (0.05%/blk)</td></tr>
-              <tr><td>Post-Cap Security Budget</td><td class="mono ok">Lightweight PoS BFT (~15 MB RAM) + 50% Slashing (Zero Tail Inflation)</td></tr>
+              <tr><td>Post-Cap Security Budget</td><td class="mono ok">Lightweight PoS BFT (DiskKV) + 50% Slashing (Zero Tail Inflation)</td></tr>
             </tbody>
           </table>
         </div>
@@ -522,14 +524,14 @@
   <section id="run-node">
     <div class="container">
       <div class="sec-eyebrow">Live Public Testnet</div>
-      <h2>3-Validator Multi-Cloud BFT · PQ TLS 1.3 · Tor <code>.onion</code> Ready</h2>
+      <h2>4-Validator Multi-Cloud + Tor BFT · 3-Minute Safe Zero-Touch Join</h2>
       <p class="sec-lead">
-        New nodes join over hybrid post-quantum TLS 1.3 (<span class="mono">X25519MLKEM768</span>) or Tor v3 <span class="mono">.onion</span> hidden services (<span class="mono">--tor-proxy</span>), verify the 2/3 <span class="mono">ML-DSA-65</span> QuorumCert tip block, deterministically rebuild the full Poseidon Merkle root via snapshot fast-sync, and stream live blocks in seconds.
+        New nodes join over hybrid post-quantum TLS 1.3 (<span class="mono">X25519MLKEM768</span>) or zero-inbound-port Tor v3 <span class="mono">.onion</span> (<span class="mono">--tor</span>), verify the 2/3 <span class="mono">ML-DSA-65</span> QuorumCert tip block, rebuild the Poseidon root via fast-sync, and stay updated via <span class="mono">pqpay-visor</span>.
       </p>
 
       <div class="split">
         <div>
-          <h3 style="margin:0 0 12px;font-size:16px;">Active Multi-Cloud BFT Validators (TCP 9000)</h3>
+          <h3 style="margin:0 0 12px;font-size:16px;">Active Multi-Cloud BFT Seeds (TCP 9000)</h3>
           <div class="seed-list">
             <div class="seed-row">
               <div>
@@ -554,26 +556,22 @@
             </div>
           </div>
           <p style="font-size:13px;color:var(--muted);margin:0;">
-            Read-only JSON telemetry API: <a href="https://explorer.quantapay.org/api/status" target="_blank" rel="noopener" class="mono">https://explorer.quantapay.org/api/status</a>
+            + Live Tor-only 4th Validator (zero inbound ports) · Status API: <a href="https://explorer.quantapay.org/api/status" target="_blank" rel="noopener" class="mono">explorer.quantapay.org/api/status</a>
           </p>
         </div>
 
         <div>
-          <h3 style="margin:0 0 12px;font-size:16px;">Run a Syncing Node (Reproducible Go 1.27+ · Zero External Deps)</h3>
-<pre><code># 1. Clone &amp; deterministic build (or download SHA-256 verified GitHub Release)
+          <h3 style="margin:0 0 12px;font-size:16px;">Safe Zero-Touch Bootstrap &amp; Independent Audit (Zero <code>curl | bash</code>)</h3>
+<pre><code># 1. Verify signed release SHA-256 &amp; bootstrap validator (sync-only until on-chain bond)
+sudo pqpay init-validator --network testnet --moniker my-val \
+  --reward-addr qtpzk1... --tor --apply
+
+# 2. Audit node security posture &amp; live Constitution digest
+pqpay init-validator --check --rpc http://127.0.0.1:8080
+
+# 3. Independently verify 128-bit STARK v4 soundness &amp; 21M cap (pure Python + Go -race)
 git clone https://github.com/quantapay/quantapay.git &amp;&amp; cd quantapay
-CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpay  ./cmd/pqpay
-CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpayd ./cmd/pqpayd
-
-# 2. Generate a Cold Post-Quantum Wallet + 2-of-3 Shamir Shares
-./pqpay wallet init --file=my-wallet.json
-
-# 3. Join the live 3-Validator Multi-Cloud BFT testnet (optional: --tor-proxy=127.0.0.1:9050)
-./pqpayd \
-  --data-dir=./pqpay-data \
-  --p2p-listen=0.0.0.0:9000 \
-  --rpc-listen=127.0.0.1:8080 \
-  --peers=seed1.quantapay.org:9000,seed2.quantapay.org:9000,seed3.quantapay.org:9000</code></pre>
+make audit-verify</code></pre>
         </div>
       </div>
     </div>
@@ -589,7 +587,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o p
         <span>· quantapay.org</span>
       </div>
       <div style="display:flex;gap:18px;flex-wrap:wrap;">
-        <a href="/whitepaper.html">Technical Whitepaper v1.2</a>
+        <a href="/whitepaper.html">Technical Whitepaper v1.4</a>
         <a href="/wallet-guide.html">Wallet &amp; Swap Guide</a>
         <a href="https://github.com/quantapay/quantapay/releases" target="_blank" rel="noopener">Reproducible Releases</a>
         <a href="https://github.com/quantapay/quantapay" target="_blank" rel="noopener">GitHub (MIT)</a>
@@ -633,8 +631,8 @@ async function loadTelemetry() {
   } catch (e) {
     document.getElementById('t-height').textContent = 'Live @ Explorer';
     document.getElementById('t-minted').textContent = '21,000,000 QTP Cap';
-    document.getElementById('t-peers').textContent = '3 BFT Validators';
-    document.getElementById('t-rt').textContent = 'v1.2 Testnet';
+    document.getElementById('t-peers').textContent = '4 BFT Validators';
+    document.getElementById('t-rt').textContent = 'v1.4 Testnet';
   }
 }
 loadTelemetry();

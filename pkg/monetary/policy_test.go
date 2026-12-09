@@ -185,3 +185,24 @@ func TestFeeSmoothingVaultPostCapZeroInflation(t *testing.T) {
 		t.Fatalf("fee conservation broken: paid(%d) + vault(%d) != deposited(%d)", totalPaid, vault, totalDeposited)
 	}
 }
+
+func TestMainnetPolicyThreeSecondAlignment(t *testing.T) {
+	p := MainnetPolicy()
+	// 3s blocks -> 28,800 blocks/day -> 42,048,000 blocks per 4.00-year (1,460-day) halving epoch.
+	if p.HalvingInterval != 42_048_000 {
+		t.Fatalf("expected 3s 4-year HalvingInterval=42,048,000, got %d", p.HalvingInterval)
+	}
+	if p.HalvingInterval%28_800 != 0 || p.HalvingInterval%600 != 0 || p.HalvingInterval%200 != 0 {
+		t.Fatalf("HalvingInterval=%d must divide cleanly by day(28800), reward epoch(600), and staking epoch(200)", p.HalvingInterval)
+	}
+	if p.InitialReward != 24_971_460 {
+		t.Fatalf("expected InitialReward=24,971,460 atomic (0.24971460 QTP/3s blk), got %d", p.InitialReward)
+	}
+	if p.InitialReward%5 != 0 {
+		t.Fatalf("InitialReward=%d must be divisible by 5 for exact zero-dust 80/20 Epoch-0 split", p.InitialReward)
+	}
+	valSub, fndSub := p.BlockSubsidySplit(1, 0, 0)
+	if valSub != 19_977_168 || fndSub != 4_994_292 || valSub+fndSub != p.InitialReward {
+		t.Fatalf("unexpected Epoch-0 split: val=%d founder=%d sum=%d", valSub, fndSub, valSub+fndSub)
+	}
+}

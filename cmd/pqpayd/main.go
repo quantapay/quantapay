@@ -40,7 +40,8 @@ func main() {
 	torProxy := flag.String("tor-proxy", os.Getenv("PQPAY_TOR_PROXY"), "optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion P2P peering")
 	torAllRaw := flag.String("tor-all", os.Getenv("PQPAY_TOR_ALL"), "set true/1 to route ALL outbound P2P peers through --tor-proxy")
 	requireBondRaw := flag.String("require-bond", os.Getenv("PQPAY_REQUIRE_BOND"), "set true/1 to require verified on-chain zk-STARK staking BondTx for validator registration")
-	mainnetStakingRaw := flag.String("mainnet-staking", os.Getenv("PQPAY_MAINNET_STAKING"), "set true/1 to enforce hardened Mainnet staking policy (10k QTP bond, churn=1/epoch, 2000-blk bootstrap guard)")
+	mainnetStakingRaw := flag.String("mainnet-staking", os.Getenv("PQPAY_MAINNET_STAKING"), "set true/1 to enforce hardened Mainnet staking policy (250->10k QTP 90d progressive bond, churn=1/epoch, 2000-blk bootstrap guard, 14d unbond)")
+	mainnetMonetaryRaw := flag.String("mainnet-monetary", os.Getenv("PQPAY_MAINNET_MONETARY"), "set true/1 to enforce canonical 3s Mainnet 21M monetary policy (0.24971460 QTP/blk, 42,048,000-blk 4-year halving, 600-blk reward epochs)")
 	rewardEpochBlksRaw := flag.String("reward-epoch-blocks", os.Getenv("PQPAY_REWARD_EPOCH_BLOCKS"), "Phase 9.5 epoch-batched coinbase payout interval in blocks (0=legacy per-block, e.g. 60 testnet / 600 mainnet)")
 	rewardBatchActRaw := flag.String("reward-batch-activation-height", os.Getenv("PQPAY_REWARD_BATCH_ACTIVATION_HEIGHT"), "consensus block height at which Phase 9.5 epoch-batched coinbase rewards activate (default 1 when --reward-epoch-blocks > 1)")
 	maxBlockTxsRaw := flag.String("max-block-txs", os.Getenv("PQPAY_MAX_BLOCK_TXS"), "maximum shielded zk-STARK transactions per block for dynamic fee market (default 512)")
@@ -57,6 +58,7 @@ func main() {
 	torAll := strings.EqualFold(strings.TrimSpace(*torAllRaw), "true") || strings.TrimSpace(*torAllRaw) == "1"
 	requireBond := strings.EqualFold(strings.TrimSpace(*requireBondRaw), "true") || strings.TrimSpace(*requireBondRaw) == "1"
 	mainnetStaking := strings.EqualFold(strings.TrimSpace(*mainnetStakingRaw), "true") || strings.TrimSpace(*mainnetStakingRaw) == "1"
+	mainnetMonetary := strings.EqualFold(strings.TrimSpace(*mainnetMonetaryRaw), "true") || strings.TrimSpace(*mainnetMonetaryRaw) == "1"
 	archiveProofs := strings.EqualFold(strings.TrimSpace(*archiveProofsRaw), "true") || strings.TrimSpace(*archiveProofsRaw) == "1"
 	stakePol := staking.DefaultTestnetPolicy()
 	if mainnetStaking {
@@ -104,6 +106,9 @@ func main() {
 	}
 
 	policy := monetary.DevnetFullEconomicsPolicy()
+	if mainnetMonetary {
+		policy = monetary.MainnetPolicy()
+	}
 	if s := strings.TrimSpace(*rewardEpochBlksRaw); s != "" {
 		if v, err := strconv.ParseUint(s, 10, 64); err == nil && v > 1 {
 			policy.RewardBatchEpochBlocks = v

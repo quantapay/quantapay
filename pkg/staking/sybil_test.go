@@ -182,3 +182,79 @@ func TestEpochChurnLimitAndBootstrapGuard(t *testing.T) {
 		t.Fatalf("expected second-highest-stake (300 QTP) validator to activate at h=120")
 	}
 }
+
+func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
+	pol := DefaultMainnetPolicy()
+	if got := pol.EffectiveMinStakeAtomic(0); got != 250*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("Day-0 EffectiveMinStakeAtomic = %d, want 250 QTP", got)
+	}
+	if got := pol.EffectiveMinStakeAtomic(864_000); got != 3_500*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("Day-30 EffectiveMinStakeAtomic = %d, want 3500 QTP", got)
+	}
+	if got := pol.EffectiveMinStakeAtomic(MainnetMinStakeRampBlocks); got != 10_000*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("Day-90 EffectiveMinStakeAtomic = %d, want 10000 QTP", got)
+	}
+	// Overflow-safety check at huge height.
+	if got := pol.EffectiveMinStakeAtomic(^uint64(0)); got != 10_000*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("MaxUint64 EffectiveMinStakeAtomic = %d, want 10000 QTP", got)
+	}
+
+	// Genesis validator bootstrap weight uses Day-0 floor (250 * 10 = 2,500 QTP), not 100,000 QTP,
+	// so real Day-1 community validators can achieve >2/3 supermajority within Week 1-2!
+	genID, _ := pqcrypto.GenerateIdentity()
+	reg := NewRegistry(pol, []pqcrypto.Hash{consensus.ValidatorID(genID)})
+	if got := reg.TotalActiveStake(); got != 2_500*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("Mainnet Genesis validator initial weight = %d, want 2500 QTP", got)
+	}
+
+	// End-to-end on-chain zk-STARK bond enforcement across the progressive ramp:
+	// Mint 2 blocks of 500 QTP each so candidate holds clean notes >= 300 QTP for BondTx proving.
+	candID, _ := pqcrypto.GenerateIdentity()
+	valID := consensus.ValidatorID(candID)
+	w := zkpool.NewZKWallet(candID)
+	testPoolPol := monetary.Policy{
+		MaxSupply:       monetary.DefaultMaxSupply,
+		InitialReward:   500 * monetary.AtomicUnitsPerCoin,
+		HalvingInterval: 1_000,
+	}
+	pool := zkpool.NewZKPool(testPoolPol, nil)
+	for i := 0; i < 2; i++ {
+		if _, err := pool.ProduceBlock(candID, w.Address(), nil); err != nil {
+			t.Fatalf("produce block %d: %v", i, err)
+		}
+	}
+	if _, err := w.Scan(pool); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+
+	// 1. 200 QTP bond at Day 0 (h=100) MUST BE REJECTED (below 250 QTP floor).
+	lowBond, err := zkpool.CreateStakingBondTx(w, pool, valID, 200*monetary.AtomicUnitsPerCoin, 10_000)
+	if err != nil {
+		t.Fatalf("create 200 QTP bond: %v", err)
+	}
+	lowReq, _ := SignRegister(candID, "low-day0", "", "", 200*monetary.AtomicUnitsPerCoin)
+	lowReq.BondTx = lowBond
+	if _, err := reg.RegisterWithPool(lowReq, 100, pool); err == nil {
+		t.Fatal("expected 200 QTP bond to be rejected below Day-0 250 QTP floor")
+	}
+
+	// 2. 300 QTP bond at Day 90 (h=2,592,000) MUST BE REJECTED (below 10,000 QTP ceiling).
+	okBond, err := zkpool.CreateStakingBondTx(w, pool, valID, 300*monetary.AtomicUnitsPerCoin, 10_000)
+	if err != nil {
+		t.Fatalf("create 300 QTP bond: %v", err)
+	}
+	okReq, _ := SignRegister(candID, "day0-val", "", "", 300*monetary.AtomicUnitsPerCoin)
+	okReq.BondTx = okBond
+	if _, err := reg.RegisterWithPool(okReq, MainnetMinStakeRampBlocks, pool); err == nil {
+		t.Fatal("expected 300 QTP bond to be rejected at Day-90 10,000 QTP ceiling")
+	}
+
+	// 3. Same 300 QTP bond at Day 0 (h=100) MUST SUCCEED cleanly!
+	rec, err := reg.RegisterWithPool(okReq, 100, pool)
+	if err != nil {
+		t.Fatalf("expected 300 QTP Day-0 mainnet validator bond to succeed, got: %v", err)
+	}
+	if !rec.BondVerified || rec.StakeAtomic != 300*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("unexpected Day-0 validator record: %+v", rec)
+	}
+}

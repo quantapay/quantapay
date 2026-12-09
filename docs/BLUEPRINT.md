@@ -90,7 +90,8 @@ Deterministic, non-Turing-complete stack VM bounded strictly to `MaxGas = 10,000
 | :--- | :--- | :--- |
 | Hard Supply Cap | `21,000,000 QTP` (`2.1e15` atomic) | Hardcoded upper bound (`MaxSupply <= 21M`) |
 | Genesis Pre-mine | `0 QTP` (0%) | Strictly fair launch |
-| Block Time / Emission | `500 ms` target / ~88-year 4-year halving | Smooth geometric halving |
+| Block Time / Emission | `3 s` canonical (`0.24971460 QTP/blk`, `42,048,000` blks / 4 yrs, ~100-year 25-halving tail) | Smooth geometric halving (`--mainnet-monetary`) |
+| Mainnet Validator Bond | Day-0 `250 QTP` → Day-90 `10,000 QTP` progressive ramp (`2,592,000` blks) + `10 QTP` delegation | Supply-aligned entry + 14-day unbonding (`403,200` blks) |
 | Lifetime Supply Split (21M) | **`90%` Validators (`18.9M`) / `10%` Founder (`2.1M`)** | `FounderMaxTotal <= 10%` |
 | Years 0–4 (Epoch 0 · first 50% of supply) | `80%` Validator / `20%` Founder per block (`20% × 50% = 10%` total) | `FounderStreamEpochs <= 1` |
 | Year 4+ (Epoch 1+ · Forever) | `100%` Validators / `0%` Founder | Locked to 0% forever |
@@ -219,4 +220,4 @@ Stop `pqpayd`, copy `/var/lib/pqpay/{node.key,state.json}` + `/etc/pqpay/pqpayd.
 | **Phase 5** | Faucet, Social Vaults & Permissionless Staking ✅ | Rate-limited Testnet Faucet, `M-of-N` Timelocked Social Recovery Vaults with Owner Veto, permissionless `ML-DSA-65` validator staking & 50% equivocation slashing |
 | **Phase 6–6.5** | Unstoppable Cross-Chain Swaps & Hardening ✅ | NIST `SHA-256` HTLCs (`ETH`/`LUSD`/`DAI`/`USDC`/`USDT`/`BTC` BIP-199 P2WSH), Ephemeral Per-Swap EIP-1167 `CREATE2` Escrows, Pure-Go Tor v3 `.onion` P2P (`--tor-proxy`), Reproducible Releases, `deploy/hardened/` |
 | **Phase 7** | Independent Security Audit & Bug Bounty | Formal review of `pkg/stark` AIR/FRI soundness, `pkg/node/bft.go`, `contracts/evm/`, `pkg/p2p` DoS resistance, and public bug bounty |
-| **Phase 8** | Fair-Launch Mainnet Genesis | Public reproducible `genesis.json`, 0% pre-mine verification, 500ms mainnet monetary policy activation, independent community validator set |
+| **Phase 8** | Fair-Launch Mainnet Genesis | Public reproducible `genesis.json`, 0% pre-mine verification, canonical 3s mainnet monetary policy (`--mainnet-monetary`) + Day-0→90 progressive `MinStake`, independent community validator set |

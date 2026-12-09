@@ -42,21 +42,23 @@ type Policy struct {
 	RewardBatchActivationHeight uint64 // First block height >=1 at which epoch-batched payouts activate (0 defaults to 1 when RewardBatchEpochBlocks > 1)
 }
 
-// MainnetPolicy targets ~500ms blocks with 4-year halvings (~88-year emission curve
-// strictly capped at 21M PQP), 0% pre-mine, Zcash-style 20% Epoch-0 founders' stream (=10% total),
-// a Fee Smoothing Vault (20% immediate proposer tip + 80% smoothed at 0.05%/block),
-// and 600-block epoch-batched coinbase minting (eliminating ~99% of chain note bloat).
+// MainnetPolicy targets canonical 3-second blocks with exact 4-year halvings
+// (42,048,000 blocks/epoch = 1,460 days; ~100-year geometric emission tail across
+// 25 halvings strictly capped at 21,000,000 QTP), 0% Genesis pre-mine, Zcash-style
+// 20% Epoch-0 founders' stream (=10.00% lifetime cap, 0% forever from Year 4),
+// a zero-inflation Fee Smoothing Vault (20% immediate proposer tip + 80% smoothed
+// at 0.05%/block), and 600-block (~30 min) epoch-batched coinbase minting.
 func MainnetPolicy() Policy {
 	return Policy{
 		MaxSupply:                   DefaultMaxSupply,
-		InitialReward:               4_161_900, // 0.04161900 PQP per 500ms block (~22 halvings = ~88 years)
-		HalvingInterval:             252_288_000,
+		InitialReward:               24_971_460, // 0.24971460 QTP per 3s block (divisible by 5 -> exact 80/20 split, zero rounding dust; ~7,191.78 QTP/day in Epoch 0)
+		HalvingInterval:             42_048_000, // Exact 4.00 years (1,460 days * 28,800 blks/day); exact multiple of 600-blk reward & 200-blk staking epochs
 		FounderStreamEpochs:         1,
 		FounderShareBps:             DefaultFounderShareBps,
-		FounderMaxTotal:             DefaultMaxSupply / 10, // Strictly <= 2,100,000 PQP (10%)
+		FounderMaxTotal:             DefaultMaxSupply / 10, // Strictly <= 2,100,000 QTP (10%)
 		FeeImmediateBps:             2_000,                 // 20% immediate proposer incentive
 		FeeVaultReleaseBps:          5,                     // 0.05% smooth per-block vault release
-		RewardBatchEpochBlocks:      600,                   // 1 consolidated coinbase note per validator/founder per 600-block epoch
+		RewardBatchEpochBlocks:      600,                   // 1 consolidated coinbase note per validator/founder per 600-block (~30m) epoch
 		RewardBatchActivationHeight: 1,                     // Active from Mainnet Block #1 Genesis
 	}
 }

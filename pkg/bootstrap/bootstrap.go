@@ -76,8 +76,9 @@ type Result struct {
 	TorOnly          bool          `json:"tor_only"`
 	VisorEnabled     bool          `json:"visor_enabled"`
 	AutoUpgrade      bool          `json:"auto_upgrade"`
-	SyncOnlyUntilBond bool         `json:"sync_only_until_bond"`
-	MinStakeQTP      uint64        `json:"min_stake_qtp"`
+	SyncOnlyUntilBond    bool          `json:"sync_only_until_bond"`
+	MinStakeBootstrapQTP uint64        `json:"min_stake_bootstrap_qtp,omitempty"`
+	MinStakeQTP          uint64        `json:"min_stake_qtp"`
 	DataDir          string        `json:"data_dir"`
 	FilesWritten     []WrittenFile `json:"files_written"`
 	FirewallCommands [][]string    `json:"firewall_commands"`
@@ -397,6 +398,9 @@ func RenderNodeEnv(opts *Options, prof *NetworkProfile, rewardAddr, apiToken str
 	if strings.TrimSpace(opts.OraclePriceUSD) != "" {
 		b.WriteString(fmt.Sprintf("PQPAY_ORACLE_PRICE_USD=%s\n", strings.TrimSpace(opts.OraclePriceUSD)))
 	}
+	if prof.MainnetMonetary {
+		b.WriteString("PQPAY_MAINNET_MONETARY=true\n")
+	}
 	if prof.MainnetStaking {
 		b.WriteString("PQPAY_MAINNET_STAKING=true\n")
 	}
@@ -674,8 +678,9 @@ func Run(opts Options) (*Result, error) {
 		TorOnly:           opts.TorOnly,
 		VisorEnabled:      opts.EnableVisor,
 		AutoUpgrade:       opts.AutoUpgrade,
-		SyncOnlyUntilBond: true,
-		MinStakeQTP:       prof.MinStakeQTP,
+		SyncOnlyUntilBond:    true,
+		MinStakeBootstrapQTP: prof.MinStakeBootstrapQTP,
+		MinStakeQTP:          prof.MinStakeQTP,
 		DataDir:           targetDataDir,
 		FilesWritten:      written,
 		FirewallCommands:  fwCmds,

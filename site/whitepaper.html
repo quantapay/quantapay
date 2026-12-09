@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QuantaPay (QTP) Technical Whitepaper v1.2</title>
-  <meta name="description" content="QuantaPay (QTP) Technical Whitepaper v1.2: Post-Quantum Zero-Knowledge Private Digital Cash with Goldilocks zk-STARKs, 2-Phase ML-DSA-65 BFT, Ephemeral CREATE2 Atomic Swaps, Hard-Capped 21M Monetary Policy, and Forkless Bicameral Governance." />
+  <title>QuantaPay (QTP) Technical Whitepaper v1.4</title>
+  <meta name="description" content="QuantaPay (QTP) Technical Whitepaper v1.4: 128-bit Post-Quantum Goldilocks zk-STARK v4 Private Digital Cash, HotStuff Linear O(N) ML-DSA-65 BFT, Tor v3 .onion P2P, Ephemeral CREATE2 Atomic Swaps, 3s 21M Monetary Constitution, USD-Targeted Auto-Fees, and Zero-Custody L1 Subscriptions." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -108,24 +108,24 @@
 
 <div class="layout">
   <aside>
-    <div class="toc-title">Whitepaper v1.2</div>
+    <div class="toc-title">Whitepaper v1.4</div>
     <a href="#s1">1. Motivation &amp; Quantum Threat</a>
     <a href="#s2">2. Post-Quantum Cryptography</a>
-    <a href="#s3">3. Goldilocks zk-STARK Pool</a>
-    <a href="#s4">4. 2-Phase BFT, Staking &amp; Tor P2P</a>
-    <a href="#s5">5. Note-Predicate Contracts &amp; Vaults</a>
+    <a href="#s3">3. 128-Bit Goldilocks zk-STARK v4</a>
+    <a href="#s4">4. HotStuff O(N) BFT, Staking &amp; Tor</a>
+    <a href="#s5">5. Note-Predicates &amp; Commerce/Subs</a>
     <a href="#s6">6. Censorship-Resistant Atomic Swaps</a>
-    <a href="#s7">7. 21M Monetary Constitution</a>
+    <a href="#s7">7. 3s 21M Constitution &amp; Auto-Fees</a>
     <a href="#s8">8. Bicameral ZK Governance</a>
-    <a href="#s9">9. Benchmarks &amp; Reproducibility</a>
+    <a href="#s9">9. Benchmarks &amp; Independent Audit</a>
   </aside>
 
   <article>
-    <div class="meta">QUANTAPAY PROTOCOL SPECIFICATION · VERSION 1.2 · DECEMBER 2026</div>
+    <div class="meta">QUANTAPAY PROTOCOL SPECIFICATION · VERSION 1.4 · DECEMBER 2026</div>
     <h1>QuantaPay (QTP): Lightweight Post-Quantum Zero-Knowledge Digital Cash</h1>
 
     <div class="abstract">
-      <strong>Abstract.</strong> Existing cryptocurrencies force a painful trilemma between speed, privacy, and long-term quantum safety, while remaining vulnerable to centralized exchange delistings, contentious hard forks, and post-subsidy PoW security decay. We present <strong>QuantaPay (QTP)</strong>, a zero-dependency Go protocol integrating NIST-standardized post-quantum cryptography (FIPS 202/203/204), 100% mandatory hash-based Goldilocks zk-STARK shielded transactions with zero trusted setup, Dandelion++ and native Tor v3 <span class="mono">.onion</span> routing over hybrid PQ TLS 1.3, 2-phase rotating-leader <span class="mono">ML-DSA-65</span> BFT finality with permissionless staking and 50% slashing, deterministic Note-Predicate contracts with timelocked Social Recovery Vaults, censorship-resistant cross-chain atomic swaps (<span class="mono">ETH / LUSD / DAI / USDC / USDT / BTC</span>) backed by ephemeral per-swap EIP-1167 <span class="mono">CREATE2</span> escrows, a constitutionally enforced <strong>21,000,000 QTP</strong> hard cap with a zero-inflation Fee Smoothing Vault, and private quadratic governance capable of forkless runtime upgrades.
+      <strong>Abstract.</strong> Existing cryptocurrencies force a painful trilemma between speed, privacy, and long-term quantum safety, while remaining vulnerable to centralized exchange delistings, gas-fee spikes, contentious hard forks, and post-subsidy PoW security decay. We present <strong>QuantaPay (QTP)</strong>, a zero-dependency Go protocol integrating NIST-standardized post-quantum cryptography (FIPS 202/203/204), 100% mandatory 128-bit hash-based Goldilocks zk-STARK v4 shielded transactions (~82.6 KB proof, ~0.88 s in-browser WASM proving, zero trusted setup), Dandelion++ and native Tor v3 <span class="mono">.onion</span> routing over hybrid PQ TLS 1.3, HotStuff-style linear <span class="mono">O(N)</span> <span class="mono">ML-DSA-65</span> BFT finality with supply-aligned Day-0 progressive staking and 50% slashing, zero-custody Merchant POS / Viewing-Key webhooks / USD &amp; Yield-First L1 subscriptions, censorship-resistant cross-chain atomic swaps (<span class="mono">XMR / ZEC / ETH / LUSD / DAI / USDC / USDT / BTC</span>) backed by ephemeral per-swap EIP-1167 <span class="mono">CREATE2</span> escrows, a constitutionally enforced <strong>21,000,000 QTP</strong> 3-second monetary schedule with BFT TWAP USD-targeted auto-fees and a zero-inflation Fee Smoothing Vault, and private quadratic governance with zero-downtime autonomous rolling upgrades.
     </div>
 
     <h2 id="s1">1. Motivation &amp; The Harvest-Now-Decrypt-Later Threat</h2>
@@ -164,29 +164,30 @@
       Nullifier  = Poseidon(SpendKey, Commitment, LeafIndex)<br/>
       OwnerPK    = Poseidon(SpendKey)
     </div>
-    <h3>35-Constraint ShieldedAIR &amp; FRI Parameters</h3>
+    <h3>35-Constraint ShieldedAIR &amp; STARK v4 (128-Bit PQ Soundness)</h3>
     <ul>
-      <li><strong>Zero-Knowledge Soundness:</strong> 128-bit challenge sampling over <span class="mono">F_{p^2}</span>, DEEP-ALI out-of-domain evaluation, FRI blowup factor 16 (rate 1/4), 40 Merkle queries, and degree-44 random polynomial blinding.</li>
+      <li><strong>128-Bit Post-Quantum Zero-Knowledge Soundness:</strong> 128-bit challenge sampling over <span class="mono">F_{p^2}</span>, DEEP-ALI out-of-domain evaluation, <strong>4-to-1 FRI folding</strong> at rate <span class="mono">&rho; = 1/4</span> with <strong>56 Merkle queries</strong> (112 bits) + <strong>16-bit SHA3-256 Fiat-Shamir PoW grinding</strong> = <strong>128-bit conjectured PQ soundness</strong>, deduplicated batch Merkle multi-proofs (~82.6 KB single-tx proof, ~0.88 s browser WASM proving), and degree-44 random polynomial blinding.</li>
       <li><strong>In-Circuit Guarantees:</strong> Simultaneously proves 56-bit value non-negativity (blocking Goldilocks wraparound inflation), <span class="mono">OwnerPK</span> ownership, Merkle membership against a valid recent state anchor, exact <span class="mono">Nullifier</span> derivation, strict input/output value + fee conservation, and Fiat-Shamir Signature-of-Knowledge binding over <span class="mono">TxSigHash</span>.</li>
-      <li><strong>Block Proof Aggregation:</strong> Multi-transaction proofs share a single amortized FRI commitment, amortizing depth-32 proof overhead cleanly across bundled spends (181 KB single binary proof).</li>
+      <li><strong>512-Tx Parallel Execution, BlockAggAIR &amp; Witness Pruning:</strong> Multi-transaction blocks execute in parallel with shared <span class="mono">BlockAggAIR</span> FRI commitments (50.6 KB for 4 bundled txs) and segregated witness pruning, cutting steady-state disk growth without weakening full verification.</li>
     </ul>
 
-    <h2 id="s4">4. 2-Phase ML-DSA-65 BFT, Permissionless Staking &amp; Tor P2P</h2>
+    <h2 id="s4">4. HotStuff Linear O(N) BFT, Progressive Staking &amp; Tor P2P</h2>
     <ul>
-      <li><strong>Stake-Weighted 2-Phase BFT (<span class="mono">Prevote &rarr; 2/3 Bonded-Stake Polka &rarr; Commit QC</span>):</strong> Block proposers and <span class="mono">QuorumCert</span> thresholds weight strictly by bonded <span class="mono">QTP</span> stake (<span class="mono">&lceil;2S/3&rceil;</span>), so splitting stake across dozens of Sybil validators yields zero extra voting power. Strict 1-commit-per-height safety (<span class="mono">committedHeight[h]</span>) prevents forks while enabling rapid failover.</li>
-      <li><strong>On-Chain zk-STARK Bond Locking, Churn Limits &amp; 50% Slashing (<span class="mono">pkg/staking</span>):</strong> Mainnet validator registration requires a verified Goldilocks zk-STARK <span class="mono">BondTx</span> locking real <span class="mono">QTP</span> into the protocol's unspendable <span class="mono">StakingEscrowAddress</span>, bounded by per-epoch activation churn limits, a Day-1 bootstrap guard, a Top-64 stake auction, and automatic <strong>50% equivocation slashing</strong>.</li>
-      <li><strong>Native Tor v3 <span class="mono">.onion</span> P2P, Dandelion++ &amp; Per-Peer DoS Guard:</strong> A pure-Go RFC 1928 SOCKS5 dialer (<span class="mono">--tor-proxy</span> / <span class="mono">--tor-all</span>) lets validators peer over Tor v3 hidden services without exposing clearnet IPs. Transactions propagate via randomized Dandelion++ stem hops with per-peer token-bucket rate limits, invalid-STARK non-amplification, bounded concurrent STARK verification, and strike-based auto-banning.</li>
-      <li><strong>Paginated &amp; Verified Snapshot Fast-Sync:</strong> Peers synchronize over <span class="mono">X25519MLKEM768</span> TLS 1.3 using 50-block bounded pages. Joining nodes behind historical retention verify the tip block's 2/3 <span class="mono">ML-DSA-65</span> QuorumCert and deterministically rebuild the full Poseidon Merkle tree to prove <span class="mono">rebuiltRoot == tip.NewRoot</span> before streaming live blocks.</li>
+      <li><strong>HotStuff Linear <span class="mono">O(N)</span> Stake-Weighted BFT (<span class="mono">Prevote &rarr; Leader-Aggregated 2/3 QC</span>):</strong> Validators unicast <span class="mono">ML-DSA-65</span> votes to the rotating round leader (<span class="mono">O(N)</span> wire bandwidth instead of <span class="mono">O(N&sup2;)</span> gossip), which aggregates a compact <span class="mono">&lceil;2S/3&rceil;</span> stake-weighted <span class="mono">QuorumCert</span>. Binary framing, compact blocks, higher-round Polka unlock, and strict 1-commit-per-height safety prevent forks under 2-vs-2 network partitions while enabling rapid failover.</li>
+      <li><strong>Supply-Aligned Day-0 Progressive Mainnet Staking &amp; 50% Slashing (<span class="mono">pkg/staking</span>):</strong> Mainnet validator registration requires a verified Goldilocks zk-STARK <span class="mono">BondTx</span> locking real <span class="mono">QTP</span> into the unspendable <span class="mono">StakingEscrowAddress</span>. Under 0% pre-mine, the consensus-enforced minimum bond smoothly ramps linearly from <strong>250 QTP at Day 0</strong> up to the permanent <strong>10,000 QTP anti-Sybil ceiling at Day 90</strong> (<span class="mono">2,592,000</span> blocks) — keeping Day-1 external validator entry open (~1.5–2.5% of circulating validator rewards) while enforcing <strong>14-day unbonding</strong> (<span class="mono">403,200</span> blocks), per-epoch churn caps (<span class="mono">1/epoch</span>), a 2,000-block Day-1 bootstrap guard, <strong>10 QTP minimum delegated staking</strong>, Top-64 stake selection, and automatic <strong>50% equivocation slashing</strong>.</li>
+      <li><strong>Native Tor v3 <span class="mono">.onion</span> P2P, Safe Zero-Touch Bootstrap &amp; Autonomous Rolling Upgrades:</strong> Pure-Go RFC 1928 SOCKS5 peering (<span class="mono">--tor-proxy</span> / <span class="mono">--tor-all</span>) enables zero-inbound-port Tor-only validators alongside Dandelion++ stem routing and per-peer DoS shielding. Operators join via <span class="mono">pqpay init-validator</span> (local <span class="mono">0600</span> <span class="mono">flock</span>-protected <span class="mono">node.key</span>, cold <span class="mono">--reward-addr</span>, sync-only boot until on-chain <span class="mono">BondTx</span>) and stay synced via <span class="mono">pqpay-visor</span> (M-of-N <span class="mono">ML-DSA-87</span> signed manifests, Canary &rarr; deterministic rolling waves, 60s health auto-rollback, and operator <span class="mono">--auto-upgrade=false</span> veto).</li>
+      <li><strong>DiskKV Storage, Epoch-Batched Rewards &amp; Verified Snapshot Fast-Sync:</strong> LSM-style DiskKV with bounded hot-LRU cache keeps validator RAM constant regardless of chain length, while protocol-level epoch-batched coinbase payouts (600-block mainnet epochs) eliminate ~99% of empty-block note bloat. Joining nodes verify the tip <span class="mono">2/3 ML-DSA-65</span> QuorumCert and deterministically rebuild the full Poseidon Merkle root before streaming live blocks.</li>
     </ul>
 
-    <h2 id="s5">5. Deterministic Note-Predicate Contracts &amp; Social Vaults</h2>
+    <h2 id="s5">5. Note-Predicate Contracts, Merchant Commerce &amp; Zero-Custody Subscriptions</h2>
     <p>
-      To avoid the re-entrancy exploits, unbounded state bloat, and privacy leaks of global Turing-complete VMs, QuantaPay embeds a gas-bounded (<span class="mono">MaxGas = 10,000</span>) stack-based <strong>Note-Predicate VM</strong> directly on note spend conditions. Supported audited templates include:
+      To avoid the re-entrancy exploits, unbounded state bloat, and privacy leaks of global Turing-complete VMs, QuantaPay embeds a gas-bounded (<span class="mono">MaxGas = 10,000</span>) stack-based <strong>Note-Predicate VM</strong> plus lightweight commerce modules directly at L1:
     </p>
     <ul>
-      <li><strong>Timelocked Social Recovery Vaults (<span class="mono">pkg/vault</span>):</strong> <span class="mono">M-of-N</span> <span class="mono">ML-DSA-87</span> guardian recovery with a mandatory block-height delay during which the vault owner retains unilateral <strong>veto</strong> authority — paired with information-theoretic <strong>GF(256) Shamir Secret Sharing</strong> (<span class="mono">pkg/recovery</span>) so losing a device never loses funds.</li>
-      <li><strong>Cross-Chain SHA-256 HTLCs (<span class="mono">OpSHA256 = 0x31</span>):</strong> Trustless hash-time-locked spend predicates natively compatible with EVM <span class="mono">sha256()</span> (precompile <span class="mono">0x02</span>) and Bitcoin BIP-199 <span class="mono">OP_SHA256</span>.</li>
-      <li><strong>Timelocks, M-of-N Multisig, 2-of-3 Escrow &amp; Covenants:</strong> Block-height vesting, institutional treasury custody, mediated private commerce, and output spending-policy constraints.</li>
+      <li><strong>Timelocked Social Recovery Vaults (<span class="mono">pkg/vault</span>):</strong> <span class="mono">M-of-N</span> <span class="mono">ML-DSA-87</span> guardian recovery with a mandatory block-height delay during which the vault owner retains unilateral <strong>veto</strong> authority — paired with information-theoretic <strong>GF(256) Shamir Secret Sharing</strong> (<span class="mono">pkg/recovery</span>).</li>
+      <li><strong>Merchant POS, Short PQ QR &amp; Stripe-Compatible Viewing-Key Webhooks (<span class="mono">pkg/directory</span>, <span class="mono">pkg/scanserver</span>):</strong> Merchants publish short verifiable pointers (<span class="mono">qtp1s...</span> / <span class="mono">@handle</span>) verified locally against SHA3-256 checksums, accept instant stateless QR invoices, and run a self-hosted read-only Viewing Key (<span class="mono">qtpvk1...</span>) Light Scan Server emitting Stripe-compatible <strong>HMAC-SHA3-256</strong> payment webhooks with zero spend-key exposure.</li>
+      <li><strong>Native Zero-Custody USD &amp; Yield-First L1 Subscriptions (<span class="mono">pkg/subscription</span>):</strong> Subscribers authorize pull-capped recurring mandates (<span class="mono">ML-DSA-87</span>) funded from either shielded reserves or live staking yield (<span class="mono">YIELD_FIRST_FALLBACK</span> dual-bucket waterfall and strict <span class="mono">YIELD_ONLY</span> reserve isolation), with zero-debt deterministic grace periods (<span class="mono">ACTIVE &rarr; PAST_DUE &rarr; PAUSED</span>), runway telemetry, and unconditional 1-click cancellation.</li>
+      <li><strong>Cross-Chain SHA-256 HTLCs (<span class="mono">OpSHA256 = 0x31</span>) &amp; Ed25519 Checks (<span class="mono">OpEd25519PubCheck</span>):</strong> Trustless predicates compatible with EVM <span class="mono">sha256()</span>, Bitcoin BIP-199, Zcash P2SH, and Monero 2-of-2 split-key swaps.</li>
     </ul>
 
     <h2 id="s6">6. Censorship-Resistant Cross-Chain Atomic Swaps (Phase 6 &amp; 6.5)</h2>
@@ -199,14 +200,15 @@
       <li><strong>Strict Atomicity &amp; Zero Custody:</strong> Claiming on either chain reveals the exact 32-byte NIST <span class="mono">SHA-256</span> preimage needed to claim on the counterparty chain; if a counterparty disappears, asymmetric timelocks guarantee automatic full refund. Both browser swaps (via zero-dependency <span class="mono">window.ethereum</span> in <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">wallet.quantapay.org</a>) and CLI swaps (<span class="mono">pqpay swap</span>) execute with zero custody.</li>
     </ul>
 
-    <h2 id="s7">7. Hard-Capped 21M Monetary Policy &amp; Post-Cap PoS Security</h2>
+    <h2 id="s7">7. Canonical 3s 21M Monetary Constitution &amp; USD-Targeted Auto-Fees</h2>
     <p>
-      QuantaPay enforces an immutable supply ceiling of exactly <strong>21,000,000 QTP</strong> (<span class="mono">2,100,000,000,000,000</span> atomic units) with <strong>0% Genesis pre-mine</strong> and a smooth ~88-year, 4-year halving curve.
+      QuantaPay enforces an immutable supply ceiling of exactly <strong>21,000,000 QTP</strong> (<span class="mono">2,100,000,000,000,000</span> atomic units) with <strong>0% Genesis pre-mine</strong> on a canonical <strong>3-second mainnet block schedule</strong> (<span class="mono">0.24971460 QTP/block</span> initial reward, <span class="mono">42,048,000</span> blocks per exact 4-year halving epoch = 1,460 days; ~100-year emission tail across 25 halvings into the 2120s).
     </p>
     <ul>
-      <li><strong>Zcash-Style Streaming Founders' Reward (10% Lifetime Cap, 0% Pre-mine):</strong> Over the full 21,000,000 QTP supply, <strong>90% (18,900,000 QTP)</strong> goes to validators and <strong>10% (2,100,000 QTP)</strong> funds protocol development. Because Epoch 0 (Years 0–4) mints the first 50% of total supply (10,500,000 QTP), each Epoch-0 block splits <strong>80% to validators / 20% to the founder stream</strong> (<span class="mono">20% &times; 50% = 10%</span> of total supply). Starting at Epoch 1 (Year 4), the founder share locks permanently to <strong>0%</strong> (100% to validators forever).</li>
+      <li><strong>Zcash-Style Streaming Founders' Reward (10% Lifetime Cap, 0% Pre-mine):</strong> Over the full 21,000,000 QTP supply, <strong>90% (18,900,000 QTP)</strong> goes to validators and <strong>10% (2,100,000 QTP)</strong> funds protocol development. Because Epoch 0 (Years 0–4) mints the first 50% of total supply (10,500,000 QTP), each Epoch-0 block splits cleanly with zero atomic rounding dust: <strong>80% to validators</strong> (<span class="mono">0.19977168 QTP/blk</span> = ~5,753.42 QTP/day) / <strong>20% to the founder stream</strong> (<span class="mono">0.04994292 QTP/blk</span>). Starting at Epoch 1 (Year 4), the founder share locks permanently to <strong>0%</strong> (100% to validators forever).</li>
+      <li><strong>BFT 2/3 TWAP Oracle USD-Targeted Auto-MinTxFee (<span class="mono">pkg/oracle</span>):</strong> Fixed token-denominated fees break retail payments if QTP appreciates 100&times;. Active BFT validators reach 2/3 stake-weighted consensus on epoch median QTP/USD reference prices (with &plusmn;25% per-epoch circuit breakers and stale-feed freezes) to auto-adjust <span class="mono">MinTxFee</span> downward toward a ~$0.005 coffee-friendly target while never exceeding the constitutional fee ceiling — paired with EIP-1559 congestion pricing during bursts.</li>
       <li><strong>Zero-Inflation Fee Smoothing Vault:</strong> Every transaction fee splits deterministically: <strong>20%</strong> pays the block proposer immediately (preventing empty-block mining), while <strong>80%</strong> enters a protocol-level smoothing vault that releases <strong>0.05% per block</strong> on mainnet to validators. Total value is strictly conserved to the exact atomic unit — providing steady long-term security yield without perpetual tail inflation.</li>
-      <li><strong>Why Hard Cap + PoS BFT Avoids the PoW Security Cliff:</strong> Unlike Proof-of-Work chains that must burn continuous electricity (prompting tail-emission proposals when subsidies approach zero), QuantaPay validators run in ~15 MB RAM (~$5–$10/month) and derive security from <strong>bonded stake + 50% cryptographic slashing</strong>. Paired with the Fee Smoothing Vault and an 88-year emission tail into the 2100s, QuantaPay retains absolute 21M scarcity with zero PoW hashrate collapse risk.</li>
+      <li><strong>Why Hard Cap + PoS BFT Avoids the PoW Security Cliff:</strong> Unlike Proof-of-Work chains that must burn continuous electricity (prompting tail-emission proposals when subsidies approach zero), QuantaPay validators run in ~20–60 MB RAM (~$5–$10/month) and derive security from <strong>bonded stake + 50% cryptographic slashing</strong>. Paired with the Fee Smoothing Vault and a ~100-year emission tail into the 2120s, QuantaPay retains absolute 21M scarcity with zero PoW hashrate collapse risk.</li>
     </ul>
 
     <h2 id="s8">8. Bicameral ZK Democracy &amp; Forkless Runtime Upgrades</h2>
@@ -225,17 +227,18 @@
       <strong>Chamber 1</strong> executes private quadratic voting via a 2048-row depth-32 Goldilocks zk-STARK circuit proving <span class="mono">w&sup2; &le; v</span> (via a 56-bit range proof on <span class="mono">v &minus; w&sup2;</span>) against the proposal's historical snapshot Merkle root, using domain-separated <span class="mono">VoteNullifier</span>s completely disjoint from spend nullifiers. <strong>Chamber 2</strong> (a 1-person-1-vote ML-DSA-87 Citizen Veto Council) can veto harmful upgrades during the timelock window. Passed upgrades hot-swap the active runtime parameters and Crypto-Agility Registry automatically at <span class="mono">ActivationHeight</span> without halting or forking the chain.
     </p>
 
-    <h2 id="s9">9. Empirical Benchmarks, Reproducible Builds &amp; Live Verification</h2>
+    <h2 id="s9">9. Empirical Benchmarks, Reproducible Builds &amp; Independent Verification</h2>
     <table>
       <thead><tr><th>Workload / Guarantee</th><th>Measured Result</th><th>Environment</th></tr></thead>
       <tbody>
+        <tr><td>Single 128-bit Goldilocks zk-STARK v4 (Depth-32)</td><td class="mono">~887 ms browser WASM · 82.6 KB proof</td><td>4-to-1 FRI · 56 queries + 16-bit PoW</td></tr>
+        <tr><td>4-tx Aggregated <span class="mono">BlockAggAIR</span> STARK v4</td><td class="mono">50.6 KB proof · 512-tx parallel blocks</td><td>Shared FRI commitment + witness pruning</td></tr>
         <tr><td>Parallel Phase 1 UTXO Verification</td><td class="mono">23,068 TPS</td><td>24-core x86_64 Go 1.27</td></tr>
-        <tr><td>Single 1-in/2-out Depth-32 Goldilocks zk-STARK</td><td class="mono">~474 ms prove · ~9.2 ms verify · 181 KB</td><td>Pure Go (4.29B note capacity)</td></tr>
-        <tr><td>4-tx Aggregated Depth-32 Block STARK</td><td class="mono">2.07 s prove · ~29 ms verify</td><td>Shared FRI commitment</td></tr>
-        <tr><td>BFT Failover &amp; Race Verification</td><td class="mono">19/19 packages + 25/25 failover stress</td><td><span class="mono">go test -race</span></td></tr>
-        <tr><td>Deterministic Reproducible Releases</td><td class="mono">Bit-for-bit SHA-256 parity</td><td><span class="mono">-trimpath -buildvcs=false -buildid=</span></td></tr>
-        <tr><td>Air-Gapped Single-File Wallet</td><td class="mono">2.06 MB self-contained HTML + WASM</td><td>Works 100% offline with Wi-Fi off</td></tr>
-        <tr><td>Live 3-Validator Multi-Cloud BFT</td><td class="mono">OCI San Jose (&times;2) + GCP Oregon (&times;1)</td><td>X25519MLKEM768 · 2/3 ML-DSA-65 QC</td></tr>
+        <tr><td>Independent Second-Implementation Verifier</td><td class="mono">Pure Python stdlib (Barycentric Lagrange)</td><td><span class="mono">make audit-verify</span> (STARK v4 + 21M cap)</td></tr>
+        <tr><td>Race, Fuzzing &amp; BFT Chaos Verification</td><td class="mono">26/26 pkgs · 2.66M fuzz execs · 0 forks</td><td><span class="mono">go test -race</span> + 2v2 partition &amp; 20% loss</td></tr>
+        <tr><td>Deterministic Reproducible Releases</td><td class="mono">Bit-for-bit SHA-256 + ML-DSA-87 manifest</td><td><span class="mono">-trimpath -buildvcs=false -buildid=</span></td></tr>
+        <tr><td>Air-Gapped Single-File Wallet</td><td class="mono">2.70 MB self-contained HTML + WASM</td><td>Works 100% offline with Wi-Fi off</td></tr>
+        <tr><td>Live 4-Validator Multi-Cloud + Tor BFT</td><td class="mono">OCI (&times;2) + GCP (&times;1) + Tor-only (&times;1)</td><td>HotStuff O(N) · 3/4 ML-DSA-65 QC · <span class="mono">pqpay-visor</span></td></tr>
       </tbody>
     </table>
     <p style="font-size:13.5px;color:var(--muted);">

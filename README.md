@@ -2,9 +2,9 @@
 
 **Lightweight, Post-Quantum, Zero-Knowledge Private Digital Cash**
 
-[Website](https://quantapay.org) · [Web Wallet (WASM)](https://wallet.quantapay.org) · [Wallet Setup Guide](https://quantapay.org/wallet-guide.html) · [Technical Whitepaper v1.0](https://quantapay.org/whitepaper.html) · [Live Testnet Explorer](https://explorer.quantapay.org)
+[Website](https://quantapay.org) · [Web Wallet (WASM)](https://wallet.quantapay.org) · [Wallet Setup Guide](https://quantapay.org/wallet-guide.html) · [Technical Whitepaper v1.4](https://quantapay.org/whitepaper.html) · [Live Testnet Explorer](https://explorer.quantapay.org) · [Audit Scope](audit/SECURITY_AUDIT_SCOPE.md)
 
-QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineered from the transport socket up to zero-knowledge proofs to resist cryptographically relevant quantum computers (CRQCs) and "harvest-now, decrypt-later" adversaries — while keeping node footprints tiny (~2–15 MB RAM) and verification fast.
+QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineered from the transport socket up to zero-knowledge proofs to resist cryptographically relevant quantum computers (CRQCs) and "harvest-now, decrypt-later" adversaries — while keeping node footprints tiny (DiskKV bounded hot cache) and browser proving sub-second.
 
 > **Public Research Testnet Notice:** QuantaPay is currently an active open research testnet. Testnet `QTP` has zero monetary value. Independent third-party cryptographic and security audits will be completed prior to any mainnet launch.
 
@@ -13,14 +13,15 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineere
 ## Key Properties
 
 - **NIST Post-Quantum Cryptography**: Native **ML-DSA-87 / ML-DSA-65** (FIPS 204), **ML-KEM-1024** (FIPS 203), **SHA-3 / SHAKE** (FIPS 202), and hybrid **TLS 1.3 (`X25519MLKEM768` / `SecP384r1MLKEM1024`)** with channel-bound ML-DSA-87 mutual peer authentication.
-- **Transparent Goldilocks zk-STARKs (Zero Trusted Setup, Depth-32 / 4.29B Notes)**: Pure-Go hash-based zk-STARK engine over the Goldilocks prime field ($p = 2^{64} - 2^{32} + 1$) with $\mathbb{F}_{p^2}$ 128-bit DEEP-ALI + FRI soundness and depth-32 Poseidon Merkle trees (`4,294,967,296` shielded note capacity). Hides amounts, senders, and spent leaf indices on-chain (~475 ms prove / ~9.2 ms verify / 181 KB single binary proof).
-- **Network Untraceability & P2P DoS Hardening**: **Dandelion++** stem/fluff transaction routing with stem-cycle protection resists IP-to-tx correlation, per-peer token-bucket rate limiting + invalid-STARK non-amplification + strike-based auto-banning defend validators against STARK CPU floods, and 1-byte **ViewTag** fast-rejection accelerates ML-KEM-1024 stealth scanning by 256× (`qtpzk1...` shielded addresses).
-- **Hard-Capped 21M Monetary Constitution**:
+- **128-Bit Transparent Goldilocks zk-STARK v4 (Zero Trusted Setup, Depth-32 / 4.29B Notes)**: Pure-Go hash-based zk-STARK v4 over the Goldilocks prime field ($p = 2^{64} - 2^{32} + 1$) with $\mathbb{F}_{p^2}$ DEEP-ALI, **4-to-1 FRI folding** ($\rho = 1/4$, **56 queries = 112 bits + 16-bit SHA3-256 PoW = 128-bit PQ soundness**), deduplicated batch Merkle proofs (**82.6 KB** single-tx proof, **~0.88 s** browser WASM proving), **512-tx parallel block execution + `BlockAggAIR` (50.6 KB / 4 txs) + witness pruning**, and an **independent pure-Python stdlib verifier** (`make audit-verify`).
+- **Network Untraceability & Zero-Port Tor Validators**: Native pure-Go RFC 1928 **Tor SOCKS5** peering (`--tor-proxy` / `--tor-all`), **Dandelion++** stem/fluff transaction routing, per-peer token-bucket DoS shielding with invalid-STARK auto-banning, and 1-byte **ViewTag** 256× fast stealth scanning (`qtpzk1...`).
+- **Canonical 3-Second 21M Monetary Constitution & USD-Targeted Auto-Fees**:
   - **21,000,000 QTP** immutable supply cap (`10^8` atomic units per QTP) and **0% Genesis pre-mine**.
-  - ~88-year smooth 4-year halving emission schedule.
-  - **Zcash-Style Streaming Founders' Reward (90% / 10% Lifetime Split)**: Across all `21,000,000 QTP`, **90% (`18.9M QTP`)** goes to validators and **10% (`2.1M QTP`)** funds protocol development. Because Epoch 0 (Years 0–4) mints the first 50% of total supply, each Epoch-0 block splits **80% validators / 20% founder** (`20% × 50% = 10%` of total supply), then locks permanently to **100% validators / 0% founder** from Epoch 1 (Year 4) onward.
-  - **Zero-Inflation Fee Smoothing Vault**: Transaction fees split **20%** immediate proposer tip + **80%** smoothed vault releasing `0.05%/block` (mainnet) to sustain predictable validator yield after subsidies fade.
-- **Multi-Validator Stake-Weighted 2-Phase ML-DSA-65 BFT, Delegated Staking & Fast-Sync**: Tendermint-style 2-phase Prevote/Polka-Lock/Commit BFT with `ceil(2S/3)` bonded-stake ML-DSA-65 Quorum Certificates, higher-round Polka unlock, real Goldilocks zk-STARK `BondTx` locking into unspendable `StakingEscrowAddress`, **everyday Delegated Staking (`min 10 QTP`)** under active validators with configurable commission, O(1) per-block pro-rata yield accrual, and shared **50% Byzantine equivocation slashing**, plus epoch churn caps and **Verified State Snapshot Fast-Sync**.
+  - **Canonical 3s Mainnet Schedule**: `0.24971460 QTP/block` (`24,971,460` atomic, zero rounding dust on 80/20 split), `42,048,000` blocks per exact 4-year halving epoch (1,460 days), ~100-year emission tail across 25 halvings (`--mainnet-monetary`).
+  - **Zcash-Style Streaming Founders' Reward (90% / 10% Lifetime Split)**: Across all `21,000,000 QTP`, **90% (`18.9M QTP`)** goes to validators and **10% (`2.1M QTP`)** funds protocol development (Epoch-0 80/20 split → locked permanently to **100% validators / 0% founder** from Epoch 1 / Year 4 onward).
+  - **BFT 2/3 TWAP Oracle USD-Targeted Auto-MinTxFee + Zero-Inflation Fee Smoothing Vault**: Active BFT validators reach 2/3 stake-weighted consensus on QTP/USD prices (±25% circuit breakers, stale-feed freeze) to auto-scale `MinTxFee` toward ~$0.005 even if QTP appreciates 100×, paired with EIP-1559 burst fees and a zero-inflation vault (`20%` immediate proposer tip + `80%` smoothed at `0.05%/blk`).
+- **HotStuff Linear O(N) ML-DSA-65 BFT, Progressive Staking, DiskKV & Autonomous Upgrades**: Leader-aggregated `O(N)` BFT (`ceil(2S/3)` bonded-stake ML-DSA-65 QC), real Goldilocks zk-STARK `BondTx`, **Day-0 → Day-90 progressive Mainnet validator bond (`250 QTP → 10,000 QTP`)**, **10 QTP delegated staking**, 14-day unbonding (`403,200` blocks), 50% slashing, LSM **DiskKV** + 600-block epoch-batched rewards, Safe Zero-Touch **`pqpay init-validator`** (zero `curl | bash`, local `flock` `0600` key, cold `--reward-addr`, `FROM scratch` Docker), and **`pqpay-visor`** zero-downtime Canary/Rolling upgrades with 60s health auto-rollback.
+- **Merchant POS, Stripe-Compatible Viewing-Key Webhooks & Native Zero-Custody L1 Subscriptions**: Short verifiable PQ QR (`qtp1s` / `@handle`), stateless invoices, read-only Viewing Key (`qtpvk1...`) Turbo Light Scan Server (`pqpay scan-server`) emitting Stripe-compatible **HMAC-SHA3-256** webhooks, and zero-custody USD / `YIELD_FIRST_FALLBACK` / `YIELD_ONLY` L1 subscriptions with zero-debt grace periods and unconditional 1-click cancel.
 - **Unstoppable Cross-Chain `QTP ⇄ XMR / ZEC / ETH / LUSD / DAI / USDC / USDT / BTC` Atomic Swaps & P2P Orderbook (Zero CEX, Zero Bridge, Zero KYC)**: Native double-sided private **Monero (XMR)** 2-of-2 split-key Cancel/Refund-Reveal/Punish swaps (`OpEd25519PubCheck`), **Zcash (ZEC)** P2SH `t3...` BIP-199 HTLCs, **NIST SHA-256** (`OpSHA256 = 0x31`) HTLCs, **EIP-1167 per-swap `CREATE2` ephemeral escrows** ([QuantaPayEphemeralEscrow.sol](contracts/evm/QuantaPayEphemeralEscrow.sol)), Bitcoin BIP-199 P2WSH, plus an **ML-DSA-87 signed P2P Swap Orderbook** (`/api/swaps/offers`) and automated 24/7 liquidity bot (`pqpay swap maker`) — integrated directly inside `wallet.quantapay.org`.
 - **Zero-Custody WASM Web Wallet, Timelocked Social Recovery Vaults & Testnet Faucet**: 100% client-side Go-WebAssembly wallet ([wallet.quantapay.org](https://wallet.quantapay.org)) + single-file air-gapped offline HTML + standalone CLI (`pqpay wallet|faucet|vault|validator|swap`). Features AES-256-GCM local vault encryption (310k PBKDF2), deterministic 24-word phrases, **information-theoretically quantum-safe `M-of-N` GF(256) Shamir Secret Sharing**, **Post-Quantum Timelocked Social Recovery Vaults (`pkg/vault` + `pkg/contracts` VM)** with owner cancel veto, and an opt-in rate-limited **Testnet Faucet** (`POST /api/faucet`).
 - **Private Note-Predicate Smart Contracts**: Gas-bounded (`MaxGas = 10,000`) deterministic VM supporting Timelocks, M-of-N ML-DSA Multisig, SHA-3 HTLC Atomic Swaps, 2-of-3 Mediated Escrow, Covenant Vaults, and hard-capped confidential tokens.
@@ -63,38 +64,35 @@ Active public PQ TLS 1.3 (`X25519MLKEM768`) seed nodes:
 | `seed2.quantapay.org` | `9000` | Oracle Cloud (US San Jose) | Sync Relay |
 | `seed3.quantapay.org` | `9000` | Google Cloud (US Oregon) | Cross-Cloud Sync Relay |
 
-### Quickstart (Requires Go 1.27+, zero external dependencies)
+### Quickstart (3-Minute Safe Zero-Touch Validator or Independent Audit)
 
 ```bash
-# 1. Build both binaries
-go build -trimpath -ldflags="-s -w" -o pqpay  ./cmd/pqpay
-go build -trimpath -ldflags="-s -w" -o pqpayd ./cmd/pqpayd
+# Option 1: Safe Zero-Touch Validator Bootstrap (no curl|bash; sync-only until on-chain BondTx)
+# Download SHA-256 verified release binaries from GitHub Releases, then run:
+sudo pqpay init-validator --network testnet --moniker my-validator \
+  --reward-addr qtpzk1... --tor --apply
+pqpay init-validator --check --rpc http://127.0.0.1:8080
 
-# 2. Create a Standalone Self-Custody Cold Wallet + Quantum-Safe 2-of-3 Shamir Backup
+# Option 2: Build deterministically from source (Go 1.27+, zero external deps)
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpay  ./cmd/pqpay
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpayd ./cmd/pqpayd
 ./pqpay wallet init --file=my-wallet.json
 ./pqpay wallet split --file=my-wallet.json --threshold=2 --shares=3
-./pqpay wallet balance --file=my-wallet.json
-
-# 3. Build the 100% Client-Side WASM Web Wallet + Single-File Offline HTML
 ./scripts/build-wallet-web.sh
-
-# 4. Sync with the live multi-cloud testnet over PQ TLS 1.3
-./pqpayd \
-  --data-dir=./pqpay-data \
-  --p2p-listen=0.0.0.0:9000 \
-  --rpc-listen=127.0.0.1:8080 \
-  --peers=seed1.quantapay.org:9000,seed2.quantapay.org:9000,seed3.quantapay.org:9000
 ```
 
 Open `http://127.0.0.1:8080` locally to inspect your synced node, or view the live public explorer at https://explorer.quantapay.org.
 
 ---
 
-## Running Tests & Demos
+## Independent Verification, Tests & Demos
 
 ```bash
-# Full race-checked unit, adversarial, and multi-node integration suite (19 packages)
-go test -race -count=1 ./...
+# 1-command pre-audit gate: independent Python STARK v4 & 21M supply verifier + BFT chaos + 26-pkg -race
+make audit-verify
+
+# Full race-checked unit, adversarial, and multi-node integration suite (26 packages)
+GOMAXPROCS=2 go test -race -count=1 ./...
 
 # Interactive protocol demos & benchmarks
 go run ./cmd/pqpay devnet --validators=5 --txs=15   # 5-validator PQ TLS 1.3 Snowman devnet
@@ -120,7 +118,11 @@ go run ./cmd/pqpay bench --batch=200                # Parallel PQ UTXO verificat
 | `pkg/stark` | Pure-Go Goldilocks $\mathbb{F}_p$/$\mathbb{F}_{p^2}$ DEEP-ALI + FRI zk-STARK engine, Poseidon-Goldilocks, Shielded Tx AIR, Block Aggregator, Quadratic Vote AIR, binary codec |
 | `pkg/zkpool` | Full zero-knowledge shielded pool, replicable `ZKBlock`s, historical Merkle snapshots, verified snapshot fast-sync |
 | `pkg/merkle` | Depth-32 SHA3-256 commitment tree with stateless inclusion proofs |
-| `pkg/monetary` | Immutable 21M hard cap, ~88-year halving curve, Zcash Epoch-0 80/20 founder stream, Fee Smoothing Vault |
+| `pkg/monetary` | Immutable 21M hard cap, canonical 3s ~100-year halving curve (`0.24971460 QTP/blk`, `42,048,000` blks/4yr), Zcash Epoch-0 80/20 founder stream, Fee Smoothing Vault |
+| `pkg/oracle`, `pkg/qusd` | BFT 2/3 TWAP QTP/USD oracle (±25% circuit breaker, USD-targeted auto-`MinTxFee`) + Stage-1 P2P & Stage-2 qUSD design |
+| `pkg/directory`, `pkg/scanserver`, `pkg/subscription` | Short PQ QR (`qtp1s`/`@handle`), read-only Viewing-Key (`qtpvk1...`) Stripe-compatible HMAC webhook scan server, native zero-custody USD/Yield L1 subscriptions |
+| `pkg/visor`, `pkg/bootstrap` | Zero-downtime Canary/Rolling upgrade orchestrator (`pqpay-visor`) & Safe Zero-Touch `pqpay init-validator` bootstrapper |
+| `audit/verifier_py/` | Independent zero-dependency Python stdlib STARK v4 (Barycentric Lagrange) & 21M supply verifier (`make audit-verify`) |
 | `pkg/contracts` | Gas-bounded deterministic Note-Predicate VM + Timelock, MultiSig, HTLC, Escrow, Covenant Vault |
 | `pkg/ledger` | Parallel shielded UTXO + Note-Predicate verification, per-asset conservation, custom token caps |
 | `pkg/consensus` | Snowman metastable PoS (`k`/`alpha`/`beta`), ML-DSA-65 voting, Byzantine equivocation slashing |
