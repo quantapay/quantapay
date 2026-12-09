@@ -474,6 +474,31 @@ func (w *ZKWallet) Balance() uint64 {
 	return sum
 }
 
+// Zeroize overwrites in-memory spend keys, note secrets, and underlying PQ identity material.
+func (w *ZKWallet) Zeroize() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.spendKey = stark.Digest{}
+	w.ownerPK = stark.Digest{}
+	for k, n := range w.notes {
+		if n != nil {
+			n.Value = 0
+			n.Blinding = [2]stark.Elem{}
+			clear(n.Memo)
+			n.Memo = nil
+		}
+		delete(w.notes, k)
+	}
+	w.scannedLeaf = 0
+	if w.identity != nil {
+		w.identity.Zeroize()
+		w.identity = nil
+	}
+}
+
 // CreateZKPayment constructs a fully zero-knowledge post-quantum payment transaction
 // proving ownership, Merkle membership, 56-bit value range checks, and balance conservation
 // via a transparent Goldilocks zk-STARK without leaking amounts or spent leaf indices!
@@ -718,6 +743,7 @@ type ZKBlock struct {
 	ValOutput           *ZKOutputRecord             `json:"val_output,omitempty"`
 	FounderOutput       *ZKOutputRecord             `json:"founder_output,omitempty"`
 	Txs                 []*ZKTransaction            `json:"txs,omitempty"`
+	StateOps            []StateOp                   `json:"state_ops,omitempty"`
 	ProposerPKHash      pqcrypto.Hash               `json:"proposer_pk_hash"`
 	ProposerSig         *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
 	QuorumCert          []*ZKVote                   `json:"quorum_cert,omitempty"`
@@ -769,6 +795,10 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 	}
 	for i := range txHashes {
 		parts = append(parts, txHashes[i][:])
+	}
+	for i := range b.StateOps {
+		id := b.StateOps[i].OpID()
+		parts = append(parts, id[:])
 	}
 	return pqcrypto.HashDomain("pqpay.zkblock.v2", parts...)
 }
@@ -890,6 +920,7 @@ type ZKPool struct {
 	pendingValRewards    map[pqcrypto.Hash]uint64
 	lastValPayoutEpoch   map[pqcrypto.Hash]uint64
 	pendingFounderReward uint64
+	wsCheckpoints        map[uint64]stark.Digest
 	founderAddr          *ZKAddress
 }
 
@@ -904,6 +935,7 @@ func NewZKPool(policy monetary.Policy, founderAddr *ZKAddress) *ZKPool {
 		anchorSet:          make(map[stark.Digest]struct{}, AnchorWindow),
 		pendingValRewards:  make(map[pqcrypto.Hash]uint64),
 		lastValPayoutEpoch: make(map[pqcrypto.Hash]uint64),
+		wsCheckpoints:      make(map[uint64]stark.Digest),
 		founderAddr:        founderAddr,
 	}
 	p.recordAnchorLocked(tree.Root())
@@ -1405,8 +1437,36 @@ func (p *ZKPool) BlocksSince(afterHeight uint64) []*ZKBlock {
 // BuildCandidateBlock constructs and ML-DSA-65 signs a candidate ZKBlock for multi-validator
 // BFT consensus WITHOUT mutating live pool state. Commit it via ApplyReplicatedBlock once quorum is reached.
 func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, round uint64) (*ZKBlock, error) {
+	return p.BuildCandidateBlockWithOps(proposer, validatorAddr, candidates, nil, round)
+}
+
+// BuildCandidateBlockWithOps constructs a signed candidate ZKBlock carrying both shielded ZKTransactions
+// and consensus-replicated StateOps (e.g., permissionless staking registrations/delegations).
+func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, stateOps []StateOp, round uint64) (*ZKBlock, error) {
 	if proposer == nil || validatorAddr == nil {
 		return nil, errors.New("proposer identity and validator ZKAddress required")
+	}
+	var acceptedOps []StateOp
+	if len(stateOps) > 0 {
+		limit := len(stateOps)
+		if limit > MaxStateOpsPerBlock {
+			limit = MaxStateOpsPerBlock
+		}
+		seenOp := make(map[pqcrypto.Hash]struct{}, limit)
+		for _, op := range stateOps {
+			if len(acceptedOps) >= limit {
+				break
+			}
+			if err := op.ValidateBasic(); err != nil {
+				continue
+			}
+			oid := op.OpID()
+			if _, dup := seenOp[oid]; dup {
+				continue
+			}
+			seenOp[oid] = struct{}{}
+			acceptedOps = append(acceptedOps, StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)})
+		}
 	}
 
 	p.mu.RLock()
@@ -1534,6 +1594,7 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 		ValOutput:           valRec,
 		FounderOutput:       fndRec,
 		Txs:                 accepted,
+		StateOps:            acceptedOps,
 		ProposerPKHash:      proposerPKHash,
 	}
 	hd := blk.HeaderDigest()
@@ -1549,6 +1610,14 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
+	}
+	if len(b.StateOps) > MaxStateOpsPerBlock {
+		return fmt.Errorf("candidate block carries %d state ops (max %d)", len(b.StateOps), MaxStateOpsPerBlock)
+	}
+	for i, op := range b.StateOps {
+		if err := op.ValidateBasic(); err != nil {
+			return fmt.Errorf("candidate state op %d invalid: %w", i, err)
+		}
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -1611,13 +1680,43 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	if sim.Root() != b.NewRoot {
 		return fmt.Errorf("candidate Poseidon root mismatch: got %s, want %s", sim.Root().Short(), b.NewRoot.Short())
 	}
+	if err := p.verifyWeakSubjectivityBlockLocked(b.Height, b.NewRoot); err != nil {
+		return err
+	}
 	return nil
 }
 
 // ProduceBlock builds, ML-DSA-65 signs, and commits the next replicable ZKBlock.
 func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction) (*ZKBlock, error) {
+	return p.ProduceBlockWithOps(proposer, validatorAddr, candidates, nil)
+}
+
+// ProduceBlockWithOps builds, signs, and commits a ZKBlock carrying optional consensus StateOps.
+func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, stateOps []StateOp) (*ZKBlock, error) {
 	if proposer == nil || validatorAddr == nil {
 		return nil, errors.New("proposer identity and validator ZKAddress required")
+	}
+	var acceptedOps []StateOp
+	if len(stateOps) > 0 {
+		limit := len(stateOps)
+		if limit > MaxStateOpsPerBlock {
+			limit = MaxStateOpsPerBlock
+		}
+		seenOp := make(map[pqcrypto.Hash]struct{}, limit)
+		for _, op := range stateOps {
+			if len(acceptedOps) >= limit {
+				break
+			}
+			if err := op.ValidateBasic(); err != nil {
+				continue
+			}
+			oid := op.OpID()
+			if _, dup := seenOp[oid]; dup {
+				continue
+			}
+			seenOp[oid] = struct{}{}
+			acceptedOps = append(acceptedOps, StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)})
+		}
 	}
 
 	p.mu.Lock()
@@ -1764,6 +1863,7 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		ValOutput:           valRec,
 		FounderOutput:       fndRec,
 		Txs:                 accepted,
+		StateOps:            acceptedOps,
 		ProposerPKHash:      proposerPKHash,
 	}
 	hd := blk.HeaderDigest()
@@ -1780,6 +1880,14 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
+	}
+	if len(b.StateOps) > MaxStateOpsPerBlock {
+		return fmt.Errorf("replicated block carries %d state ops (max %d)", len(b.StateOps), MaxStateOpsPerBlock)
+	}
+	for i, op := range b.StateOps {
+		if err := op.ValidateBasic(); err != nil {
+			return fmt.Errorf("replicated block state op %d invalid: %w", i, err)
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1849,6 +1957,9 @@ func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 	if sim.Root() != b.NewRoot {
 		return fmt.Errorf("replicated block Poseidon root mismatch: got %s, want %s",
 			sim.Root().Short(), b.NewRoot.Short())
+	}
+	if err := p.verifyWeakSubjectivityBlockLocked(b.Height, b.NewRoot); err != nil {
+		return err
 	}
 
 	// Commit atomically.
@@ -2011,6 +2122,9 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot) error {
 	defer p.mu.Unlock()
 	if snap.Height <= p.height {
 		return nil
+	}
+	if err := p.verifyWeakSubjectivitySnapshotLocked(snap); err != nil {
+		return err
 	}
 	rebuilt, err := RestoreFromSnapshot(p.policy, p.founderAddr, snap)
 	if err != nil {

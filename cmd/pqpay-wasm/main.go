@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall/js"
@@ -45,9 +46,11 @@ func parseSeedHex(s string) ([32]byte, error) {
 	var seed [32]byte
 	raw, err := hex.DecodeString(strings.TrimSpace(s))
 	if err != nil || len(raw) != 32 {
+		clear(raw)
 		return seed, errors.New("seed must be 64 hexadecimal characters (32 bytes)")
 	}
 	copy(seed[:], raw)
+	clear(raw)
 	return seed, nil
 }
 
@@ -56,6 +59,24 @@ var (
 	cachedID      *pqcrypto.Identity
 	cachedWallet  *zkpool.ZKWallet
 )
+
+func zeroizeCachedSecrets() {
+	cachedSeedHex = ""
+	if cachedWallet != nil {
+		cachedWallet.Zeroize()
+		cachedWallet = nil
+	}
+	if cachedID != nil {
+		cachedID.Zeroize()
+		cachedID = nil
+	}
+	runtime.GC()
+}
+
+func jsZeroizeMemory(_ js.Value, _ []js.Value) any {
+	zeroizeCachedSecrets()
+	return jsonOK(map[string]any{"zeroized": true})
+}
 
 func deriveFromSeedHex(s string) (*pqcrypto.Identity, error) {
 	trimmed := strings.TrimSpace(s)
@@ -66,10 +87,12 @@ func deriveFromSeedHex(s string) (*pqcrypto.Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(seed[:])
 	id, err := pqcrypto.DeriveIdentityFromSeed(seed)
 	if err != nil {
 		return nil, err
 	}
+	zeroizeCachedSecrets()
 	cachedSeedHex = trimmed
 	cachedID = id
 	cachedWallet = zkpool.NewZKWallet(id)
@@ -1021,7 +1044,8 @@ func jsSignCancelOffer(_ js.Value, args []js.Value) any {
 
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.10.0-pq-128bit-disclosure-light")
+	api.Set("version", "0.11.4-pq-128bit-hardened")
+	api.Set("zeroizeMemory", js.FuncOf(jsZeroizeMemory))
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))
 	api.Set("importMnemonic", js.FuncOf(jsImportMnemonic))

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/zkpool"
 )
 
 const (
@@ -182,6 +183,8 @@ func payloadLimitFor(msgType MsgType) int {
 		return MaxSyncReqPayloadBytes
 	case MsgZKBlockTxReq:
 		return MaxCompactTxReqBytes
+	case MsgStateOp:
+		return zkpool.MaxStateOpPayloadBytes + 1024
 	case MsgZKSyncSnapshotChunk:
 		return MaxSnapshotChunkPayloadBytes
 	default:

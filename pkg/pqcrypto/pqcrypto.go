@@ -185,12 +185,25 @@ type Identity struct {
 	SpendPKHash  Hash                        // SHA3-256(SpendPK)
 }
 
+// Zeroize overwrites all secret key byte buffers in RAM (best-effort Go memory hygiene on wallet lock).
+func (id *Identity) Zeroize() {
+	if id == nil {
+		return
+	}
+	clear(id.Seed[:])
+	clear(id.NullifierKey[:])
+	id.SpendKey = nil
+	id.ConsensusKey = nil
+	id.ViewKey = nil
+}
+
 // GenerateIdentity creates a fresh cryptographically random post-quantum identity.
 func GenerateIdentity() (*Identity, error) {
 	var seed [32]byte
 	if _, err := rand.Read(seed[:]); err != nil {
 		return nil, fmt.Errorf("generate seed: %w", err)
 	}
+	defer clear(seed[:])
 	return DeriveIdentityFromSeed(seed)
 }
 
@@ -200,6 +213,7 @@ func DeriveIdentityFromSeed(seed [32]byte) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("derive spend seed: %w", err)
 	}
+	defer clear(spendSeed)
 	spendKey, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), spendSeed)
 	if err != nil {
 		return nil, fmt.Errorf("init ML-DSA-87 spend key: %w", err)
@@ -209,6 +223,7 @@ func DeriveIdentityFromSeed(seed [32]byte) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("derive consensus seed: %w", err)
 	}
+	defer clear(consSeed)
 	consKey, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), consSeed)
 	if err != nil {
 		return nil, fmt.Errorf("init ML-DSA-65 consensus key: %w", err)
@@ -218,6 +233,7 @@ func DeriveIdentityFromSeed(seed [32]byte) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("derive view seed: %w", err)
 	}
+	defer clear(kemSeed)
 	viewKey, err := mlkem.NewDecapsulationKey1024(kemSeed)
 	if err != nil {
 		return nil, fmt.Errorf("init ML-KEM-1024 view key: %w", err)
@@ -227,6 +243,7 @@ func DeriveIdentityFromSeed(seed [32]byte) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("derive nullifier key: %w", err)
 	}
+	defer clear(nfSlice)
 	var nfKey [32]byte
 	copy(nfKey[:], nfSlice)
 

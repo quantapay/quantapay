@@ -63,6 +63,7 @@ const (
 	MsgZKCompactBlock      MsgType = 15
 	MsgZKBlockTxReq        MsgType = 16
 	MsgZKBlockTxResp       MsgType = 17
+	MsgStateOp             MsgType = 18
 )
 
 // ZKSyncRequest asks a peer for finalized ZKBlocks strictly above AfterHeight.
@@ -112,6 +113,9 @@ type Handlers struct {
 	OnZKSyncSnapshot    func(snap *zkpool.PoolSnapshot)
 	OnZKProposal        func(b *zkpool.ZKBlock)
 	OnZKVote            func(v *zkpool.ZKVote)
+	// OnStateOp validates & admits an ML-DSA-signed consensus state op (e.g., staking registration/delegation).
+	// Return true to relay across the PQ TLS 1.3 mesh.
+	OnStateOp           func(op zkpool.StateOp) bool
 }
 
 type peerConn struct {
@@ -197,6 +201,7 @@ type Node struct {
 	seenBlocks    map[pqcrypto.Hash]struct{}
 	seenProposals map[pqcrypto.Hash]struct{}
 	seenVotes     map[pqcrypto.Hash]struct{}
+	seenStateOps  map[pqcrypto.Hash]struct{}
 	stemPeerID    pqcrypto.Hash
 	stemProbPct   int // 0..100 probability of continuing stem phase
 	socks5Proxy   string
@@ -254,6 +259,7 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		seenBlocks:    make(map[pqcrypto.Hash]struct{}),
 		seenProposals: make(map[pqcrypto.Hash]struct{}),
 		seenVotes:     make(map[pqcrypto.Hash]struct{}),
+		seenStateOps:  make(map[pqcrypto.Hash]struct{}),
 		stemProbPct:  75,
 		stopCh:       make(chan struct{}),
 	}
@@ -829,6 +835,27 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		if n.markVoteSeen(v.VoteDigest()) {
 			n.broadcastTypedExcept(from, MsgZKBlockVote, 0, &v)
 		}
+
+	case MsgStateOp:
+		var op zkpool.StateOp
+		if err := decodeEnvelopePayload(env, &op); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgStateOp payload", false)
+			return
+		}
+		if err := op.ValidateBasic(); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgStateOp bounds", false)
+			return
+		}
+		if !n.markStateOpSeen(op.OpID()) {
+			return
+		}
+		admit := true
+		if n.handlers.OnStateOp != nil {
+			admit = n.handlers.OnStateOp(op)
+		}
+		if admit {
+			n.broadcastTypedExcept(from, MsgStateOp, 0, &op)
+		}
 	}
 }
 
@@ -862,6 +889,30 @@ func (n *Node) BroadcastZKVote(v *zkpool.ZKVote) error {
 	n.markVoteSeen(v.VoteDigest())
 	n.broadcastTypedExcept(pqcrypto.Hash{}, MsgZKBlockVote, 0, v)
 	return nil
+}
+
+// BroadcastStateOp gossips an ML-DSA-signed consensus state op (e.g., staking registration/delegation)
+// across the PQ TLS 1.3 mesh so every validator includes and replicates it identically.
+func (n *Node) BroadcastStateOp(op zkpool.StateOp) error {
+	if err := op.ValidateBasic(); err != nil {
+		return err
+	}
+	n.markStateOpSeen(op.OpID())
+	n.broadcastTypedExcept(pqcrypto.Hash{}, MsgStateOp, 0, &op)
+	return nil
+}
+
+func (n *Node) markStateOpSeen(id pqcrypto.Hash) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.seenStateOps[id]; ok {
+		return false
+	}
+	if len(n.seenStateOps) >= maxSeenEntries {
+		n.seenStateOps = make(map[pqcrypto.Hash]struct{})
+	}
+	n.seenStateOps[id] = struct{}{}
+	return true
 }
 
 // RequestZKSync asks connected peers for any finalized ZKBlocks above afterHeight.

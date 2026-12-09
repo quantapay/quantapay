@@ -1,0 +1,319 @@
+package node
+
+import (
+	"fmt"
+	"log"
+	"sort"
+	"sync"
+
+	"pqpay/pkg/monetary"
+	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/staking"
+	"pqpay/pkg/zkpool"
+)
+
+const (
+	// DefaultMaxBlockTxs bounds shielded zk-STARK transactions per block before Phase 10.3
+	// recursive aggregation so low-RAM validators and Tor peers stay responsive under spam floods.
+	DefaultMaxBlockTxs = 64
+
+	// DefaultTargetBlockTxs is the EIP-1559-style 50% block utilization equilibrium target.
+	DefaultTargetBlockTxs = 32
+
+	// maxFeeMultiplier caps dynamic congestion base fee at 100x MinTxFee (0.01 QTP at default floor)
+	// so honest retail users never face runaway fee spikes.
+	maxFeeMultiplier = 100
+
+	// maxStateOpMempool bounds pending consensus-replicated staking ops in RAM.
+	maxStateOpMempool = 256
+)
+
+// FeeMarketStats exposes live EIP-1559-style congestion fee market telemetry on /api/status.
+type FeeMarketStats struct {
+	BaseMinFeeAtomic      uint64 `json:"base_min_fee_atomic"`
+	DynamicMinFeeAtomic   uint64 `json:"dynamic_min_fee_atomic"`
+	DynamicMinFeeQTP      string `json:"dynamic_min_fee_qtp"`
+	MaxBlockTxs           int    `json:"max_block_txs"`
+	TargetBlockTxs        int    `json:"target_block_txs"`
+	LastBlockTxs          int    `json:"last_block_txs"`
+	CongestionPct         int    `json:"congestion_pct"`
+	EvictedLowFeeTxsTotal uint64 `json:"evicted_low_fee_txs_total"`
+}
+
+type feeMarketState struct {
+	mu             sync.Mutex
+	maxBlockTxs    int
+	targetBlockTxs int
+	dynamicFee     uint64
+	lastBlockTxs   int
+	evictedTotal   uint64
+}
+
+func newFeeMarketState(baseMinFee uint64, maxBlockTxs int) *feeMarketState {
+	if maxBlockTxs <= 0 {
+		maxBlockTxs = DefaultMaxBlockTxs
+	}
+	target := maxBlockTxs / 2
+	if target < 1 {
+		target = 1
+	}
+	return &feeMarketState{
+		maxBlockTxs:    maxBlockTxs,
+		targetBlockTxs: target,
+		dynamicFee:     baseMinFee,
+	}
+}
+
+// EffectiveMinFee returns the active congestion-adjusted minimum transaction fee (>= floor).
+func (f *feeMarketState) EffectiveMinFee(baseMinFee uint64) uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dynamicFee < baseMinFee {
+		f.dynamicFee = baseMinFee
+	}
+	return f.dynamicFee
+}
+
+// ObserveBlock updates the EIP-1559-style dynamic base fee after a finalized block commits:
+//   - blockTxs > target: increases up to +12.5% per block proportional to excess
+//   - blockTxs < target: decays up to -12.5% per block back down to baseMinFee floor
+func (f *feeMarketState) ObserveBlock(blockTxs int, baseMinFee uint64) uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dynamicFee < baseMinFee {
+		f.dynamicFee = baseMinFee
+	}
+	f.lastBlockTxs = blockTxs
+	if baseMinFee == 0 {
+		return f.dynamicFee
+	}
+	maxFee := baseMinFee * maxFeeMultiplier
+	if maxFee < baseMinFee {
+		maxFee = ^uint64(0)
+	}
+	target := f.targetBlockTxs
+	if target < 1 {
+		target = 1
+	}
+
+	if blockTxs > target {
+		excess := uint64(blockTxs - target)
+		// delta = dynamicFee * excess / target / 8 (up to +12.5% at 2x target = full block)
+		delta := (f.dynamicFee * excess) / (uint64(target) * 8)
+		if delta == 0 {
+			delta = 1
+		}
+		if f.dynamicFee+delta > maxFee || f.dynamicFee+delta < f.dynamicFee {
+			f.dynamicFee = maxFee
+		} else {
+			f.dynamicFee += delta
+		}
+	} else if blockTxs < target && f.dynamicFee > baseMinFee {
+		slack := uint64(target - blockTxs)
+		delta := (f.dynamicFee * slack) / (uint64(target) * 8)
+		if delta == 0 {
+			delta = 1
+		}
+		if delta >= f.dynamicFee || f.dynamicFee-delta < baseMinFee {
+			f.dynamicFee = baseMinFee
+		} else {
+			f.dynamicFee -= delta
+		}
+	}
+	return f.dynamicFee
+}
+
+func (f *feeMarketState) recordEviction() {
+	f.mu.Lock()
+	f.evictedTotal++
+	f.mu.Unlock()
+}
+
+func (f *feeMarketState) Stats(baseMinFee uint64) FeeMarketStats {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	eff := f.dynamicFee
+	if eff < baseMinFee {
+		eff = baseMinFee
+	}
+	cong := 0
+	if f.maxBlockTxs > 0 {
+		cong = (f.lastBlockTxs * 100) / f.maxBlockTxs
+		if cong > 100 {
+			cong = 100
+		}
+	}
+	return FeeMarketStats{
+		BaseMinFeeAtomic:      baseMinFee,
+		DynamicMinFeeAtomic:   eff,
+		DynamicMinFeeQTP:      monetary.FormatQTP(eff),
+		MaxBlockTxs:           f.maxBlockTxs,
+		TargetBlockTxs:        f.targetBlockTxs,
+		LastBlockTxs:          f.lastBlockTxs,
+		CongestionPct:         cong,
+		EvictedLowFeeTxsTotal: f.evictedTotal,
+	}
+}
+
+// EffectiveMinFee returns the node's live congestion-adjusted minimum fee floor.
+func (d *Daemon) EffectiveMinFee() uint64 {
+	base := d.host.ActiveRuntime().MinTxFee
+	if d.feeMarket == nil {
+		return base
+	}
+	return d.feeMarket.EffectiveMinFee(base)
+}
+
+// insertMempoolWithPriorityLocked inserts tx into d.mempool; if mempool is at capacity,
+// it evicts the strictly lowest-fee transaction when tx.Fee exceeds it (spam resistance).
+func (d *Daemon) insertMempoolWithPriorityLocked(id pqcrypto.Hash, tx *zkpool.ZKTransaction) bool {
+	if _, exists := d.mempool[id]; exists {
+		return true
+	}
+	if len(d.mempool) < maxMempoolTxs {
+		d.mempool[id] = tx
+		return true
+	}
+	var worstID pqcrypto.Hash
+	var worstFee uint64
+	first := true
+	for k, existing := range d.mempool {
+		if first || existing.Fee < worstFee || (existing.Fee == worstFee && k.Hex() > worstID.Hex()) {
+			worstID = k
+			worstFee = existing.Fee
+			first = false
+		}
+	}
+	if !first && tx.Fee > worstFee {
+		delete(d.mempool, worstID)
+		d.mempool[id] = tx
+		if d.feeMarket != nil {
+			d.feeMarket.recordEviction()
+		}
+		return true
+	}
+	return false
+}
+
+// sortAndCapBlockTxs orders mempool txs by highest fee first (deterministic SigHash tie-break)
+// and enforces the per-block MaxBlockTxs cap so spam bursts cannot starve retail payments.
+func sortAndCapBlockTxs(txs []*zkpool.ZKTransaction, maxBlockTxs int) []*zkpool.ZKTransaction {
+	if len(txs) > 1 {
+		sort.Slice(txs, func(i, j int) bool {
+			if txs[i].Fee != txs[j].Fee {
+				return txs[i].Fee > txs[j].Fee
+			}
+			return pqcrypto.Hash(txs[i].SigHash()).Hex() < pqcrypto.Hash(txs[j].SigHash()).Hex()
+		})
+	}
+	if maxBlockTxs > 0 && len(txs) > maxBlockTxs {
+		return txs[:maxBlockTxs]
+	}
+	return txs
+}
+
+// --- Phase 9.6 Consensus-Replicated Staking StateOps ---
+
+func (d *Daemon) stateOpPoolSize() int {
+	d.mu.Lock()
+	n := len(d.stateOpPool)
+	d.mu.Unlock()
+	return n
+}
+
+func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
+	if err := op.ValidateBasic(); err != nil {
+		return false
+	}
+	if d.staking == nil {
+		return false
+	}
+	if err := d.staking.ValidateStateOp(op, d.pool.Height()+1, d.pool); err != nil {
+		return false
+	}
+	// If the op carries a shielded BondTx, admit & gossip it via Dandelion++ too.
+	if btx := staking.ExtractBondTx(op); btx != nil {
+		_ = d.SubmitRawZKTransaction(btx)
+	}
+	oid := op.OpID()
+	d.mu.Lock()
+	if _, dup := d.stateOpPool[oid]; dup {
+		d.mu.Unlock()
+		return false
+	}
+	if len(d.stateOpPool) >= maxStateOpMempool {
+		d.mu.Unlock()
+		return false
+	}
+	d.stateOpPool[oid] = zkpool.StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)}
+	d.mu.Unlock()
+	d.wakeBFT()
+	return true
+}
+
+func (d *Daemon) drainStateOps() []zkpool.StateOp {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.stateOpPool) == 0 {
+		return nil
+	}
+	out := make([]zkpool.StateOp, 0, len(d.stateOpPool))
+	for _, op := range d.stateOpPool {
+		out = append(out, op)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].OpID().Hex() < out[j].OpID().Hex()
+	})
+	if len(out) > zkpool.MaxStateOpsPerBlock {
+		out = out[:zkpool.MaxStateOpsPerBlock]
+	}
+	return out
+}
+
+func (d *Daemon) pruneStateOps(b *zkpool.ZKBlock) {
+	if b == nil || len(b.StateOps) == 0 {
+		return
+	}
+	d.mu.Lock()
+	for _, op := range b.StateOps {
+		delete(d.stateOpPool, op.OpID())
+	}
+	d.mu.Unlock()
+}
+
+// validateBlockStateOps validates every consensus StateOp inside a proposed block before BFT prevoting.
+func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
+	if b == nil || len(b.StateOps) == 0 || d.staking == nil {
+		return nil
+	}
+	// Validate sequentially against a single cloned snapshot so multiple ops in one block compose cleanly.
+	snap := d.staking.Snapshot()
+	clone := staking.Restore(snap.Policy, nil, snap)
+	for i, op := range b.StateOps {
+		if _, err := clone.ApplyStateOp(op, b.Height, d.pool); err != nil {
+			return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
+		}
+	}
+	return nil
+}
+
+// applyBlockStateOps deterministically executes every committed StateOp in block b across all nodes.
+func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
+	if b == nil || len(b.StateOps) == 0 || d.staking == nil {
+		return
+	}
+	rosterChanged := false
+	for i, op := range b.StateOps {
+		changed, err := d.staking.ApplyStateOp(op, b.Height, d.pool)
+		if err != nil {
+			log.Printf("[pqpayd] WARN: block #%d state_op[%d] skipped during apply: %v", b.Height, i, err)
+			continue
+		}
+		if changed {
+			rosterChanged = true
+		}
+	}
+	if rosterChanged && d.bft != nil && d.bft.enabled() {
+		d.bft.UpdateWeightedRoster(d.staking.ActiveWeights())
+	}
+}

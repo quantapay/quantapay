@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -143,6 +144,27 @@ func (d *Daemon) handleListValidators(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (d *Daemon) useConsensusStakingSync() bool {
+	return (d.bft != nil && d.bft.enabled()) || (d.net != nil && d.net.PeerCount() > 0)
+}
+
+func (d *Daemon) submitConsensusStakingOp(op zkpool.StateOp, bondTx *zkpool.ZKTransaction) (pqcrypto.Hash, error) {
+	if err := d.staking.ValidateStateOp(op, d.pool.Height()+1, d.pool); err != nil {
+		return pqcrypto.Hash{}, err
+	}
+	if bondTx != nil {
+		if err := d.SubmitRawZKTransaction(bondTx); err != nil {
+			return pqcrypto.Hash{}, fmt.Errorf("bond_tx admission failed: %w", err)
+		}
+	}
+	d.admitStateOp(op)
+	if d.net != nil {
+		_ = d.net.BroadcastStateOp(op)
+	}
+	d.wakeBFT()
+	return op.OpID(), nil
+}
+
 func (d *Daemon) handleRegisterValidator(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
@@ -153,6 +175,24 @@ func (d *Daemon) handleRegisterValidator(w http.ResponseWriter, r *http.Request)
 	var req staking.RegisterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid RegisterRequest JSON"})
+		return
+	}
+	if d.useConsensusStakingSync() {
+		op, err := staking.EncodeRegisterOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		opID, err := d.submitConsensusStakingOp(op, req.BondTx)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":               "validator_registered",
+			"consensus_replicated": true,
+			"op_id":                opID.Hex(),
+		})
 		return
 	}
 	rec, err := d.staking.RegisterWithPool(&req, d.pool.Height(), d.pool)
@@ -184,6 +224,24 @@ func (d *Daemon) handleUnbondValidator(w http.ResponseWriter, r *http.Request) {
 	var req staking.UnbondRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid UnbondRequest JSON"})
+		return
+	}
+	if d.useConsensusStakingSync() {
+		op, err := staking.EncodeUnbondOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		opID, err := d.submitConsensusStakingOp(op, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":               "validator_unbonding",
+			"consensus_replicated": true,
+			"op_id":                opID.Hex(),
+		})
 		return
 	}
 	rec, err := d.staking.Unbond(&req, d.pool.Height())
@@ -233,6 +291,24 @@ func (d *Daemon) handleDelegate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid DelegateRequest JSON"})
 		return
 	}
+	if d.useConsensusStakingSync() {
+		op, err := staking.EncodeDelegateOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		opID, err := d.submitConsensusStakingOp(op, req.BondTx)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":               "delegated",
+			"consensus_replicated": true,
+			"op_id":                opID.Hex(),
+		})
+		return
+	}
 	rec, err := d.staking.DelegateWithPool(&req, d.pool.Height(), d.pool)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -265,6 +341,24 @@ func (d *Daemon) handleUndelegate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid UndelegateRequest JSON"})
 		return
 	}
+	if d.useConsensusStakingSync() {
+		op, err := staking.EncodeUndelegateOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		opID, err := d.submitConsensusStakingOp(op, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":               "delegation_unbonding",
+			"consensus_replicated": true,
+			"op_id":                opID.Hex(),
+		})
+		return
+	}
 	rec, err := d.staking.Undelegate(&req, d.pool.Height())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -289,6 +383,24 @@ func (d *Daemon) handleClaimStakingRewards(w http.ResponseWriter, r *http.Reques
 	var req staking.ClaimRewardsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ClaimRewardsRequest JSON"})
+		return
+	}
+	if d.useConsensusStakingSync() {
+		op, err := staking.EncodeClaimOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		opID, err := d.submitConsensusStakingOp(op, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":               "rewards_claimed",
+			"consensus_replicated": true,
+			"op_id":                opID.Hex(),
+		})
 		return
 	}
 	claimed, rec, err := d.staking.ClaimRewards(&req, d.pool.Height())

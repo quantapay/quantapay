@@ -15,6 +15,7 @@ import (
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/node"
 	"pqpay/pkg/staking"
+	"pqpay/pkg/zkpool"
 )
 
 func main() {
@@ -39,6 +40,8 @@ func main() {
 	mainnetStakingRaw := flag.String("mainnet-staking", os.Getenv("PQPAY_MAINNET_STAKING"), "set true/1 to enforce hardened Mainnet staking policy (10k QTP bond, churn=1/epoch, 2000-blk bootstrap guard)")
 	rewardEpochBlksRaw := flag.String("reward-epoch-blocks", os.Getenv("PQPAY_REWARD_EPOCH_BLOCKS"), "Phase 9.5 epoch-batched coinbase payout interval in blocks (0=legacy per-block, e.g. 60 testnet / 600 mainnet)")
 	rewardBatchActRaw := flag.String("reward-batch-activation-height", os.Getenv("PQPAY_REWARD_BATCH_ACTIVATION_HEIGHT"), "consensus block height at which Phase 9.5 epoch-batched coinbase rewards activate (default 1 when --reward-epoch-blocks > 1)")
+	maxBlockTxsRaw := flag.String("max-block-txs", os.Getenv("PQPAY_MAX_BLOCK_TXS"), "maximum shielded zk-STARK transactions per block for dynamic fee market (default 64)")
+	wsCheckpointRaw := flag.String("weak-subjectivity-checkpoint", os.Getenv("PQPAY_WS_CHECKPOINT"), "comma-separated trusted height:roothex weak subjectivity checkpoints blocking Long-Range Attacks")
 	flag.Parse()
 
 	torAll := strings.EqualFold(strings.TrimSpace(*torAllRaw), "true") || strings.TrimSpace(*torAllRaw) == "1"
@@ -100,21 +103,33 @@ func main() {
 			policy.RewardBatchActivationHeight = v
 		}
 	}
+	var maxBlockTxs int
+	if s := strings.TrimSpace(*maxBlockTxsRaw); s != "" {
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			maxBlockTxs = v
+		}
+	}
+	wsCheckpoints, err := zkpool.ParseWeakSubjectivityCheckpoints(*wsCheckpointRaw)
+	if err != nil {
+		log.Fatalf("[pqpayd] invalid --weak-subjectivity-checkpoint: %v", err)
+	}
 
 	d, err := node.Start(node.Config{
-		DataDir:          *dataDir,
-		P2PListen:        *p2pListen,
-		RPCListen:        *rpcListen,
-		Peers:            peers,
-		Validator:        *validator,
-		Validators:       validators,
-		BlockInterval:    *blockInterval,
-		FastBlockDelay:   fastBlockDelay,
-		FounderAddr:      *founderAddr,
-		RewardAddr:       *rewardAddr,
-		APIToken:         *apiToken,
-		Policy:           policy,
-		StakingPolicy:    stakePol,
+		DataDir:                     *dataDir,
+		P2PListen:                   *p2pListen,
+		RPCListen:                   *rpcListen,
+		Peers:                       peers,
+		Validator:                   *validator,
+		Validators:                  validators,
+		BlockInterval:               *blockInterval,
+		FastBlockDelay:              fastBlockDelay,
+		FounderAddr:                 *founderAddr,
+		RewardAddr:                  *rewardAddr,
+		APIToken:                    *apiToken,
+		Policy:                      policy,
+		StakingPolicy:               stakePol,
+		MaxBlockTxs:                 maxBlockTxs,
+		WeakSubjectivityCheckpoints: wsCheckpoints,
 		TimelockBlks:     *timelockBlks,
 		FaucetAmountQTP:  faucetAmountQTP,
 		FaucetCooldown:   faucetCooldown,

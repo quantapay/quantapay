@@ -31,8 +31,8 @@ const (
 	MaxCommissionBps          uint16 = 5000   // 50.00% hard cap on validator commission
 	DefaultEpochBlocks        uint64 = 20     // Dynamic BFT roster updates every 20 blocks (testnet)
 	MainnetEpochBlocks        uint64 = 200    // Epoch boundary every 200 blocks (mainnet)
-	DefaultUnbondBlocks       uint64 = 40     // 40-block unbonding cooldown (testnet)
-	MainnetUnbondBlocks       uint64 = 1000   // 1000-block unbonding cooldown (mainnet)
+	DefaultUnbondBlocks       uint64 = 40      // 40-block unbonding cooldown (testnet)
+	MainnetUnbondBlocks       uint64 = 403_200 // 14-day unbonding cooldown at 3s blocks (Long-Range Attack weak-subjectivity defense)
 	DefaultMaxActivations     int    = 2      // Rate-limited validator entry per epoch (anti-flash-Sybil)
 	MainnetMaxActivations     int    = 1      // Mainnet churn cap: 1 new validator activation per epoch
 	MainnetBootstrapGuardBlks uint64 = 2000   // Day-1 mainnet guard before permissionless entrants activate
@@ -452,6 +452,10 @@ func (r *Registry) Register(req *RegisterRequest, currentHeight uint64) (*Valida
 // Goldilocks zk-STARK bond locking when Policy.RequireOnChainBond is true (or whenever BondTx is
 // provided), prevents bond replay, and schedules activation under epoch churn limits.
 func (r *Registry) RegisterWithPool(req *RegisterRequest, currentHeight uint64, pool *zkpool.ZKPool) (*ValidatorRecord, error) {
+	return r.registerWithPoolMode(req, currentHeight, pool, false)
+}
+
+func (r *Registry) registerWithPoolMode(req *RegisterRequest, currentHeight uint64, pool *zkpool.ZKPool, allowCommittedBond bool) (*ValidatorRecord, error) {
 	if req == nil || req.ProofSig == nil || req.ProofSig.Alg != pqcrypto.SigAlgMLDSA65 {
 		return nil, errors.New("valid ML-DSA-65 proof_sig required")
 	}
@@ -495,7 +499,7 @@ func (r *Registry) RegisterWithPool(req *RegisterRequest, currentHeight uint64, 
 		if pool == nil {
 			return nil, errors.New("ZKPool required to verify on-chain staking bond_tx")
 		}
-		bonded, bh, err := zkpool.VerifyStakingBondTx(pool, req.BondTx, valID, minStake)
+		bonded, bh, err := verifyValidatorBond(pool, req.BondTx, valID, minStake, allowCommittedBond)
 		if err != nil {
 			return nil, fmt.Errorf("on-chain staking bond verification failed: %w", err)
 		}
