@@ -1,0 +1,29 @@
+# QuantaPay Phase 10.7 Immutable Validator Container (Zero OS / Zero Shell / Non-Root)
+# Bit-for-bit reproducible static Go binaries compiled with -trimpath -buildvcs=false.
+# Runtime image is FROM scratch with UID 10001 (non-root) and NO /bin/sh.
+#
+# Build:
+#   docker build --build-arg VERSION=v0.19.0-testnet -f deploy/validator/Dockerfile.validator -t quantapay-validator:v0.19.0-testnet .
+FROM golang:1.27-alpine AS builder
+ARG VERSION=dev
+WORKDIR /src
+COPY go.mod ./
+COPY . .
+ENV TZ=UTC CGO_ENABLED=0
+RUN mkdir -p /out /var/lib/pqpay && \
+    go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X pqpay/pkg/buildinfo.Version=${VERSION}" -o /out/pqpayd ./cmd/pqpayd && \
+    go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X pqpay/pkg/buildinfo.Version=${VERSION}" -o /out/pqpay ./cmd/pqpay && \
+    go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X pqpay/pkg/buildinfo.Version=${VERSION}" -o /out/pqpay-visor ./cmd/pqpay-visor && \
+    chown 10001:10001 /var/lib/pqpay && chmod 0700 /var/lib/pqpay
+
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /out/pqpayd /usr/local/bin/pqpayd
+COPY --from=builder /out/pqpay /usr/local/bin/pqpay
+COPY --from=builder /out/pqpay-visor /usr/local/bin/pqpay-visor
+COPY --from=builder --chown=10001:10001 /var/lib/pqpay /var/lib/pqpay
+USER 10001:10001
+VOLUME ["/var/lib/pqpay"]
+EXPOSE 9000
+ENTRYPOINT ["/usr/local/bin/pqpayd"]
+CMD ["--data-dir=/var/lib/pqpay", "--rpc-listen=127.0.0.1:8080"]
