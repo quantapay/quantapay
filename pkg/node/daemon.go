@@ -214,10 +214,10 @@ func Start(cfg Config) (*Daemon, error) {
 			Crypto:            pqruntime.DefaultCryptoRegistry(),
 		}
 	} else {
-		if rtBundle.Crypto.ActiveSTARKVersion < 3 {
-			// Seamlessly lift persisted v2 runtime metadata to 128-bit STARK v3 on binary upgrade.
+		if rtBundle.Crypto.ActiveSTARKVersion < 4 {
+			// Seamlessly lift persisted v2/v3 runtime metadata to Phase 10.2 128-bit STARK v4 on binary upgrade.
 			rtBundle = rtBundle.Clone()
-			rtBundle.Crypto.ActiveSTARKVersion = 3
+			rtBundle.Crypto.ActiveSTARKVersion = 4
 		}
 		if rtBundle.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
 			rtBundle = rtBundle.Clone()
@@ -292,8 +292,8 @@ func Start(cfg Config) (*Daemon, error) {
 				}
 				if m.Runtime != nil {
 					mr := m.Runtime.Clone()
-					if mr.Crypto.ActiveSTARKVersion < 3 {
-						mr.Crypto.ActiveSTARKVersion = 3
+					if mr.Crypto.ActiveSTARKVersion < 4 {
+						mr.Crypto.ActiveSTARKVersion = 4
 					}
 					if mr.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
 						mr.Policy.RewardBatchEpochBlocks = cfg.Policy.RewardBatchEpochBlocks
@@ -360,8 +360,10 @@ func Start(cfg Config) (*Daemon, error) {
 	// chains with millions of outputs—must bring P2P/RPC/BFT online immediately. Local node
 	// wallet scanning runs lazily on-demand in SendPrivatePayment, CastPrivateVote, and /api/wallet.
 	bft.trackedHeight = pool.Height()
-	if bft.enabled() {
-		if activeWeights := stakeReg.ActiveWeights(); len(activeWeights) > 0 {
+	if activeWeights := stakeReg.ActiveWeights(); len(activeWeights) > 0 {
+		// Auto-activate multi-validator BFT from persisted on-chain staking set even if
+		// PQPAY_VALIDATORS was omitted on a joining validator restart (e.g. Danbo).
+		if bft.enabled() || (!cfg.Validator && len(activeWeights) > 1) {
 			bft.UpdateWeightedRoster(activeWeights)
 		}
 	}

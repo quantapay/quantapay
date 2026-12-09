@@ -80,7 +80,7 @@ type CryptoRegistry struct {
 	ActiveSTARKVersion uint32          `json:"active_stark_version"`
 }
 
-// DefaultCryptoRegistry initializes v1 with NIST FIPS 203/204 + 128-bit Goldilocks zk-STARK v3.
+// DefaultCryptoRegistry initializes with NIST FIPS 203/204 + Phase 10.2 128-bit Goldilocks zk-STARK v4.
 func DefaultCryptoRegistry() CryptoRegistry {
 	return CryptoRegistry{
 		SigAlgorithms: []AlgorithmSpec{
@@ -90,7 +90,7 @@ func DefaultCryptoRegistry() CryptoRegistry {
 		KEMAlgorithms: []AlgorithmSpec{
 			{ID: uint8(pqcrypto.KEMAlgMLKEM1024), Name: "ML-KEM-1024 (FIPS 203)", PostQuantum: true, Active: true},
 		},
-		ActiveSTARKVersion: 3,
+		ActiveSTARKVersion: 4,
 	}
 }
 

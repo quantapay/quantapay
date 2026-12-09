@@ -84,10 +84,41 @@ func readMerkleProof(r *bytes.Reader) (VecMerkleProof, error) {
 	return VecMerkleProof{Siblings: sibs}, nil
 }
 
-// MarshalBinary encodes a STARK Proof into compact raw binary wire format (~4-5x smaller than JSON).
+// starkBinaryV4Magic prefixes Phase 10.2 compact v4 binary STARK proofs (FRI 4-to-1 +
+// deduplicated batch Merkle multi-proofs). Legacy v3 proofs begin with uint32(TraceHeight)
+// (a power of 2 <= 1<<24), so auto-detection has zero ambiguity.
+var starkBinaryV4Magic = [4]byte{'S', 'T', 'K', STARKProofVersionV4}
+
+func writeBatchMerkleProof(w *bytes.Buffer, p VecMerkleBatchProof) {
+	writeU32(w, uint32(len(p.Hashes)))
+	for _, h := range p.Hashes {
+		w.Write(h[:])
+	}
+}
+
+func readBatchMerkleProof(r *bytes.Reader) (VecMerkleBatchProof, error) {
+	n, err := readU32(r)
+	if err != nil || n > 4096 {
+		return VecMerkleBatchProof{}, errors.New("invalid batch merkle proof hash count")
+	}
+	hashes := make([][32]byte, n)
+	for i := uint32(0); i < n; i++ {
+		if _, err := io.ReadFull(r, hashes[i][:]); err != nil {
+			return VecMerkleBatchProof{}, err
+		}
+	}
+	return VecMerkleBatchProof{Hashes: hashes}, nil
+}
+
+// MarshalBinary encodes a STARK Proof into compact raw binary wire format.
+// Phase 10.2 v4 proofs use the "STK\x04" header with deduplicated batch multi-proofs (~95 KB);
+// legacy v3 proofs preserve their exact pre-10.2 wire format for full backward compatibility.
 func (p *Proof) MarshalBinary() ([]byte, error) {
 	if p == nil || p.FRI == nil {
 		return nil, errors.New("nil STARK proof")
+	}
+	if p.Version == STARKProofVersionV4 {
+		return p.marshalBinaryV4()
 	}
 	var buf bytes.Buffer
 	writeU32(&buf, uint32(p.TraceHeight))
@@ -149,8 +180,16 @@ func (p *Proof) UnmarshalBinary(raw []byte) error {
 	return nil
 }
 
-// UnmarshalProofBinary decodes a compact binary wire STARK Proof with strict bounds checks.
+// UnmarshalProofBinary decodes a compact binary wire STARK Proof (auto-detecting Phase 10.2 v4
+// "STK\x04" vs legacy v3) with strict bounds checks.
 func UnmarshalProofBinary(raw []byte) (*Proof, error) {
+	if len(raw) >= 4 &&
+		raw[0] == starkBinaryV4Magic[0] &&
+		raw[1] == starkBinaryV4Magic[1] &&
+		raw[2] == starkBinaryV4Magic[2] &&
+		raw[3] == starkBinaryV4Magic[3] {
+		return unmarshalProofBinaryV4(raw[4:])
+	}
 	r := bytes.NewReader(raw)
 	th, err := readU32(r)
 	if err != nil {
@@ -285,6 +324,212 @@ func UnmarshalProofBinary(raw []byte) (*Proof, error) {
 	}
 	if r.Len() != 0 {
 		return nil, errors.New("trailing garbage bytes in binary STARK proof")
+	}
+	return p, nil
+}
+
+func (p *Proof) marshalBinaryV4() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Write(starkBinaryV4Magic[:])
+	writeU32(&buf, uint32(p.TraceHeight))
+	writeU32(&buf, uint32(p.TraceWidth))
+	buf.Write(p.TraceRoot[:])
+	buf.Write(p.QuotientRoot[:])
+
+	writeU32(&buf, uint32(len(p.OodCurr)))
+	for _, e := range p.OodCurr {
+		writeExt(&buf, e)
+	}
+	writeU32(&buf, uint32(len(p.OodNext)))
+	for _, e := range p.OodNext {
+		writeExt(&buf, e)
+	}
+	writeExt(&buf, p.OodQuot)
+
+	// Deduplicated trace rows (each exactly TraceWidth elements) + single batch multi-proof.
+	writeU32(&buf, uint32(len(p.UniqueTraceRows)))
+	for _, row := range p.UniqueTraceRows {
+		if len(row) != p.TraceWidth {
+			return nil, errors.New("v4 trace row width mismatch during marshal")
+		}
+		for _, el := range row {
+			writeU64(&buf, uint64(el))
+		}
+	}
+	writeBatchMerkleProof(&buf, p.TraceBatchProof)
+
+	// Deduplicated quotient evaluations + single batch multi-proof.
+	writeU32(&buf, uint32(len(p.UniqueQuotEvals)))
+	for _, qe := range p.UniqueQuotEvals {
+		writeExt(&buf, qe)
+	}
+	writeBatchMerkleProof(&buf, p.QuotBatchProof)
+
+	// FRI v4 section (4-to-1 coset batches + deduplicated batch multi-proofs).
+	writeU32(&buf, uint32(len(p.FRI.LayerRoots)))
+	for _, lr := range p.FRI.LayerRoots {
+		buf.Write(lr[:])
+	}
+	writeU32(&buf, uint32(len(p.FRI.RemainderPoly)))
+	for _, rc := range p.FRI.RemainderPoly {
+		writeExt(&buf, rc)
+	}
+	writeU64(&buf, p.FRI.PoWNonce)
+	writeU32(&buf, uint32(len(p.FRI.LayerBatches)))
+	for _, lb := range p.FRI.LayerBatches {
+		buf.WriteByte(lb.Arity)
+		writeU32(&buf, uint32(len(lb.CosetVals)))
+		for _, tup := range lb.CosetVals {
+			if len(tup) != int(lb.Arity) {
+				return nil, errors.New("v4 FRI coset arity mismatch during marshal")
+			}
+			for _, e := range tup {
+				writeExt(&buf, e)
+			}
+		}
+		writeBatchMerkleProof(&buf, lb.BatchProof)
+	}
+	return buf.Bytes(), nil
+}
+
+func unmarshalProofBinaryV4(body []byte) (*Proof, error) {
+	r := bytes.NewReader(body)
+	th, err := readU32(r)
+	if err != nil {
+		return nil, err
+	}
+	tw, err := readU32(r)
+	if err != nil || tw == 0 || tw > 256 {
+		return nil, errors.New("invalid v4 trace width")
+	}
+	p := &Proof{
+		Version:     STARKProofVersionV4,
+		TraceHeight: int(th),
+		TraceWidth:  int(tw),
+		FRI:         &FRIProof{Version: STARKProofVersionV4},
+	}
+	if _, err := io.ReadFull(r, p.TraceRoot[:]); err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(r, p.QuotientRoot[:]); err != nil {
+		return nil, err
+	}
+
+	nCurr, err := readU32(r)
+	if err != nil || nCurr > 256 {
+		return nil, errors.New("invalid v4 ood_curr length")
+	}
+	p.OodCurr = make([]ExtElem, nCurr)
+	for i := uint32(0); i < nCurr; i++ {
+		if p.OodCurr[i], err = readExt(r); err != nil {
+			return nil, err
+		}
+	}
+	nNext, err := readU32(r)
+	if err != nil || nNext > 256 {
+		return nil, errors.New("invalid v4 ood_next length")
+	}
+	p.OodNext = make([]ExtElem, nNext)
+	for i := uint32(0); i < nNext; i++ {
+		if p.OodNext[i], err = readExt(r); err != nil {
+			return nil, err
+		}
+	}
+	if p.OodQuot, err = readExt(r); err != nil {
+		return nil, err
+	}
+
+	nRows, err := readU32(r)
+	if err != nil || nRows > 256 {
+		return nil, errors.New("invalid v4 unique trace row count")
+	}
+	p.UniqueTraceRows = make([][]Elem, nRows)
+	for i := uint32(0); i < nRows; i++ {
+		row := make([]Elem, tw)
+		for c := uint32(0); c < tw; c++ {
+			if row[c], err = readElem(r); err != nil {
+				return nil, err
+			}
+		}
+		p.UniqueTraceRows[i] = row
+	}
+	if p.TraceBatchProof, err = readBatchMerkleProof(r); err != nil {
+		return nil, err
+	}
+
+	nQuots, err := readU32(r)
+	if err != nil || nQuots > 256 {
+		return nil, errors.New("invalid v4 unique quot count")
+	}
+	p.UniqueQuotEvals = make([]ExtElem, nQuots)
+	for i := uint32(0); i < nQuots; i++ {
+		if p.UniqueQuotEvals[i], err = readExt(r); err != nil {
+			return nil, err
+		}
+	}
+	if p.QuotBatchProof, err = readBatchMerkleProof(r); err != nil {
+		return nil, err
+	}
+
+	nRoots, err := readU32(r)
+	if err != nil || nRoots > 32 {
+		return nil, errors.New("invalid v4 FRI layer roots count")
+	}
+	p.FRI.LayerRoots = make([][32]byte, nRoots)
+	for i := uint32(0); i < nRoots; i++ {
+		if _, err := io.ReadFull(r, p.FRI.LayerRoots[i][:]); err != nil {
+			return nil, err
+		}
+	}
+	nRem, err := readU32(r)
+	if err != nil || nRem > 64 {
+		return nil, errors.New("invalid v4 FRI remainder length")
+	}
+	p.FRI.RemainderPoly = make([]ExtElem, nRem)
+	for i := uint32(0); i < nRem; i++ {
+		if p.FRI.RemainderPoly[i], err = readExt(r); err != nil {
+			return nil, err
+		}
+	}
+	if p.FRI.PoWNonce, err = readU64(r); err != nil {
+		return nil, err
+	}
+	nBatches, err := readU32(r)
+	if err != nil || nBatches > 32 {
+		return nil, errors.New("invalid v4 FRI batch count")
+	}
+	p.FRI.LayerBatches = make([]FRILayerBatch, nBatches)
+	for i := uint32(0); i < nBatches; i++ {
+		arity, err := r.ReadByte()
+		if err != nil || (arity != 2 && arity != 4) {
+			return nil, errors.New("invalid v4 FRI layer arity")
+		}
+		nCosets, err := readU32(r)
+		if err != nil || nCosets > 256 {
+			return nil, errors.New("invalid v4 FRI coset count")
+		}
+		cosetVals := make([][]ExtElem, nCosets)
+		for u := uint32(0); u < nCosets; u++ {
+			tup := make([]ExtElem, arity)
+			for k := uint8(0); k < arity; k++ {
+				if tup[k], err = readExt(r); err != nil {
+					return nil, err
+				}
+			}
+			cosetVals[u] = tup
+		}
+		bp, err := readBatchMerkleProof(r)
+		if err != nil {
+			return nil, err
+		}
+		p.FRI.LayerBatches[i] = FRILayerBatch{
+			Arity:      arity,
+			CosetVals:  cosetVals,
+			BatchProof: bp,
+		}
+	}
+	if r.Len() != 0 {
+		return nil, errors.New("trailing garbage bytes in binary STARK v4 proof")
 	}
 	return p, nil
 }

@@ -124,6 +124,9 @@ func (a *ShieldedAIR) Name() string                  { return "pqpay.shielded.st
 func (a *ShieldedAIR) TraceWidth() int               { return colCount }
 func (a *ShieldedAIR) TraceHeight() int              { return a.height }
 func (a *ShieldedAIR) NumTransitionConstraints() int { return 35 }
+func (a *ShieldedAIR) PeriodicCacheKey() string {
+	return fmt.Sprintf("shielded.v2:%d:%d:%d", a.height, len(a.Public.AnchorRoots), len(a.Public.OutCommitments))
+}
 
 func (a *ShieldedAIR) PublicInputsBytes() []byte {
 	buf := make([]byte, 0, 32+8+4+4+(len(a.Public.AnchorRoots)+len(a.Public.Nullifiers)+len(a.Public.OutCommitments))*32)
@@ -432,6 +435,120 @@ func (a *ShieldedAIR) EvalTransitions(curr, next, p []ExtElem) []ExtElem {
 	// Explicit two extra safety zero checks? Reserve indices 35..36 as zero (wait: exact count is 35!).
 	// Let's keep NumTransitionConstraints == 35 cleanly!
 	return out[:idx]
+}
+
+// EvalTransitionsBase evaluates the exact same 35 algebraic transition constraints directly
+// in the Goldilocks base field F_p with zero heap allocations (4x fewer muls than F_{p^2} on LDE cosets).
+func (a *ShieldedAIR) EvalTransitionsBase(curr, next, p, out []Elem) {
+	idx := 0
+
+	isFull := p[perIsFull]
+	isPartial := p[perIsPartial]
+	activePoseidon := isFull.Add(isPartial)
+
+	// 1. Global binary bit constraint: Bit * (Bit - 1) == 0 (index 0).
+	bit := curr[colBit]
+	out[idx] = bit.Mul(bit.Sub(One))
+	idx++
+
+	// 2. Poseidon S-box auxiliary cube constraints: Y[j] == (S[j] + RC[j])^3 (indices 1..8).
+	var x [PoseidonWidth]Elem
+	for j := 0; j < PoseidonWidth; j++ {
+		x[j] = curr[colS0+j].Add(p[perRC0+j])
+	}
+	x0Cube := x[0].Square().Mul(x[0])
+	out[idx] = activePoseidon.Mul(curr[colY0].Sub(x0Cube))
+	idx++
+	for j := 1; j < PoseidonWidth; j++ {
+		xjCube := x[j].Square().Mul(x[j])
+		out[idx] = isFull.Mul(curr[colY0+j].Sub(xjCube))
+		idx++
+	}
+
+	// 3. Poseidon MDS state transition constraints (indices 9..16).
+	var sbFull [PoseidonWidth]Elem
+	for c := 0; c < PoseidonWidth; c++ {
+		sbFull[c] = curr[colY0+c].Square().Mul(x[c])
+	}
+	for r := 0; r < PoseidonWidth; r++ {
+		fullSum := Zero
+		partSum := sbFull[0].Mul(PoseidonMDS[r][0])
+		for c := 0; c < PoseidonWidth; c++ {
+			fullSum = fullSum.Add(sbFull[c].Mul(PoseidonMDS[r][c]))
+			if c > 0 {
+				partSum = partSum.Add(x[c].Mul(PoseidonMDS[r][c]))
+			}
+		}
+		fullErr := next[colS0+r].Sub(fullSum)
+		partErr := next[colS0+r].Sub(partSum)
+		out[idx] = isFull.Mul(fullErr).Add(isPartial.Mul(partErr))
+		idx++
+	}
+
+	// 4. Value & LeafIndex Accumulator Acc (index 17).
+	two := Elem(2)
+	accCurr := curr[colAcc]
+	accNext := next[colAcc]
+	out[idx] = p[perResetAcc].Mul(accCurr).
+		Add(p[perValStep].Mul(accNext.Sub(accCurr.Mul(two)).Sub(bit))).
+		Add(p[perHoldAcc].Mul(accNext.Sub(accCurr))).
+		Add(p[perMerkleSwap].Mul(accNext.Sub(accCurr)).Sub(p[perMerklePow2].Mul(bit)))
+	idx++
+
+	// 5. Running Balance Conservation Accumulator Bal (index 18).
+	balDiff := next[colBal].Sub(curr[colBal])
+	out[idx] = p[perHoldBal].Mul(balDiff).
+		Add(p[perWireSpendCm].Mul(balDiff.Sub(accCurr))).
+		Add(p[perWireOutCm].Mul(balDiff.Add(accCurr)))
+	idx++
+
+	// 6. SpendKey persistence across spend segment (indices 19..22).
+	for j := 0; j < 4; j++ {
+		out[idx] = p[perHoldKey].Mul(next[colKey0+j].Sub(curr[colKey0+j]))
+		idx++
+	}
+
+	// 7. NoteCommitment Carry persistence & capture (indices 23..26).
+	for j := 0; j < 4; j++ {
+		out[idx] = p[perHoldCarry].Mul(next[colCar0+j].Sub(curr[colCar0+j])).
+			Add(p[perCopyCmCarry].Mul(next[colCar0+j].Sub(curr[colS0+j])))
+		idx++
+	}
+
+	// 8. State lane wiring across gadgets (indices 27..30).
+	oneMinusBit := One.Sub(bit)
+	for j := 0; j < 4; j++ {
+		swapLeft := oneMinusBit.Mul(curr[colS0+j]).Add(bit.Mul(curr[colS0+4+j]))
+		wire := p[perLoadKeyS03].Mul(curr[colS0+j].Sub(curr[colKey0+j])).
+			Add(p[perHoldS03].Mul(next[colS0+j].Sub(curr[colS0+j]))).
+			Add(p[perWireNf1].Mul(next[colS0+j].Sub(curr[colKey0+j]))).
+			Add(p[perMerkleSwap].Mul(next[colS0+j].Sub(swapLeft)))
+		switch j {
+		case 0:
+			wire = wire.
+				Add(p[perWireSpendCm].Mul(next[colS0].Sub(accCurr))).
+				Add(p[perWireOutCm].Mul(next[colS0].Sub(accCurr))).
+				Add(p[perWireNf2].Mul(next[colS0].Sub(curr[colS0]).Sub(accCurr)))
+		case 1:
+			wire = wire.
+				Add(p[perAssetTagZero].Mul(next[colS0+1])).
+				Add(p[perWireNf2].Mul(next[colS0+1].Sub(curr[colS0+1]).Sub(NullifierDomainTag)))
+		default:
+			wire = wire.Add(p[perWireNf2].Mul(next[colS0+j].Sub(curr[colS0+j])))
+		}
+		out[idx] = wire
+		idx++
+	}
+
+	// Right-half state wiring S[4..7] (indices 31..34).
+	for j := 0; j < 4; j++ {
+		swapRight := bit.Mul(curr[colS0+j]).Add(oneMinusBit.Mul(curr[colS0+4+j]))
+		out[idx] = p[perWireSpendCm].Mul(next[colS0+4+j].Sub(curr[colS0+j])).
+			Add(p[perWireNf1].Mul(next[colS0+4+j].Sub(curr[colCar0+j]))).
+			Add(p[perMerkleSwap].Mul(next[colS0+4+j].Sub(swapRight))).
+			Add(p[perWireNf2].Mul(next[colS0+4+j].Sub(curr[colS0+4+j])))
+		idx++
+	}
 }
 
 // ShieldedProof bundles a transparent zk-STARK with its public shielded statement.
