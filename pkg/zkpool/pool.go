@@ -23,6 +23,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pqpay/pkg/monetary"
@@ -744,6 +745,8 @@ type ZKBlock struct {
 	FounderOutput       *ZKOutputRecord             `json:"founder_output,omitempty"`
 	Txs                 []*ZKTransaction            `json:"txs,omitempty"`
 	StateOps            []StateOp                   `json:"state_ops,omitempty"`
+	WitnessRoot         pqcrypto.Hash               `json:"witness_root,omitempty"`
+	BlockAggProof       []byte                      `json:"block_agg_proof,omitempty"`
 	ProposerPKHash      pqcrypto.Hash               `json:"proposer_pk_hash"`
 	ProposerSig         *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
 	QuorumCert          []*ZKVote                   `json:"quorum_cert,omitempty"`
@@ -881,6 +884,12 @@ type ZKPool struct {
 	pendingFounderReward uint64
 	wsCheckpoints        map[uint64]stark.Digest
 	founderAddr          *ZKAddress
+	vtxCache             *verifiedTxCache
+	archiveProofs        bool
+	blockAggBuilt        atomic.Uint64
+	blockAggVerified     atomic.Uint64
+	witnessBlocksPruned  atomic.Uint64
+	witnessBytesPruned   atomic.Uint64
 }
 
 // NewZKPool creates a Phase 2 zero-knowledge pool with 0% Genesis pre-mine.
@@ -896,6 +905,7 @@ func NewZKPool(policy monetary.Policy, founderAddr *ZKAddress) *ZKPool {
 		lastValPayoutEpoch: make(map[pqcrypto.Hash]uint64),
 		wsCheckpoints:      make(map[uint64]stark.Digest),
 		founderAddr:        founderAddr,
+		vtxCache:           newVerifiedTxCache(DefaultVerifiedTxCacheCap),
 	}
 	p.recordAnchorLocked(tree.Root())
 	return p
@@ -1126,7 +1136,7 @@ func (p *ZKPool) VerifyZKTransaction(tx *ZKTransaction) error {
 	return p.verifyTxLocked(tx)
 }
 
-func (p *ZKPool) verifyTxLocked(tx *ZKTransaction) error {
+func (p *ZKPool) verifyTxStatefulLocked(tx *ZKTransaction) error {
 	if tx == nil {
 		return errors.New("nil ZKTransaction")
 	}
@@ -1157,7 +1167,20 @@ func (p *ZKPool) verifyTxLocked(tx *ZKTransaction) error {
 			return fmt.Errorf("output %d invalid ML-KEM-1024 ciphertext", i)
 		}
 	}
+	return nil
+}
 
+// verifyTxSTARK cryptographically verifies the stateless 128-bit Goldilocks zk-STARK
+// proof of a transaction, accelerating mempool-admitted transactions via the bounded
+// (SigHash, SHA3(ProofBytes)) cache without ever skipping stateful consensus checks.
+func (p *ZKPool) verifyTxSTARK(tx *ZKTransaction) error {
+	if tx == nil || len(tx.ProofBytes) == 0 {
+		return errors.New("missing binary STARK proof")
+	}
+	key := verifiedTxCacheKey(tx)
+	if p.vtxCache != nil && p.vtxCache.Has(key) {
+		return nil
+	}
 	starkProof, err := stark.UnmarshalProofBinary(tx.ProofBytes)
 	if err != nil {
 		return fmt.Errorf("decode binary STARK proof: %w", err)
@@ -1169,7 +1192,20 @@ func (p *ZKPool) verifyTxLocked(tx *ZKTransaction) error {
 		TotalFee:       tx.Fee,
 		BindingDigest:  tx.SigHash(),
 	}
-	return stark.VerifyShielded(&stark.ShieldedProof{Public: pub, STARK: starkProof})
+	if err := stark.VerifyShielded(&stark.ShieldedProof{Public: pub, STARK: starkProof}); err != nil {
+		return err
+	}
+	if p.vtxCache != nil {
+		p.vtxCache.Put(key)
+	}
+	return nil
+}
+
+func (p *ZKPool) verifyTxLocked(tx *ZKTransaction) error {
+	if err := p.verifyTxStatefulLocked(tx); err != nil {
+		return err
+	}
+	return p.verifyTxSTARK(tx)
 }
 
 // VerifyBatchParallel verifies all zk-STARK transactions in a block concurrently across CPU cores,
@@ -1380,15 +1416,22 @@ func (p *ZKPool) RecentBlocks(maxCount int) []*ZKBlock {
 	return out
 }
 
-// BlocksSince returns all finalized blocks with Height > afterHeight in ascending order.
+// BlocksSince returns finalized blocks with Height > afterHeight in ascending order.
+// Blocks whose raw per-tx STARK witnesses were pruned on a non-archive node are skipped so
+// P2P sync peers automatically fast-sync via verified chunked snapshots instead of receiving
+// pruned historical blocks.
 func (p *ZKPool) BlocksSince(afterHeight uint64) []*ZKBlock {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	out := make([]*ZKBlock, 0)
 	for _, b := range p.blocks {
-		if b.Height > afterHeight {
-			out = append(out, b)
+		if b.Height <= afterHeight {
+			continue
 		}
+		if len(b.Txs) > 0 && !blockHasAllWitnesses(b.Txs) {
+			continue
+		}
+		out = append(out, b)
 	}
 	return out
 }
@@ -1431,40 +1474,7 @@ func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validat
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	accepted := make([]*ZKTransaction, 0, len(candidates))
-	seenNF := make(map[stark.Digest]struct{}, len(candidates)*2)
-	var totalFees uint64
-	for _, tx := range candidates {
-		if tx == nil {
-			continue
-		}
-		conflict := false
-		for _, nf := range tx.Nullifiers {
-			if p.hasNullifierLocked(nf) {
-				conflict = true
-				break
-			}
-			if _, ok := seenNF[nf]; ok {
-				conflict = true
-				break
-			}
-		}
-		if conflict {
-			continue
-		}
-		if err := p.verifyTxLocked(tx); err != nil {
-			continue
-		}
-		newFees, carry := bits.Add64(totalFees, tx.Fee, 0)
-		if carry != 0 {
-			continue
-		}
-		for _, nf := range tx.Nullifiers {
-			seenNF[nf] = struct{}{}
-		}
-		totalFees = newFees
-		accepted = append(accepted, tx)
-	}
+	accepted, totalFees := p.filterValidCandidatesLocked(candidates)
 
 	nextHeight := p.height + 1
 	parentRoot := p.tree.Root()
@@ -1556,6 +1566,12 @@ func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validat
 		StateOps:            acceptedOps,
 		ProposerPKHash:      proposerPKHash,
 	}
+	if len(accepted) > 0 {
+		if err := AttachBlockAggProof(blk); err != nil {
+			return nil, fmt.Errorf("candidate block agg STARK: %w", err)
+		}
+		p.blockAggBuilt.Add(1)
+	}
 	hd := blk.HeaderDigest()
 	sig, err := pqcrypto.SignMessage(proposer.ConsensusKey, pqcrypto.CtxBlockPropose, hd[:])
 	if err != nil {
@@ -1599,6 +1615,12 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	}
 	if err := p.verifyBatchLocked(b.Txs, 0); err != nil {
 		return fmt.Errorf("candidate STARK batch failed: %w", err)
+	}
+	if err := VerifyBlockAggProof(b); err != nil {
+		return fmt.Errorf("candidate block agg STARK failed: %w", err)
+	}
+	if len(b.BlockAggProof) > 0 {
+		p.blockAggVerified.Add(1)
 	}
 	var totalFees uint64
 	for _, tx := range b.Txs {
@@ -1681,41 +1703,8 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// Filter valid, non-conflicting transactions from mempool candidates.
-	accepted := make([]*ZKTransaction, 0, len(candidates))
-	seenNF := make(map[stark.Digest]struct{}, len(candidates)*2)
-	var totalFees uint64
-	for _, tx := range candidates {
-		if tx == nil {
-			continue
-		}
-		conflict := false
-		for _, nf := range tx.Nullifiers {
-			if p.hasNullifierLocked(nf) {
-				conflict = true
-				break
-			}
-			if _, ok := seenNF[nf]; ok {
-				conflict = true
-				break
-			}
-		}
-		if conflict {
-			continue
-		}
-		if err := p.verifyTxLocked(tx); err != nil {
-			continue
-		}
-		newFees, carry := bits.Add64(totalFees, tx.Fee, 0)
-		if carry != 0 {
-			continue
-		}
-		for _, nf := range tx.Nullifiers {
-			seenNF[nf] = struct{}{}
-		}
-		totalFees = newFees
-		accepted = append(accepted, tx)
-	}
+	// Filter & parallel-verify valid, non-conflicting transactions from mempool candidates.
+	accepted, totalFees := p.filterValidCandidatesLocked(candidates)
 
 	nextHeight := p.height + 1
 	parentRoot := p.tree.Root()
@@ -1825,6 +1814,12 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 		StateOps:            acceptedOps,
 		ProposerPKHash:      proposerPKHash,
 	}
+	if len(accepted) > 0 {
+		if err := AttachBlockAggProof(blk); err != nil {
+			return nil, fmt.Errorf("produce block agg STARK: %w", err)
+		}
+		p.blockAggBuilt.Add(1)
+	}
 	hd := blk.HeaderDigest()
 	sig, err := pqcrypto.SignMessage(proposer.ConsensusKey, pqcrypto.CtxBlockPropose, hd[:])
 	if err != nil {
@@ -1832,11 +1827,41 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 	}
 	blk.ProposerSig = sig
 	p.blocks = append(p.blocks, blk)
+	p.pruneInMemoryBlocksLocked()
 	return blk, nil
 }
 
-// ApplyReplicatedBlock atomically verifies and applies a ZKBlock received from a remote peer.
+// pruneInMemoryBlocksLocked trims raw per-tx STARK ProofBytes from historical blocks
+// outside RecentFullWitnessWindow when archive mode is disabled, keeping RAM & snapshots lean
+// while retaining full raw witnesses for recent P2P sync blocks and 128-bit BlockAggProofs forever.
+func (p *ZKPool) pruneInMemoryBlocksLocked() {
+	if p.archiveProofs || len(p.blocks) <= RecentFullWitnessWindow {
+		return
+	}
+	idx := len(p.blocks) - RecentFullWitnessWindow - 1
+	pruned, saved := PruneBlockWitnesses(p.blocks[idx])
+	if saved > 0 {
+		p.blocks[idx] = pruned
+		p.witnessBlocksPruned.Add(1)
+		p.witnessBytesPruned.Add(saved)
+	}
+}
+
+// ApplyReplicatedBlock atomically verifies and applies a live ZKBlock received from a remote peer
+// or BFT consensus. Untrusted remote blocks MUST carry full per-tx 128-bit STARK proofs.
 func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
+	return p.applyBlockInternal(b, false)
+}
+
+// ApplyWALBlock replays a locally persisted finalized block from blocks.wal during node startup.
+// Supports Phase 10.3 witness-pruned WAL blocks by cryptographically verifying the block's
+// 128-bit Goldilocks BlockAggProof, WitnessRoot, ProposerSig, stateful nullifier/anchor rules,
+// and exact Poseidon Merkle root transition.
+func (p *ZKPool) ApplyWALBlock(b *ZKBlock) error {
+	return p.applyBlockInternal(b, true)
+}
+
+func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
 	}
@@ -1870,8 +1895,34 @@ func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 	if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
 		return errors.New("proposer PK hash mismatch")
 	}
-	if err := p.verifyBatchLocked(b.Txs, 0); err != nil {
-		return fmt.Errorf("replicated block STARK batch failed: %w", err)
+	if len(b.Txs) > 0 {
+		if allowPrunedWAL && !blockHasAllWitnesses(b.Txs) {
+			// Locally pruned post-finality WAL block: enforce all stateful checks + 128-bit BlockAggProof.
+			batchNF := make(map[stark.Digest]struct{}, len(b.Txs)*2)
+			for i, tx := range b.Txs {
+				if err := p.verifyTxStatefulLocked(tx); err != nil {
+					return fmt.Errorf("pruned WAL tx %d invalid: %w", i, err)
+				}
+				for _, nf := range tx.Nullifiers {
+					if _, dup := batchNF[nf]; dup {
+						return fmt.Errorf("pruned WAL tx %d intra-batch double-spend on %s", i, nf.Short())
+					}
+					batchNF[nf] = struct{}{}
+				}
+			}
+		} else {
+			if err := p.verifyBatchLocked(b.Txs, 0); err != nil {
+				return fmt.Errorf("replicated block STARK batch failed: %w", err)
+			}
+		}
+		if err := VerifyBlockAggProof(b); err != nil {
+			return fmt.Errorf("replicated block agg STARK failed: %w", err)
+		}
+		if len(b.BlockAggProof) > 0 {
+			p.blockAggVerified.Add(1)
+		}
+	} else if !b.WitnessRoot.IsZero() || len(b.BlockAggProof) > 0 {
+		return errors.New("empty block carries unexpected WitnessRoot or BlockAggProof")
 	}
 
 	var totalFees uint64
@@ -1956,6 +2007,7 @@ func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 	p.feeVaultBalance = nextVault
 	p.recordAnchorLocked(p.tree.Root())
 	p.blocks = append(p.blocks, b)
+	p.pruneInMemoryBlocksLocked()
 	return nil
 }
 
@@ -1981,7 +2033,16 @@ func (p *ZKPool) Snapshot() *PoolSnapshot {
 	if len(recent) > 64 {
 		recent = recent[len(recent)-64:]
 	}
-	blocksCopy := append([]*ZKBlock(nil), recent...)
+	blocksCopy := make([]*ZKBlock, len(recent))
+	keepUnprunedTail := 8
+	for i, blk := range recent {
+		if !p.archiveProofs && i < len(recent)-keepUnprunedTail && blk != nil && len(blk.Txs) > 0 {
+			pruned, _ := PruneBlockWitnesses(blk)
+			blocksCopy[i] = pruned
+		} else {
+			blocksCopy[i] = blk
+		}
+	}
 
 	return &PoolSnapshot{
 		Height:               p.height,

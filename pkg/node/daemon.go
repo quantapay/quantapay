@@ -48,7 +48,8 @@ type Config struct {
 	FaucetCooldown   time.Duration  // Per-IP / per-address faucet cooldown (default 1h)
 	FaucetMaxPerHour int            // Global rolling 1h faucet cap (default 30)
 	StakingPolicy               staking.Policy                        // Optional validator staking parameters
-	MaxBlockTxs                 int                                   // Per-block shielded tx cap (default 64) for fee market & spam defense
+	MaxBlockTxs                 int                                   // Per-block shielded tx cap (default 512 under Phase 10.3) for fee market & spam defense
+	ArchiveProofs               bool                                  // If true, retain raw per-tx STARK ProofBytes in persisted WAL/snapshots (default false = Segregated Witness Pruning)
 	WeakSubjectivityCheckpoints []zkpool.WeakSubjectivityCheckpoint   // Pinned (Height, Root) anchors rejecting Long-Range Attack forks
 	TorProxy                    string                                // Optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion peering
 	TorAll                      bool                                  // If true and TorProxy is set, route ALL outbound P2P peering through Tor SOCKS5
@@ -212,6 +213,7 @@ func Start(cfg Config) (*Daemon, error) {
 	} else {
 		pool = zkpool.NewZKPool(cfg.Policy, founderAddr)
 	}
+	pool.SetArchiveProofs(cfg.ArchiveProofs)
 
 	if rtBundle == nil {
 		rtBundle = &pqruntime.RuntimeBundle{
@@ -275,7 +277,7 @@ func Start(cfg Config) (*Daemon, error) {
 				if b == nil || b.Height <= pool.Height() {
 					continue
 				}
-				if err := pool.ApplyReplicatedBlock(b); err != nil {
+				if err := pool.ApplyWALBlock(b); err != nil {
 					return nil, fmt.Errorf("replay wal block #%d: %w", b.Height, err)
 				}
 				if act, gerr := gov.OnBlockFinalized(b.Height); gerr == nil && act != nil {
@@ -522,7 +524,7 @@ func (d *Daemon) Host() *pqruntime.Host { return d.host }
 // Governance returns the bicameral governance engine.
 func (d *Daemon) Governance() *governance.Engine { return d.gov }
 
-const maxMempoolTxs = 2000
+const maxMempoolTxs = 8192
 
 func (d *Daemon) admitZKTx(tx *zkpool.ZKTransaction) bool {
 	ok, _, _ := d.validateAndAdmitZKTx(tx)
@@ -590,7 +592,7 @@ func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, pen
 	return true, 0, ""
 }
 
-const maxRecentTxCache = 512
+const maxRecentTxCache = 2048
 
 func (d *Daemon) wakeBFT() {
 	select {
@@ -721,7 +723,15 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 		d.lastCheckpointHeight = st.Pool.Height
 		return
 	}
-	if err := d.store.AppendBlock(b); err != nil {
+	toWrite := b
+	if !d.cfg.ArchiveProofs && len(b.Txs) > 0 {
+		pruned, saved := zkpool.PruneBlockWitnesses(b)
+		if saved > 0 {
+			toWrite = pruned
+			d.pool.RecordWitnessPruned(saved)
+		}
+	}
+	if err := d.store.AppendBlock(toWrite); err != nil {
 		log.Printf("[pqpayd] WARN: failed to append block #%d to WAL: %v", b.Height, err)
 	}
 }

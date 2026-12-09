@@ -13,12 +13,12 @@ import (
 )
 
 const (
-	// DefaultMaxBlockTxs bounds shielded zk-STARK transactions per block before Phase 10.3
-	// recursive aggregation so low-RAM validators and Tor peers stay responsive under spam floods.
-	DefaultMaxBlockTxs = 64
+	// DefaultMaxBlockTxs bounds shielded zk-STARK transactions per block under Phase 10.3
+	// parallel verification, verified-tx caching, and 128-bit BlockAggAIR aggregation (512 txs/block).
+	DefaultMaxBlockTxs = 512
 
 	// DefaultTargetBlockTxs is the EIP-1559-style 50% block utilization equilibrium target.
-	DefaultTargetBlockTxs = 32
+	DefaultTargetBlockTxs = 256
 
 	// maxFeeMultiplier caps dynamic congestion base fee at 100x MinTxFee (0.01 QTP at default floor)
 	// so honest retail users never face runaway fee spikes.

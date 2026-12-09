@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"pqpay/pkg/buildinfo"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
@@ -125,6 +126,7 @@ func (d *Daemon) handleListValidators(w http.ResponseWriter, r *http.Request) {
 	totalStake := d.staking.TotalActiveStake()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"height":                    h,
+		"node_version":              buildinfo.Version,
 		"epoch_blocks":              pol.EpochBlocks,
 		"next_epoch_height":         d.staking.NextEpochBoundary(h),
 		"min_stake_atomic":          pol.MinStakeAtomic,
@@ -140,6 +142,7 @@ func (d *Daemon) handleListValidators(w http.ResponseWriter, r *http.Request) {
 		"total_active_stake_qtp":    monetary.FormatQTP(totalStake),
 		"quorum_stake_qtp":          monetary.FormatQTP(zkpool.WeightedQuorumThreshold(totalStake)),
 		"active_count":              len(active),
+		"fleet_upgrade":             d.FleetUpgradeStatus(),
 		"validators":                list,
 	})
 }

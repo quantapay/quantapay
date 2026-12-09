@@ -4,6 +4,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"pqpay/pkg/buildinfo"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/node"
 	"pqpay/pkg/staking"
@@ -19,6 +21,7 @@ import (
 )
 
 func main() {
+	showVersion := flag.Bool("version", false, "print build version and exit")
 	dataDir := flag.String("data-dir", "./pqpay-data", "persistent directory for node.key and state.json")
 	p2pListen := flag.String("p2p-listen", "0.0.0.0:9000", "PQ TLS 1.3 P2P listen address")
 	rpcListen := flag.String("rpc-listen", "127.0.0.1:8080", "HTTP JSON-RPC & Web Explorer listen address (bind 127.0.0.1 behind SSH tunnel or Caddy HTTPS)")
@@ -40,13 +43,19 @@ func main() {
 	mainnetStakingRaw := flag.String("mainnet-staking", os.Getenv("PQPAY_MAINNET_STAKING"), "set true/1 to enforce hardened Mainnet staking policy (10k QTP bond, churn=1/epoch, 2000-blk bootstrap guard)")
 	rewardEpochBlksRaw := flag.String("reward-epoch-blocks", os.Getenv("PQPAY_REWARD_EPOCH_BLOCKS"), "Phase 9.5 epoch-batched coinbase payout interval in blocks (0=legacy per-block, e.g. 60 testnet / 600 mainnet)")
 	rewardBatchActRaw := flag.String("reward-batch-activation-height", os.Getenv("PQPAY_REWARD_BATCH_ACTIVATION_HEIGHT"), "consensus block height at which Phase 9.5 epoch-batched coinbase rewards activate (default 1 when --reward-epoch-blocks > 1)")
-	maxBlockTxsRaw := flag.String("max-block-txs", os.Getenv("PQPAY_MAX_BLOCK_TXS"), "maximum shielded zk-STARK transactions per block for dynamic fee market (default 64)")
+	maxBlockTxsRaw := flag.String("max-block-txs", os.Getenv("PQPAY_MAX_BLOCK_TXS"), "maximum shielded zk-STARK transactions per block for dynamic fee market (default 512)")
+	archiveProofsRaw := flag.String("archive-proofs", os.Getenv("PQPAY_ARCHIVE_PROOFS"), "set true/1 to retain raw per-tx STARK proofs on disk instead of Phase 10.3 segregated witness pruning")
 	wsCheckpointRaw := flag.String("weak-subjectivity-checkpoint", os.Getenv("PQPAY_WS_CHECKPOINT"), "comma-separated trusted height:roothex weak subjectivity checkpoints blocking Long-Range Attacks")
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("pqpayd %s\n", buildinfo.Version)
+		return
+	}
 
 	torAll := strings.EqualFold(strings.TrimSpace(*torAllRaw), "true") || strings.TrimSpace(*torAllRaw) == "1"
 	requireBond := strings.EqualFold(strings.TrimSpace(*requireBondRaw), "true") || strings.TrimSpace(*requireBondRaw) == "1"
 	mainnetStaking := strings.EqualFold(strings.TrimSpace(*mainnetStakingRaw), "true") || strings.TrimSpace(*mainnetStakingRaw) == "1"
+	archiveProofs := strings.EqualFold(strings.TrimSpace(*archiveProofsRaw), "true") || strings.TrimSpace(*archiveProofsRaw) == "1"
 	stakePol := staking.DefaultTestnetPolicy()
 	if mainnetStaking {
 		stakePol = staking.DefaultMainnetPolicy()
@@ -129,6 +138,7 @@ func main() {
 		Policy:                      policy,
 		StakingPolicy:               stakePol,
 		MaxBlockTxs:                 maxBlockTxs,
+		ArchiveProofs:               archiveProofs,
 		WeakSubjectivityCheckpoints: wsCheckpoints,
 		TimelockBlks:     *timelockBlks,
 		FaucetAmountQTP:  faucetAmountQTP,
@@ -141,8 +151,8 @@ func main() {
 		log.Fatalf("[pqpayd] fatal startup error: %v", err)
 	}
 
-	log.Printf("[pqpayd] READY | P2P=%s (PQ TLS 1.3) | Web/RPC=http://%s | Validator=%v | BFT_Roster=%d",
-		d.P2PAddr(), d.RPCAddr(), *validator, len(validators))
+	log.Printf("[pqpayd] READY | Version=%s | P2P=%s (PQ TLS 1.3) | Web/RPC=http://%s | Validator=%v | BFT_Roster=%d",
+		buildinfo.Version, d.P2PAddr(), d.RPCAddr(), *validator, len(validators))
 	log.Printf("[pqpayd] Validator ID (ML-DSA-65): %s", d.ValidatorID().Hex())
 	log.Printf("[pqpayd] Node ZK Wallet Address: %s", d.Wallet().Address().Encode())
 

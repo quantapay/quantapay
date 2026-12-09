@@ -1,8 +1,9 @@
 .PHONY: test build-oci build-arm64 build-amd64 build-darwin build-wasm release clean
 
 DIST_DIR := dist
+VERSION  ?= $(shell git describe --tags --exact-match 2>/dev/null || echo dev)
 GOFLAGS  := -trimpath -buildvcs=false
-LDFLAGS  := -s -w -buildid=
+LDFLAGS  := -s -w -buildid= -X pqpay/pkg/buildinfo.Version=$(VERSION)
 
 test:
 	go test -race -count=1 ./...
