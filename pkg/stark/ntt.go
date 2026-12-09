@@ -1,6 +1,74 @@
 package stark
 
-import "math/bits"
+import (
+	"math/bits"
+	"sync"
+)
+
+type nttPlan struct {
+	bitRev     []int
+	fwdTwiddle [][]Elem // fwdTwiddle[s][j] = RootOfUnity(s)^j for s=1..logN, j=0..2^(s-1)-1
+	invTwiddle [][]Elem // invTwiddle[s][j] = RootOfUnity(s)^(-j)
+	invN       Elem
+}
+
+var (
+	nttPlansMu sync.RWMutex
+	nttPlans   = make(map[int]*nttPlan)
+)
+
+func getNTTPlan(logN int) *nttPlan {
+	nttPlansMu.RLock()
+	p := nttPlans[logN]
+	nttPlansMu.RUnlock()
+	if p != nil {
+		return p
+	}
+
+	n := 1 << logN
+	bitRev := make([]int, n)
+	for i, j := 1, 0; i < n; i++ {
+		bit := n >> 1
+		for ; j&bit != 0; bit >>= 1 {
+			j ^= bit
+		}
+		j ^= bit
+		bitRev[i] = j
+	}
+	fwd := make([][]Elem, logN+1)
+	inv := make([][]Elem, logN+1)
+	for s := 1; s <= logN; s++ {
+		half := 1 << (s - 1)
+		wStep := RootOfUnity(s)
+		iwStep := wStep.Inv()
+		ft := make([]Elem, half)
+		it := make([]Elem, half)
+		w, iw := One, One
+		for j := 0; j < half; j++ {
+			ft[j] = w
+			it[j] = iw
+			w = w.Mul(wStep)
+			iw = iw.Mul(iwStep)
+		}
+		fwd[s] = ft
+		inv[s] = it
+	}
+	plan := &nttPlan{
+		bitRev:     bitRev,
+		fwdTwiddle: fwd,
+		invTwiddle: inv,
+		invN:       Elem(uint64(n)).Inv(),
+	}
+
+	nttPlansMu.Lock()
+	if existing := nttPlans[logN]; existing != nil {
+		nttPlansMu.Unlock()
+		return existing
+	}
+	nttPlans[logN] = plan
+	nttPlansMu.Unlock()
+	return plan
+}
 
 // Log2Exact returns k if n == 2^k, or panics.
 func Log2Exact(n int) int {
@@ -11,22 +79,18 @@ func Log2Exact(n int) int {
 }
 
 // NTT performs an in-place radix-2 Cooley-Tukey Number Theoretic Transform
-// converting polynomial coefficients to evaluations on {1, w, w^2, ..., w^(n-1)}.
+// using precomputed twiddle tables (halving inner-loop field multiplications).
 func NTT(a []Elem) {
 	n := len(a)
 	if n <= 1 {
 		return
 	}
 	logN := Log2Exact(n)
+	plan := getNTTPlan(logN)
+	bitRev := plan.bitRev
 
-	// Bit-reversal permutation.
-	for i, j := 1, 0; i < n; i++ {
-		bit := n >> 1
-		for ; j&bit != 0; bit >>= 1 {
-			j ^= bit
-		}
-		j ^= bit
-		if i < j {
+	for i := 1; i < n; i++ {
+		if j := bitRev[i]; i < j {
 			a[i], a[j] = a[j], a[i]
 		}
 	}
@@ -34,36 +98,31 @@ func NTT(a []Elem) {
 	for s := 1; s <= logN; s++ {
 		m := 1 << s
 		half := m >> 1
-		wStep := RootOfUnity(s)
+		tw := plan.fwdTwiddle[s]
 		for k := 0; k < n; k += m {
-			w := One
 			for j := 0; j < half; j++ {
-				t := w.Mul(a[k+j+half])
+				t := tw[j].Mul(a[k+j+half])
 				u := a[k+j]
 				a[k+j] = u.Add(t)
 				a[k+j+half] = u.Sub(t)
-				w = w.Mul(wStep)
 			}
 		}
 	}
 }
 
 // INTT performs the inverse NTT converting evaluations on {1, w, ..., w^(n-1)}
-// back to polynomial coefficients.
+// back to polynomial coefficients using precomputed inverse twiddle tables.
 func INTT(a []Elem) {
 	n := len(a)
 	if n <= 1 {
 		return
 	}
 	logN := Log2Exact(n)
+	plan := getNTTPlan(logN)
+	bitRev := plan.bitRev
 
-	for i, j := 1, 0; i < n; i++ {
-		bit := n >> 1
-		for ; j&bit != 0; bit >>= 1 {
-			j ^= bit
-		}
-		j ^= bit
-		if i < j {
+	for i := 1; i < n; i++ {
+		if j := bitRev[i]; i < j {
 			a[i], a[j] = a[j], a[i]
 		}
 	}
@@ -71,20 +130,18 @@ func INTT(a []Elem) {
 	for s := 1; s <= logN; s++ {
 		m := 1 << s
 		half := m >> 1
-		wStep := RootOfUnity(s).Inv()
+		tw := plan.invTwiddle[s]
 		for k := 0; k < n; k += m {
-			w := One
 			for j := 0; j < half; j++ {
-				t := w.Mul(a[k+j+half])
+				t := tw[j].Mul(a[k+j+half])
 				u := a[k+j]
 				a[k+j] = u.Add(t)
 				a[k+j+half] = u.Sub(t)
-				w = w.Mul(wStep)
 			}
 		}
 	}
 
-	invN := Elem(uint64(n)).Inv()
+	invN := plan.invN
 	for i := range a {
 		a[i] = a[i].Mul(invN)
 	}

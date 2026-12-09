@@ -23,12 +23,23 @@ type FRIQueryProof struct {
 	Layers []FRILayerOpening `json:"layers"`
 }
 
+// FRILayerBatch stores deduplicated coset openings and ONE canonical batch Merkle
+// multi-proof covering all queried cosets at a single Phase 10.2 4-to-1 (or final 2-to-1) round.
+type FRILayerBatch struct {
+	Arity      uint8               `json:"arity"`       // 4 (4-to-1 folding) or 2 (odd-log fallback)
+	CosetVals  [][]ExtElem         `json:"coset_vals"`  // len == unique sorted cosets; each has len == Arity
+	BatchProof VecMerkleBatchProof `json:"batch_proof"` // single deduplicated multi-proof for all queries
+}
+
 // FRIProof is a complete transparent low-degree proof over F_{p^2} with SHA3-256 PoW grinding.
+// Supports both legacy v3 (Version=0, 2-to-1 per-query) and Phase 10.2 v4 (Version=4, 4-to-1 + batch multi-proof).
 type FRIProof struct {
+	Version       uint8           `json:"version,omitempty"`
 	LayerRoots    [][32]byte      `json:"layer_roots"`
 	RemainderPoly []ExtElem       `json:"remainder_poly"`
 	PoWNonce      uint64          `json:"pow_nonce"`
-	Queries       []FRIQueryProof `json:"queries"`
+	Queries       []FRIQueryProof `json:"queries,omitempty"`       // legacy v3 only
+	LayerBatches  []FRILayerBatch `json:"layer_batches,omitempty"` // Phase 10.2 v4 only
 }
 
 // ProveFRI commits to evals (a polynomial of degree < domainSize / rateInv on {shift * w^i})

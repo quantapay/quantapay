@@ -125,8 +125,9 @@ func TestBinaryWireSmallerThanJSONAndCompactBlockHit(t *testing.T) {
 
 	statsA = nodeA.WireStats()
 	statsB := nodeB.WireStats()
-	if statsA.CompactBlocksSent != 1 || statsA.CompactBytesSaved < 100_000 {
-		t.Fatalf("expected CompactBlocksSent=1 and >100KB saved, got %+v", statsA)
+	// Phase 10.2 STARK v4 shrinks a full 128-bit ZK tx to ~89 KB, so Compact Block saves ~89 KB (>99%!).
+	if statsA.CompactBlocksSent != 1 || statsA.CompactBytesSaved < 50_000 {
+		t.Fatalf("expected CompactBlocksSent=1 and >50KB saved, got %+v", statsA)
 	}
 	if statsB.CompactBlockHits != 1 || statsB.CompactBlockMisses != 0 || statsB.BinaryFramesRecv == 0 {
 		t.Fatalf("expected 1 compact hit, 0 misses, binary recv > 0, got %+v", statsB)
