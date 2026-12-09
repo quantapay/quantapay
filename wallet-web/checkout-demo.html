@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>QuantaPay Web Checkout Demo — 3-Line Stripe-Style Embed</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg"/>
+  <style>
+    :root { --bg:#080d1a; --card:#10192e; --border:rgba(116,242,206,0.22); --text:#eef3ff; --muted:#9bb0de; --accent:#74f2ce; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:radial-gradient(circle at top,#142244 0%,var(--bg) 62%); color:var(--text); min-height:100vh; padding:28px 16px 64px; }
+    .wrap { max-width:860px; margin:0 auto; }
+    .top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:24px; }
+    .badge { display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; background:rgba(116,242,206,0.14); color:var(--accent); border:1px solid var(--border); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:16px; margin:20px 0; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px; display:flex; flex-direction:column; gap:10px; }
+    .price { font-size:24px; font-weight:800; color:var(--accent); }
+    .muted { color:var(--muted); font-size:13px; line-height:1.5; }
+    .btn { padding:11px 14px; border-radius:10px; border:none; font-weight:700; font-size:14px; cursor:pointer; background:linear-gradient(135deg,#4f7cff,#00d4aa); color:#04111d; }
+    .btn:hover { filter:brightness(1.08); }
+    input { width:100%; background:#070c18; border:1px solid rgba(108,142,255,0.35); border-radius:9px; color:var(--text); padding:9px 12px; font-size:13px; }
+    pre { background:#060a14; border:1px solid rgba(255,255,255,0.09); border-radius:12px; padding:14px; overflow-x:auto; font-size:12px; color:#c8e1ff; line-height:1.55; }
+    .receipt { margin-top:16px; padding:14px; border-radius:12px; background:rgba(74,222,128,0.12); border:1px solid rgba(74,222,128,0.4); display:none; }
+    a { color:var(--accent); text-decoration:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <span class="badge">Phase 10.5A · Zero-Custody Web Checkout SDK</span>
+        <h1 style="margin:8px 0 4px;font-size:26px;">QuantaPay Storefront Demo</h1>
+        <div class="muted">Embed post-quantum, zero-fee private QTP checkout on any website in 3 lines — zero intermediary custody, cryptographic on-chain receipt verification.</div>
+      </div>
+      <a href="./index.html" class="badge">← Open QuantaPay Vault</a>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <label style="font-size:12px;font-weight:700;color:var(--accent);">Test Merchant Destination (register your @handle or qtp1s... in Wallet → Overview first, or paste any qtpzk1... address)</label>
+      <input id="merchant-to" type="text" placeholder="e.g. @coffee  or  qtp1s...  or  qtpzk1..."/>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div style="font-size:28px;">☕</div>
+        <div style="font-size:17px;font-weight:700;">Artisan Pour-Over Coffee</div>
+        <div class="muted">Single-origin Ethiopian beans · Instant 5s BFT finality, 0% card network fee.</div>
+        <div class="price">5 QTP <span class="muted" style="font-size:13px;">≈ $5.00 USD</span></div>
+        <button class="btn" onclick="launchCheckout('Artisan Pour-Over Coffee', 5, 'USD', '5.00')">Pay with QuantaPay</button>
+      </div>
+      <div class="card">
+        <div style="font-size:28px;">🎧</div>
+        <div style="font-size:17px;font-weight:700;">PQ Privacy Pro Pass</div>
+        <div class="muted">Annual subscription · Unlinkable ML-KEM-1024 stealth payment + verifiable receipt.</div>
+        <div class="price">25 QTP <span class="muted" style="font-size:13px;">≈ $25.00 USD</span></div>
+        <button class="btn" onclick="launchCheckout('PQ Privacy Pro Pass', 25, 'USD', '25.00')">Pay with QuantaPay</button>
+      </div>
+      <div class="card">
+        <div style="font-size:28px;">🛡️</div>
+        <div style="font-size:17px;font-weight:700;">Hardware Security Kit</div>
+        <div class="muted">Air-gapped steel Shamir seed plates · 2-of-3 quantum-safe backup kit.</div>
+        <div class="price">100 QTP <span class="muted" style="font-size:13px;">≈ $100.00 USD</span></div>
+        <button class="btn" onclick="launchCheckout('Hardware Security Kit', 100, 'USD', '100.00')">Pay with QuantaPay</button>
+      </div>
+    </div>
+
+    <div id="verified-receipt" class="receipt"></div>
+
+    <div class="card" style="margin-top:20px;">
+      <div style="font-weight:700;font-size:15px;">Embed on Your Own Website (3 Lines — No API Keys, No KYC, 0% Processing Fee)</div>
+      <pre id="embed-snippet">&lt;script src="https://wallet.quantapay.org/quantapay-checkout.js"&gt;&lt;/script&gt;
+&lt;button onclick="QuantaPayCheckout.open({ to:'@yourshop', amountQTP:5, fiatCurrency:'USD', fiatAmount:'5.00', merchant:'Your Shop', title:'Coffee', onPaid:(r)=&gt;alert('Paid! Block #'+r.blockHeight) })"&gt;
+  Pay with QuantaPay (QTP)
+&lt;/button&gt;</pre>
+    </div>
+  </div>
+
+  <script src="./qr.js"></script>
+  <script src="./quantapay-checkout.js"></script>
+  <script>
+    function launchCheckout(title, amountQTP, fiatCurrency, fiatAmount) {
+      const to = (document.getElementById('merchant-to').value || '').trim();
+      if (!to) {
+        alert('Enter your @handle, qtp1s... short pointer, or qtpzk1... address in the Test Merchant Destination box above first!');
+        document.getElementById('merchant-to').focus();
+        return;
+      }
+      QuantaPayCheckout.open({
+        to: to,
+        amountQTP: amountQTP,
+        fiatCurrency: fiatCurrency,
+        fiatAmount: fiatAmount,
+        merchant: 'QuantaPay Demo Store',
+        title: title,
+        walletOrigin: window.location.origin,
+        rpcUrl: 'https://explorer.quantapay.org',
+        onPaid: function (receipt) {
+          const box = document.getElementById('verified-receipt');
+          box.style.display = 'block';
+          box.innerHTML =
+            '<div style="font-weight:800;color:#4ade80;margin-bottom:6px;">✓ Cryptographically Verified Order Paid!</div>' +
+            '<div style="font-size:13px;line-height:1.6;">' +
+            'Order: <strong>' + receipt.orderId + '</strong> · Amount: <strong>' + receipt.valueQTP + '</strong> · Finalized Block: <strong>#' + receipt.blockHeight + '</strong><br/>' +
+            'Commitment: <code>' + receipt.commitment + '</code></div>';
+        }
+      });
+    }
+  </script>
+</body>
+</html>

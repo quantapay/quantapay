@@ -18,11 +18,12 @@ const (
 type StateOpKind uint8
 
 const (
-	StateOpStakeRegister   StateOpKind = 1
-	StateOpStakeUnbond     StateOpKind = 2
-	StateOpStakeDelegate   StateOpKind = 3
-	StateOpStakeUndelegate StateOpKind = 4
-	StateOpStakeClaim      StateOpKind = 5
+	StateOpStakeRegister     StateOpKind = 1
+	StateOpStakeUnbond       StateOpKind = 2
+	StateOpStakeDelegate     StateOpKind = 3
+	StateOpStakeUndelegate   StateOpKind = 4
+	StateOpStakeClaim        StateOpKind = 5
+	StateOpDirectoryRegister StateOpKind = 6
 )
 
 // StateOp wraps a signed protocol state transition (e.g., validator registration or delegation)
@@ -39,7 +40,7 @@ func (op StateOp) OpID() pqcrypto.Hash {
 
 // ValidateBasic checks structural bounds before deserialization.
 func (op StateOp) ValidateBasic() error {
-	if op.Kind < StateOpStakeRegister || op.Kind > StateOpStakeClaim {
+	if op.Kind < StateOpStakeRegister || op.Kind > StateOpDirectoryRegister {
 		return fmt.Errorf("unknown state op kind: %d", op.Kind)
 	}
 	if len(op.Payload) == 0 {

@@ -47,6 +47,11 @@ target = '<script src="./wasm_exec.js"></script>'
 assert target in html, "wasm_exec.js script tag not found in wallet-web/index.html"
 offline_html = html.replace(target, inline_block, 1)
 
+qr_tag = '<script src="./qr.js"></script>'
+if qr_tag in offline_html and (root / "qr.js").exists():
+    qr_js = (root / "qr.js").read_text(encoding="utf-8")
+    offline_html = offline_html.replace(qr_tag, f"<script>\n{qr_js}\n</script>", 1)
+
 # Inline SVG favicon as data URI so offline tab icon works too.
 svg = (root / "favicon.svg").read_bytes()
 svg_b64 = base64.b64encode(svg).decode("ascii")
@@ -60,5 +65,5 @@ offline_html = offline_html.replace(
 print(f"Wrote wallet-web/quantapay-wallet-offline.html ({len(offline_html)/1048576:.2f} MB)")
 EOF
 
-(cd wallet-web && sha256sum quantapay-wallet.wasm wasm_exec.js wallet-worker.js index.html quantapay-wallet-offline.html > SHA256SUMS.txt)
+(cd wallet-web && sha256sum quantapay-wallet.wasm wasm_exec.js wallet-worker.js qr.js quantapay-checkout.js checkout-demo.html index.html quantapay-wallet-offline.html > SHA256SUMS.txt)
 cat wallet-web/SHA256SUMS.txt

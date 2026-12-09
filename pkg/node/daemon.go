@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"pqpay/pkg/directory"
 	"pqpay/pkg/governance"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/p2p"
@@ -68,6 +69,7 @@ type Daemon struct {
 	vaults     *vault.Registry
 	staking    *staking.Registry
 	swaps      *swap.Registry
+	directory  *directory.Registry
 	faucet     *faucetLimiter
 	events     *eventHub
 	feeMarket  *feeMarketState
@@ -254,13 +256,16 @@ func Start(cfg Config) (*Daemon, error) {
 	var vaultSnap *vault.Snapshot
 	var stakeSnap *staking.Snapshot
 	var swapSnap *swap.Snapshot
+	var dirSnap *directory.Snapshot
 	if diskState != nil {
 		vaultSnap = diskState.Vaults
 		stakeSnap = diskState.Staking
 		swapSnap = diskState.Swaps
+		dirSnap = diskState.Directory
 	}
 	vaultReg := vault.Restore(vaultSnap)
 	swapReg := swap.Restore(swapSnap)
+	dirReg := directory.Restore(dirSnap)
 	stakePol := cfg.StakingPolicy
 	if stakePol.MinStakeAtomic == 0 {
 		stakePol = staking.DefaultTestnetPolicy()
@@ -284,7 +289,11 @@ func Start(cfg Config) (*Daemon, error) {
 					pool.SetPolicy(act.Policy)
 				}
 				for _, op := range b.StateOps {
-					_, _ = stakeReg.ApplyStateOp(op, b.Height, pool)
+					if op.Kind == zkpool.StateOpDirectoryRegister {
+						_, _ = dirReg.ApplyStateOp(op, b.Height)
+					} else {
+						_, _ = stakeReg.ApplyStateOp(op, b.Height, pool)
+					}
 				}
 				if b.ValidatorPay > 0 {
 					signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
@@ -325,6 +334,9 @@ func Start(cfg Config) (*Daemon, error) {
 				}
 				if m.Swaps != nil {
 					swapReg = swap.Restore(m.Swaps)
+				}
+				if m.Directory != nil {
+					dirReg = directory.Restore(m.Directory)
 				}
 				replayedMeta++
 			}
@@ -398,6 +410,7 @@ func Start(cfg Config) (*Daemon, error) {
 		vaults:               vaultReg,
 		staking:              stakeReg,
 		swaps:                swapReg,
+		directory:            dirReg,
 		hasCheckpoint:        diskState != nil,
 		lastCheckpointHeight: baseCheckpointHeight,
 		faucet:         faucet,
@@ -656,8 +669,9 @@ func (d *Daemon) saveCheckpointLocked() {
 		Pool:    d.pool.Snapshot(),
 		Runtime: d.host.ActiveRuntime(),
 		Vaults:  d.vaults.Snapshot(),
-		Staking: d.staking.Snapshot(),
-		Swaps:   d.swaps.Snapshot(),
+		Staking:   d.staking.Snapshot(),
+		Swaps:     d.swaps.Snapshot(),
+		Directory: d.directory.Snapshot(),
 	}
 	if err := d.store.SaveCheckpoint(st); err != nil {
 		log.Printf("[pqpayd] WARN: failed to save binary checkpoint: %v", err)
@@ -677,8 +691,9 @@ func (d *Daemon) persistLocked() {
 			Pool:    d.pool.Snapshot(),
 			Runtime: d.host.ActiveRuntime(),
 			Vaults:  d.vaults.Snapshot(),
-			Staking: d.staking.Snapshot(),
-			Swaps:   d.swaps.Snapshot(),
+			Staking:   d.staking.Snapshot(),
+			Swaps:     d.swaps.Snapshot(),
+			Directory: d.directory.Snapshot(),
 		}
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to write initial checkpoint: %v", err)
@@ -691,8 +706,9 @@ func (d *Daemon) persistLocked() {
 	meta := &storage.MetaState{
 		Runtime: d.host.ActiveRuntime(),
 		Vaults:  d.vaults.Snapshot(),
-		Staking: d.staking.Snapshot(),
-		Swaps:   d.swaps.Snapshot(),
+		Staking:   d.staking.Snapshot(),
+		Swaps:     d.swaps.Snapshot(),
+		Directory: d.directory.Snapshot(),
 	}
 	if err := d.store.AppendMeta(meta); err != nil {
 		log.Printf("[pqpayd] WARN: failed to append metadata WAL record: %v", err)
@@ -712,8 +728,9 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 			Pool:    d.pool.Snapshot(),
 			Runtime: d.host.ActiveRuntime(),
 			Vaults:  d.vaults.Snapshot(),
-			Staking: d.staking.Snapshot(),
-			Swaps:   d.swaps.Snapshot(),
+			Staking:   d.staking.Snapshot(),
+			Swaps:     d.swaps.Snapshot(),
+			Directory: d.directory.Snapshot(),
 		}
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to compact binary checkpoint at #%d: %v", b.Height, err)

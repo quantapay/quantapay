@@ -522,8 +522,48 @@
           <div style="border-top:1px solid var(--border); margin-top:16px; padding-top:14px;">
             <div class="card-header" style="margin-bottom:10px;">
               <div>
+                <h3 style="font-size:15px;">📱 PayPay-Style Fast QR · Short PQ Pointer (<span class="mono">qtp1s...</span>) &amp; <span class="mono">@handle</span></h3>
+                <div class="muted" style="font-size:12.5px;">Full ML-KEM-1024 addresses are 3,210 chars, so QuantaPay derives a 69-char SHA3-256 verified <span class="mono">qtp1s...</span> pointer (QR v5) &amp; optional ML-DSA-87 owned <span class="mono">@handle</span> for instant smartphone scanning with zero trust in RPC nodes.</div>
+              </div>
+              <span id="dir-reg-pill" class="pill">Unregistered</span>
+            </div>
+            <div style="display:grid; grid-template-columns:minmax(180px,220px) 1fr; gap:16px; align-items:start;">
+              <div style="background:#ffffff; border-radius:14px; padding:12px; text-align:center;">
+                <div id="overview-qr-box" style="line-height:0; min-height:176px; display:flex; align-items:center; justify-content:center;"></div>
+                <div id="overview-qr-caption" style="color:#1e293b; font-size:11px; font-weight:700; margin-top:6px;">Scan to Pay Privately</div>
+              </div>
+              <div>
+                <div class="form-row" style="margin-bottom:8px;">
+                  <label class="field-label">69-Char SHA3-256 Short Pointer (<span class="mono">qtp1s...</span>)</label>
+                  <div class="inline-row">
+                    <div id="wallet-short-ptr" class="code-box" style="flex:1; font-size:11.5px; padding:8px 10px;"></div>
+                    <button class="btn btn-secondary btn-sm" onclick="copyText(state.wallet.short_pointer, 'Short PQ pointer (qtp1s...) copied!')">Copy Pointer</button>
+                  </div>
+                </div>
+                <div class="grid-2" style="gap:10px;">
+                  <div class="form-row" style="margin-bottom:8px;">
+                    <label class="field-label">Claim Optional <span class="mono">@handle</span> (ML-DSA-87 owned)</label>
+                    <input id="dir-handle-input" type="text" maxlength="33" placeholder="e.g. @coffee or @alice" />
+                  </div>
+                  <div class="form-row" style="margin-bottom:8px;">
+                    <label class="field-label">Display Name / Shop Label (optional)</label>
+                    <input id="dir-label-input" type="text" maxlength="48" placeholder="e.g. QuantaPay Cafe" />
+                  </div>
+                </div>
+                <div class="inline-row" style="margin-top:4px;">
+                  <button id="btn-dir-register" class="btn btn-emerald btn-sm" onclick="doRegisterDirectoryHandle()">⚡ Register Short QR / @handle On-Chain</button>
+                  <button class="btn btn-secondary btn-sm" onclick="refreshMyDirectoryStatus()">↻ Check Status</button>
+                </div>
+                <div id="dir-reg-msg" class="muted" style="font-size:12px; margin-top:6px;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--border); margin-top:16px; padding-top:14px;">
+            <div class="card-header" style="margin-bottom:10px;">
+              <div>
                 <h3 style="font-size:15px;">Payment Request Link (<span class="mono">quantapay:</span> URI)</h3>
-                <div class="muted" style="font-size:12.5px;">Pre-fill an exact amount &amp; encrypted memo for merchants or invoices. Pasting this URI into any QuantaPay Web or CLI wallet auto-fills the send form.</div>
+                <div class="muted" style="font-size:12.5px;">Pre-fill an exact amount &amp; encrypted memo for merchants or invoices. Updating amount/memo automatically updates the PayPay-style QR above!</div>
               </div>
               <div class="inline-row">
                 <button class="btn btn-primary btn-sm" onclick="copyPaymentURI()">Copy <span class="mono">quantapay:</span> URI</button>
@@ -616,9 +656,20 @@
             <span class="pill pill-emerald">128-bit PQ ZK · Dandelion++</span>
           </div>
 
+          <div id="send-invoice-banner" class="banner banner-info hidden" style="font-size:13px; margin-bottom:12px;"></div>
+
           <div class="form-row">
-            <label class="field-label">Recipient Stealth Address (<span class="mono">qtpzk1...</span>) or Payment URI (<span class="mono">quantapay:...</span>)</label>
-            <textarea id="send-to" class="mono" rows="2" placeholder="Paste qtpzk1... address OR quantapay:qtpzk1...?amount=10&amp;memo=..." oninput="liveValidateRecipient()"></textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+              <label class="field-label" style="margin:0;">Recipient: <span class="mono">@handle</span>, <span class="mono">qtp1s...</span>, <span class="mono">qtpzk1...</span>, <span class="mono">qtpinv1...</span> Invoice, or <span class="mono">quantapay:</span> URI</label>
+              <div class="inline-row">
+                <button class="btn btn-primary btn-sm" type="button" onclick="openQRScanner()">📷 Scan QR</button>
+                <select id="send-contacts-select" onchange="pickSavedContact(this.value)" style="background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:5px 8px; font-size:12px; max-width:170px;">
+                  <option value="">📒 Contacts…</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" type="button" onclick="saveCurrentRecipientAsContact()">+ Save</button>
+              </div>
+            </div>
+            <textarea id="send-to" class="mono" rows="2" placeholder="Paste @handle, qtp1s... pointer, qtpzk1... address, qtpinv1... invoice, or quantapay:... URI" oninput="liveValidateRecipient()"></textarea>
             <div id="send-to-status" class="muted" style="margin-top:5px;"></div>
           </div>
 
@@ -633,6 +684,10 @@
             <div class="form-row">
               <label class="field-label">Encrypted Memo (optional, ML-KEM-1024, max 128 bytes)</label>
               <input id="send-memo" type="text" maxlength="120" placeholder="Private encrypted memo visible only to recipient" />
+              <label style="display:flex; align-items:center; gap:7px; font-size:12px; color:var(--muted); margin-top:6px; cursor:pointer;">
+                <input id="send-include-refund" type="checkbox" style="width:auto;" />
+                <span>↩ Include encrypted 1-click refund pointer (<span class="mono">|r:qtp1s...</span> — zero on-chain leak)</span>
+              </label>
             </div>
           </div>
 
@@ -720,6 +775,14 @@
             </div>
 
             <div id="pos-pay-controls">
+              <div style="display:inline-flex; flex-direction:column; align-items:center; background:#ffffff; border-radius:14px; padding:12px 14px; margin-bottom:14px;">
+                <div id="pos-qr-box" style="line-height:0;"></div>
+                <div id="pos-qr-hint" style="color:#1e293b; font-size:11px; font-weight:700; margin-top:6px;">Scan with QuantaPay Wallet (PayPay-Style MPM QR)</div>
+              </div>
+              <div id="pos-qr-reg-warn" class="banner banner-info hidden" style="max-width:600px; margin:0 auto 12px auto; font-size:12px;">
+                Tip: Register your 69-char <span class="mono">qtp1s...</span> short pointer on-chain once so customers scanning this QR resolve your address automatically!
+                <button class="btn btn-emerald btn-sm" style="margin-left:8px;" onclick="doRegisterDirectoryHandle()">⚡ Register Now</button>
+              </div>
               <div class="inline-row" style="justify-content:center; margin-bottom:12px;">
                 <button class="btn btn-primary btn-sm" onclick="copyPOSURI()">Copy <span class="mono">quantapay:</span> URI</button>
                 <button class="btn btn-secondary btn-sm" onclick="copyPOSPayLink()">Copy Customer Pay Link</button>
@@ -732,6 +795,73 @@
             <div id="pos-confirmed-box" class="hidden" style="max-width:620px; margin:12px auto 0 auto;">
               <div id="pos-confirmed-details" class="banner banner-ok" style="text-align:left; font-size:13px;"></div>
               <button class="btn btn-emerald" onclick="resetPOSCheckout()">+ Start New Sale</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>🧾 PayPal / Venmo-Style Stateless Invoice &amp; Split Bill Builder</h3>
+              <div class="muted" style="font-size:12.5px;">Create a SHA3-checksummed <span class="mono">qtpinv1...</span> bill link with optional fiat display price, Split Bill division (2–100 ways), and expiration — zero central invoice server!</div>
+            </div>
+            <a href="./checkout-demo.html" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">⚡ Stripe-Style Web Checkout Demo ↗</a>
+          </div>
+          <div class="grid-2">
+            <div class="form-row">
+              <label class="field-label">Item / Invoice Title</label>
+              <input id="inv-title" type="text" maxlength="80" placeholder="e.g. Team Dinner / Design Invoice #42" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Merchant / Sender Display Name (optional)</label>
+              <input id="inv-merchant" type="text" maxlength="48" placeholder="e.g. QuantaPay Cafe" />
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px;">
+            <div class="form-row">
+              <label class="field-label">Total Amount (QTP)</label>
+              <input id="inv-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 40" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Split Bill (People)</label>
+              <input id="inv-split" type="number" min="1" max="100" value="1" />
+            </div>
+            <div class="form-row">
+              <label class="field-label">Fiat Display Ref</label>
+              <div class="inline-row" style="gap:6px;">
+                <select id="inv-fiat-ccy" style="width:74px; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 6px; font-size:12.5px;">
+                  <option value="">None</option>
+                  <option value="USD">USD</option>
+                  <option value="JPY">JPY</option>
+                  <option value="EUR">EUR</option>
+                </select>
+                <input id="inv-fiat-amt" type="text" maxlength="16" placeholder="e.g. 20.00" style="flex:1;" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Expires In</label>
+              <select id="inv-expires" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+                <option value="0">Never</option>
+                <option value="3600">1 Hour</option>
+                <option value="86400" selected>24 Hours</option>
+                <option value="604800">7 Days</option>
+              </select>
+            </div>
+          </div>
+          <div id="inv-error" class="banner banner-err hidden"></div>
+          <button class="btn btn-primary btn-sm" onclick="doBuildStatelessInvoice()">Generate Shareable Invoice Link &amp; QR</button>
+          <div id="inv-output" class="hidden" style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border); display:grid; grid-template-columns:minmax(170px,200px) 1fr; gap:16px; align-items:start;">
+            <div style="background:#ffffff; border-radius:12px; padding:10px; text-align:center;">
+              <div id="inv-qr-box" style="line-height:0;"></div>
+              <div style="color:#1e293b; font-size:11px; font-weight:700; margin-top:4px;">Scan Invoice QR</div>
+            </div>
+            <div>
+              <div id="inv-summary" style="font-size:13px; margin-bottom:8px;"></div>
+              <div id="inv-url-box" class="code-box" style="max-height:72px; overflow:auto; font-size:11px; margin-bottom:10px;"></div>
+              <div class="inline-row">
+                <button class="btn btn-emerald btn-sm" onclick="copyText(state.lastInvoiceUrl, 'Shareable Invoice URL copied!')">Copy Pay Link</button>
+                <button class="btn btn-secondary btn-sm" onclick="copyText(state.lastInvoiceCode, 'qtpinv1... code copied!')">Copy qtpinv1 Code</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1489,7 +1619,20 @@
 
   <div id="toast" class="toast no-print"></div>
 
-  <!-- Go WASM runtime (inlined automatically in offline build) -->
+  <!-- PayPay-Style Camera QR Scanner Modal -->
+  <div id="qr-scanner-modal" class="hidden no-print" style="position:fixed; inset:0; z-index:9999; background:rgba(4,8,20,0.84); backdrop-filter:blur(6px); display:flex; align-items:center; justify-content:center; padding:16px;">
+    <div style="width:100%; max-width:440px; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <strong style="font-size:15px;">📷 Scan QuantaPay QR Code</strong>
+        <button class="btn btn-secondary btn-sm" onclick="closeQRScanner()">Close</button>
+      </div>
+      <video id="qr-scanner-video" autoplay playsinline muted style="width:100%; border-radius:12px; background:#000; max-height:300px; object-fit:cover;"></video>
+      <div id="qr-scanner-status" class="muted" style="font-size:12.5px; margin-top:10px; text-align:center;">Point your camera at any <span class="mono">quantapay:</span>, <span class="mono">qtp1s...</span>, or <span class="mono">qtpinv1...</span> QR code.</div>
+    </div>
+  </div>
+
+  <!-- Zero-dependency ISO/IEC 18004 QR Encoder & Go WASM runtime (inlined automatically in offline build) -->
+  <script src="./qr.js"></script>
   <script src="./wasm_exec.js"></script>
   <script>
     const VAULT_STORAGE_KEY = 'quantapay_vault_v1';
@@ -1498,6 +1641,7 @@
     const RPC_POOL_STORAGE_KEY = 'quantapay_rpc_pool_v1';
     const SCAN_SERVER_URL_KEY = 'quantapay_scan_server_v1';
     const SCAN_SERVER_ADMIN_TOKEN_KEY = 'quantapay_scan_admin_token_v1';
+    const CONTACTS_STORAGE_KEY = 'quantapay_contacts_v1';
     const DEFAULT_RPC = 'https://explorer.quantapay.org';
     const ATOMIC_PER_QTP = 100_000_000;
     const PBKDF2_ITERS = 310000;
@@ -1546,6 +1690,15 @@
       lastPaymentProof: '',
       lastPaymentProofs: [],
       lastPaymentURI: '',
+      myDirHandle: '',
+      myDirLabel: '',
+      myDirRegistered: false,
+      resolvedRecipient: null, // { query, address, pointer, handle, label }
+      activeCheckout: null,    // { id, to, title, merchant, amount, origin }
+      lastInvoiceUrl: '',
+      lastInvoiceCode: '',
+      qrStream: null,
+      qrScanRaf: null,
       sendCancelRequested: false,
       sendRunning: false,
       consolidateRunning: false,
@@ -2089,8 +2242,18 @@
         modePill.textContent = 'AES-256-GCM Encrypted';
       }
 
+      if (!walletObj.short_pointer && walletObj.address) {
+        try { walletObj.short_pointer = wasmCall('computeShortPointer', walletObj.address).pointer; } catch (_) {}
+      }
+      state.myDirHandle = '';
+      state.myDirLabel = '';
+      state.myDirRegistered = false;
+      state.resolvedRecipient = null;
+
       document.getElementById('backup-reminder').classList.toggle('hidden', !showBackupBanner);
       document.getElementById('wallet-address-box').textContent = walletObj.address;
+      const ptrBox = document.getElementById('wallet-short-ptr');
+      if (ptrBox) ptrBox.textContent = walletObj.short_pointer || '';
       document.getElementById('wallet-spend-pk').textContent = walletObj.spend_pk_hash;
       document.getElementById('wallet-val-id').textContent = walletObj.validator_id;
       document.getElementById('wallet-vk-box').textContent = walletObj.viewing_key || '';
@@ -2099,7 +2262,9 @@
       document.getElementById('btn-toggle-vk').textContent = 'Reveal Viewing Key';
       document.getElementById('req-amount').value = '';
       document.getElementById('req-memo').value = '';
+      renderContactsSelect();
       updatePaymentURI();
+      refreshMyDirectoryStatus();
       document.getElementById('rpc-url-input').value = state.rpcEndpoints.join(', ');
       updateRPCStatusBadge();
       const scanUrlEl = document.getElementById('scan-server-url-input');
@@ -2177,6 +2342,7 @@
     }
 
     function lockWallet() {
+      closeQRScanner();
       state.syncCancelToken++;
       state.syncInFlight = false;
       state.sendCancelRequested = true;
@@ -3589,14 +3755,20 @@
         const extraRow = unspent.length > MAX_SHOW
           ? `<tr><td colspan="4" class="muted" style="text-align:center;">Showing newest ${MAX_SHOW} of ${unspent.length.toLocaleString()} unspent shielded notes (full balance included above).</td></tr>`
           : '';
-        tbody.innerHTML = displayNotes.map(n => `
+        tbody.innerHTML = displayNotes.map(n => {
+          const refInfo = extractRefundPointerJS(n.memo || '');
+          const memoHtml = refInfo.hasRefund
+            ? `${escapeHtml(refInfo.cleanMemo || 'Payment')} <button class="btn btn-secondary btn-sm" style="margin-left:6px;padding:2px 8px;font-size:11px;" onclick="startOneClickRefund('${escapeHtml(refInfo.pointer)}', ${Number(n.value_atomic || 0)}, '${escapeHtml((refInfo.cleanMemo || '').replace(/'/g, ''))}')">↩ 1-Click Refund</button>`
+            : escapeHtml(n.memo || '—');
+          return `
           <tr>
             <td class="mono">#${n.leaf_index}</td>
             <td class="mono" style="color:var(--emerald);font-weight:600;">${n.value_qtp}</td>
-            <td>${escapeHtml(n.memo || '—')}</td>
+            <td>${memoHtml}</td>
             <td class="mono muted">${n.nullifier_hex.slice(0, 16)}…</td>
           </tr>
-        `).join('') + extraRow;
+        `;
+        }).join('') + extraRow;
       }
     }
 
@@ -3828,11 +4000,13 @@
         const orderRef = generatePOSOrderRef();
         const fullMemo = itemLabel ? `${itemLabel} [${orderRef}]` : orderRef;
 
+        const shortTarget = state.myDirHandle ? `@${state.myDirHandle}` : (state.wallet.short_pointer || state.wallet.address);
+        const qrUriRes = wasmCall('formatPaymentURI', shortTarget, String(amountAtomic), fullMemo);
         const uriRes = wasmCall('formatPaymentURI', state.wallet.address, String(amountAtomic), fullMemo);
         const baseOrigin = window.location.protocol.startsWith('http')
           ? `${window.location.origin}${window.location.pathname}`
           : 'https://wallet.quantapay.org/';
-        const payLink = `${baseOrigin}#pay=${encodeURIComponent(uriRes.uri)}`;
+        const payLink = `${baseOrigin}#pay=${encodeURIComponent(qrUriRes.uri)}`;
 
         clearInterval(state.posTimer);
         state.posActive = {
@@ -3844,7 +4018,8 @@
           confirmedAtomic: 0,
           confirmedLeaves: new Set(),
           mempoolSigHashes: new Set(),
-          uri: uriRes.uri,
+          uri: qrUriRes.uri,
+          fullUri: uriRes.uri,
           payLink,
           startedAt: Date.now(),
           detectedAt: 0,
@@ -3862,9 +4037,19 @@
         document.getElementById('pos-big-icon').textContent = '💳';
         document.getElementById('pos-big-amount').textContent = formatQTP(amountAtomic);
         document.getElementById('pos-big-sub').textContent =
-          itemLabel ? `${itemLabel} · Ready for private 128-bit zk-STARK payment` : 'Share the payment link or URI below — confirmation lights up automatically!';
-        document.getElementById('pos-uri-box').textContent = uriRes.uri;
+          itemLabel ? `${itemLabel} · Ready for private 128-bit zk-STARK payment` : 'Scan the PayPay-style QR or share the link below — confirmation lights up automatically!';
+        document.getElementById('pos-uri-box').textContent = qrUriRes.uri;
         document.getElementById('pos-timer').textContent = '0.0s';
+        const posQrEl = document.getElementById('pos-qr-box');
+        if (posQrEl && window.QuantaPayQR) {
+          try {
+            window.QuantaPayQR.renderInto(posQrEl, qrUriRes.uri, 212);
+          } catch (qe) {
+            posQrEl.textContent = qe.message;
+          }
+        }
+        const regWarn = document.getElementById('pos-qr-reg-warn');
+        if (regWarn) regWarn.classList.toggle('hidden', Boolean(state.myDirRegistered));
 
         if (!state.sseConnected) connectLiveSSE();
         state.posTimer = setInterval(() => {
@@ -4024,10 +4209,357 @@
       return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
+    // ---------- Phase 10.5A: Short PQ Pointers (qtp1s...), @handles, Invoices, Refund Pointers, Contacts & Camera QR ----------
+    function extractRefundPointerJS(memo) {
+      const m = String(memo || '');
+      const idx = m.lastIndexOf('|r:');
+      if (idx < 0) return { hasRefund: false, pointer: '', cleanMemo: m };
+      const cand = m.slice(idx + 3).trim().slice(0, 69).toLowerCase();
+      if (!/^qtp1s[0-9a-f]{64}$/.test(cand)) return { hasRefund: false, pointer: '', cleanMemo: m };
+      return { hasRefund: true, pointer: cand, cleanMemo: m.slice(0, idx).trim() };
+    }
+
+    function startOneClickRefund(refundPtr, amountAtomic, cleanMemo) {
+      if (!state.wallet) return;
+      document.getElementById('send-to').value = refundPtr;
+      if (amountAtomic > 0) {
+        document.getElementById('send-amount').value = (amountAtomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+      }
+      document.getElementById('send-memo').value = (`Refund: ${cleanMemo || 'Order'}`).slice(0, 120);
+      const refChk = document.getElementById('send-include-refund');
+      if (refChk) refChk.checked = false;
+      switchTab('send');
+      liveValidateRecipient();
+      updateSendSplitPreview();
+      showToast('↩ Buyer refund pointer loaded (SHA3-256 verifying via directory)…');
+    }
+
+    async function refreshMyDirectoryStatus() {
+      if (!state.wallet || !state.wallet.short_pointer || state.offlineEmbedded) return;
+      const pill = document.getElementById('dir-reg-pill');
+      const msg = document.getElementById('dir-reg-msg');
+      try {
+        const resp = await rpcFetch(`/api/directory/resolve?q=${encodeURIComponent(state.wallet.short_pointer)}`);
+        if (resp.ok) {
+          const rec = await resp.json();
+          const chk = wasmCall('verifyShortPointer', state.wallet.short_pointer, rec.address || '');
+          if (chk.valid) {
+            state.myDirRegistered = true;
+            state.myDirHandle = rec.handle || '';
+            state.myDirLabel = rec.label || '';
+            if (pill) {
+              pill.className = 'pill pill-emerald';
+              pill.textContent = rec.handle ? `✓ @${rec.handle} Active` : '✓ Short QR Active';
+            }
+            const hInp = document.getElementById('dir-handle-input');
+            const lInp = document.getElementById('dir-label-input');
+            if (hInp && rec.handle && !hInp.value) hInp.value = `@${rec.handle}`;
+            if (lInp && rec.label && !lInp.value) lInp.value = rec.label;
+            if (msg) msg.innerHTML = `<span style="color:var(--emerald);">✓ Confirmed on BFT consensus${rec.handle ? ` as <strong>@${escapeHtml(rec.handle)}</strong>` : ''} (Block #${Number(rec.updated_height || rec.registered_height || 0).toLocaleString()}).</span>`;
+            document.getElementById('pos-qr-reg-warn')?.classList.add('hidden');
+            updatePaymentURI();
+            return;
+          }
+        }
+        state.myDirRegistered = false;
+        if (pill) {
+          pill.className = 'pill pill-amber';
+          pill.textContent = 'Not Registered Yet';
+        }
+        if (msg) msg.textContent = 'Click "Register Short QR / @handle On-Chain" once (free ML-DSA-87 signature) so PayPay-style QR scans resolve your 3,210-char PQ address automatically.';
+      } catch (_) {}
+    }
+
+    async function doRegisterDirectoryHandle() {
+      const btn = document.getElementById('btn-dir-register');
+      const msg = document.getElementById('dir-reg-msg');
+      if (!state.wallet) return;
+      try {
+        const handle = (document.getElementById('dir-handle-input')?.value || '').trim();
+        const label = (document.getElementById('dir-label-input')?.value || '').trim();
+        if (btn) { btn.disabled = true; btn.textContent = 'Signing ML-DSA-87…'; }
+        const signed = wasmCall('signDirectoryRegister', state.wallet.seed_hex, handle, label);
+        const resp = await rpcFetch('/api/directory/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: signed.request_json,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        state.myDirRegistered = true;
+        if (data.handle) state.myDirHandle = data.handle;
+        if (label) state.myDirLabel = label;
+        const pill = document.getElementById('dir-reg-pill');
+        if (pill) {
+          pill.className = 'pill pill-emerald';
+          pill.textContent = state.myDirHandle ? `✓ @${state.myDirHandle} Active` : '✓ Short QR Active';
+        }
+        if (msg) msg.innerHTML = `<span style="color:var(--emerald);">✓ Registered${state.myDirHandle ? ` <strong>@${escapeHtml(state.myDirHandle)}</strong>` : ''} &amp; broadcast via BFT consensus (${escapeHtml(data.pointer || signed.pointer)}).</span>`;
+        document.getElementById('pos-qr-reg-warn')?.classList.add('hidden');
+        updatePaymentURI();
+        showToast(state.myDirHandle ? `@${state.myDirHandle} & Short QR registered on-chain!` : '69-char Short QR pointer registered on-chain!');
+        setTimeout(() => refreshMyDirectoryStatus(), 5500);
+      } catch (e) {
+        if (msg) msg.innerHTML = `<span style="color:var(--rose);">✗ ${escapeHtml(e.message)}</span>`;
+        showToast('Directory registration failed: ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '⚡ Register Short QR / @handle On-Chain'; }
+      }
+    }
+
+    async function resolveDirectoryTargetZeroTrust(rawTarget) {
+      const q = String(rawTarget || '').trim();
+      if (!q) throw new Error('Recipient is required');
+      if (q.startsWith('qtpzk1')) {
+        const v = wasmCall('validateAddress', q);
+        if (!v.valid) throw new Error(v.reason || 'Invalid qtpzk1 address');
+        return { query: q, address: q, pointer: wasmCall('computeShortPointer', q).pointer, handle: '', label: '' };
+      }
+      const isPtr = /^qtp1s[0-9a-f]{64}$/i.test(q);
+      const isHandle = /^@[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$/i.test(q);
+      if (!isPtr && !isHandle) {
+        throw new Error('Recipient must be a qtpzk1... address, 69-char qtp1s... pointer, or @handle');
+      }
+      const resp = await rpcFetch(`/api/directory/resolve?q=${encodeURIComponent(q)}`);
+      const rec = await resp.json().catch(() => ({}));
+      if (!resp.ok || !rec.address) {
+        throw new Error(rec.error || `Directory entry "${q}" not found on-chain`);
+      }
+      if (isPtr) {
+        const chk = wasmCall('verifyShortPointer', q.toLowerCase(), rec.address);
+        if (!chk.valid) {
+          throw new Error(`SECURITY ALERT — RPC returned mismatched address for ${q}: ${chk.reason}`);
+        }
+      } else {
+        const wantHandle = q.slice(1).toLowerCase();
+        if ((rec.handle || '').toLowerCase() !== wantHandle) {
+          throw new Error(`SECURITY ALERT — RPC returned handle @${rec.handle || '?'} instead of @${wantHandle}`);
+        }
+        const chk = wasmCall('verifyShortPointer', rec.pointer || '', rec.address);
+        if (!chk.valid) {
+          throw new Error(`SECURITY ALERT — invalid short pointer checksum for @${wantHandle}`);
+        }
+      }
+      return {
+        query: q,
+        address: rec.address,
+        pointer: rec.pointer || '',
+        handle: rec.handle || '',
+        label: rec.label || '',
+      };
+    }
+
+    function doBuildStatelessInvoice() {
+      const errEl = document.getElementById('inv-error');
+      const outEl = document.getElementById('inv-output');
+      errEl.classList.add('hidden');
+      try {
+        if (!state.wallet) throw new Error('Unlock wallet first');
+        const to = state.myDirHandle ? `@${state.myDirHandle}` : (state.wallet.short_pointer || state.wallet.address);
+        const title = (document.getElementById('inv-title')?.value || '').trim();
+        const merchant = (document.getElementById('inv-merchant')?.value || state.myDirLabel || '').trim();
+        const amtFloat = parseFloat(document.getElementById('inv-amount')?.value || '0');
+        const amountAtomic = amtFloat > 0 ? Math.round(amtFloat * ATOMIC_PER_QTP) : 0;
+        const splitWays = Math.max(1, Math.min(100, parseInt(document.getElementById('inv-split')?.value || '1', 10) || 1));
+        const fiatCcy = (document.getElementById('inv-fiat-ccy')?.value || '').trim();
+        const fiatAmt = (document.getElementById('inv-fiat-amt')?.value || '').trim();
+        const expSec = parseInt(document.getElementById('inv-expires')?.value || '0', 10) || 0;
+        const expiresUnix = expSec > 0 ? Math.floor(Date.now() / 1000) + expSec : 0;
+
+        const payload = {
+          v: 1,
+          to,
+          title,
+          merchant,
+          amount: amountAtomic,
+          split_ways: splitWays > 1 ? splitWays : 0,
+          fiat_ccy: fiatCcy,
+          fiat_amt: fiatAmt,
+          expires_unix: expiresUnix,
+        };
+        const res = wasmCall('encodeInvoice', JSON.stringify(payload));
+        const baseOrigin = window.location.protocol.startsWith('http')
+          ? `${window.location.origin}${window.location.pathname}`
+          : 'https://wallet.quantapay.org/';
+        const invUrl = `${baseOrigin}#invoice=${encodeURIComponent(res.invoice_code)}`;
+        state.lastInvoiceCode = res.invoice_code;
+        state.lastInvoiceUrl = invUrl;
+
+        document.getElementById('inv-summary').innerHTML =
+          `<strong>${escapeHtml(title || 'Payment Request')}</strong> (${escapeHtml(res.id)})<br/>` +
+          `To: <span class="mono">${escapeHtml(to.length > 26 ? to.slice(0, 22) + '…' : to)}</span>` +
+          (amountAtomic > 0 ? ` · Total: <strong style="color:var(--emerald);">${formatQTP(amountAtomic)}</strong>` : '') +
+          (splitWays > 1 ? ` · <strong>Split ${splitWays} ways → ${escapeHtml(res.per_person_qtp)} / person</strong>` : '') +
+          (fiatCcy && fiatAmt ? ` · Ref: ${escapeHtml(fiatAmt)} ${escapeHtml(fiatCcy)}` : '');
+        document.getElementById('inv-url-box').textContent = invUrl;
+        const qrBox = document.getElementById('inv-qr-box');
+        if (qrBox && window.QuantaPayQR) {
+          window.QuantaPayQR.renderInto(qrBox, invUrl, 176);
+        }
+        outEl.classList.remove('hidden');
+        showToast('Stateless qtpinv1... invoice & QR generated!');
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    function loadContacts() {
+      try { return JSON.parse(localStorage.getItem(CONTACTS_STORAGE_KEY) || '[]') || []; } catch { return []; }
+    }
+
+    function renderContactsSelect() {
+      const sel = document.getElementById('send-contacts-select');
+      if (!sel) return;
+      const list = loadContacts();
+      sel.innerHTML = '<option value="">📒 Contacts (' + list.length + ')</option>' +
+        list.map((c, i) => `<option value="${i}">${escapeHtml(c.name)} (${escapeHtml(c.target.slice(0, 14))}${c.target.length > 14 ? '…' : ''})</option>`).join('');
+    }
+
+    function pickSavedContact(idxStr) {
+      if (idxStr === '') return;
+      const list = loadContacts();
+      const c = list[parseInt(idxStr, 10)];
+      if (!c) return;
+      document.getElementById('send-to').value = c.target;
+      liveValidateRecipient();
+      showToast(`Selected contact: ${c.name}`);
+    }
+
+    function saveCurrentRecipientAsContact() {
+      const target = (document.getElementById('send-to')?.value || '').trim();
+      if (!target) { showToast('Enter a recipient (@handle, qtp1s..., or qtpzk1...) first.'); return; }
+      const defaultName = (state.resolvedRecipient && (state.resolvedRecipient.label || (state.resolvedRecipient.handle ? '@' + state.resolvedRecipient.handle : ''))) || '';
+      const name = prompt('Contact nickname (stored locally in this browser only):', defaultName);
+      if (!name || !name.trim()) return;
+      const list = loadContacts().filter(c => c.target !== target);
+      list.unshift({ name: name.trim().slice(0, 40), target });
+      localStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(list.slice(0, 50)));
+      renderContactsSelect();
+      showToast(`Saved "${name.trim()}" to local contacts!`);
+    }
+
+    async function openQRScanner() {
+      const modal = document.getElementById('qr-scanner-modal');
+      const video = document.getElementById('qr-scanner-video');
+      const status = document.getElementById('qr-scanner-status');
+      if (!modal || !video) return;
+      modal.classList.remove('hidden');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        status.textContent = 'Camera API unavailable in this browser context (HTTPS required). Paste the QR URI directly into the Recipient box.';
+        return;
+      }
+      if (typeof window.BarcodeDetector === 'undefined') {
+        status.textContent = 'Native BarcodeDetector QR decoding is supported in Chrome / Edge / Android Chrome. On Safari/Firefox, scan with your phone camera app to open the QuantaPay Pay Link directly!';
+        return;
+      }
+      try {
+        status.textContent = 'Requesting camera permission…';
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+        state.qrStream = stream;
+        video.srcObject = stream;
+        await video.play();
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        status.textContent = 'Scanning… point camera at a QuantaPay QR code.';
+        const scanFrame = async () => {
+          if (!state.qrStream) return;
+          try {
+            const codes = await detector.detect(video);
+            if (codes && codes.length > 0 && codes[0].rawValue) {
+              const raw = String(codes[0].rawValue).trim();
+              closeQRScanner();
+              handleScannedOrLinkedPaymentPayload(raw);
+              showToast('✓ QR Code scanned!');
+              return;
+            }
+          } catch (_) {}
+          state.qrScanRaf = requestAnimationFrame(scanFrame);
+        };
+        state.qrScanRaf = requestAnimationFrame(scanFrame);
+      } catch (e) {
+        status.textContent = 'Camera error: ' + e.message;
+      }
+    }
+
+    function closeQRScanner() {
+      if (state.qrScanRaf) { cancelAnimationFrame(state.qrScanRaf); state.qrScanRaf = null; }
+      if (state.qrStream) {
+        state.qrStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+        state.qrStream = null;
+      }
+      const video = document.getElementById('qr-scanner-video');
+      if (video) video.srcObject = null;
+      document.getElementById('qr-scanner-modal')?.classList.add('hidden');
+    }
+
+    function applyInvoiceObjectToSend(inv, perPersonAtomic, expired, isCheckout, checkoutOrigin) {
+      const banner = document.getElementById('send-invoice-banner');
+      state.activeCheckout = isCheckout ? {
+        id: inv.id || '',
+        to: inv.to || '',
+        title: inv.title || '',
+        merchant: inv.merchant || '',
+        amount: perPersonAtomic || inv.amount || 0,
+        origin: checkoutOrigin || '',
+      } : null;
+
+      document.getElementById('send-to').value = inv.to || '';
+      const amtToPay = perPersonAtomic || inv.amount || 0;
+      if (amtToPay > 0) {
+        document.getElementById('send-amount').value = (amtToPay / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+      }
+      const memoParts = [];
+      if (inv.title) memoParts.push(inv.title);
+      if (inv.id) memoParts.push(`[${inv.id}]`);
+      if (memoParts.length > 0) {
+        document.getElementById('send-memo').value = memoParts.join(' ').slice(0, 120);
+      }
+      if (banner) {
+        const fiatTxt = (inv.fiat_ccy && inv.fiat_amt) ? ` (≈ ${escapeHtml(inv.fiat_amt)} ${escapeHtml(inv.fiat_ccy)})` : '';
+        const splitTxt = inv.split_ways > 1 ? ` · <strong>Split ${inv.split_ways} ways → ${formatQTP(amtToPay)} / person</strong>` : '';
+        const expWarn = expired ? ' <strong style="color:var(--rose);">[EXPIRED INVOICE]</strong>' : '';
+        banner.innerHTML =
+          `<strong>${isCheckout ? '🛒 Web Checkout Request' : '🧾 Stateless QuantaPay Invoice'}:</strong> ` +
+          `${escapeHtml(inv.merchant ? inv.merchant + ' — ' : '')}${escapeHtml(inv.title || inv.id || 'Payment')}` +
+          `${amtToPay > 0 ? ` · <strong>${formatQTP(amtToPay)}</strong>${fiatTxt}` : ''}${splitTxt}${expWarn}`;
+        banner.classList.remove('hidden');
+      }
+      switchTab('send');
+      liveValidateRecipient();
+      updateSendSplitPreview();
+    }
+
+    function handleScannedOrLinkedPaymentPayload(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return;
+      if (s.includes('#invoice=') || s.startsWith('qtpinv1')) {
+        try {
+          const parsed = wasmCall('parseInvoice', s);
+          applyInvoiceObjectToSend(parsed.invoice, parsed.per_person_atomic, parsed.expired, false, '');
+          return;
+        } catch (e) {
+          showToast('Invoice parse error: ' + e.message);
+        }
+      }
+      if (s.includes('#pay=')) {
+        const idx = s.indexOf('#pay=');
+        const uri = decodeURIComponent(s.slice(idx + 5));
+        document.getElementById('send-to').value = uri;
+        switchTab('send');
+        liveValidateRecipient();
+        return;
+      }
+      document.getElementById('send-to').value = s;
+      switchTab('send');
+      liveValidateRecipient();
+    }
+
     // ---------- Payment Request URI & Deep-Link Helpers ----------
     function updatePaymentURI() {
       if (!state.wallet) return;
       const box = document.getElementById('wallet-uri-box');
+      const qrBox = document.getElementById('overview-qr-box');
+      const qrCap = document.getElementById('overview-qr-caption');
       try {
         const amtRaw = (document.getElementById('req-amount')?.value || '').trim();
         const memo = document.getElementById('req-memo')?.value || '';
@@ -4036,12 +4568,21 @@
           const amtFloat = parseFloat(amtRaw);
           if (amtFloat > 0) amountAtomicStr = String(Math.round(amtFloat * ATOMIC_PER_QTP));
         }
-        const res = wasmCall('formatPaymentURI', state.wallet.address, amountAtomicStr, memo);
-        state.lastPaymentURI = res.uri;
-        box.textContent = res.uri;
+        const shortTarget = state.myDirHandle ? `@${state.myDirHandle}` : (state.wallet.short_pointer || state.wallet.address);
+        const shortRes = wasmCall('formatPaymentURI', shortTarget, amountAtomicStr, memo);
+        state.lastPaymentURI = shortRes.uri;
+        if (box) box.textContent = shortRes.uri;
+        if (qrBox && window.QuantaPayQR && (shortTarget.startsWith('qtp1s') || shortTarget.startsWith('@'))) {
+          window.QuantaPayQR.renderInto(qrBox, shortRes.uri, 184);
+          if (qrCap) {
+            qrCap.textContent = state.myDirHandle
+              ? `Pay @${state.myDirHandle}${amtRaw ? ' · ' + amtRaw + ' QTP' : ''}`
+              : `Fast PQ QR (${shortTarget.slice(0, 12)}…)`;
+          }
+        }
       } catch (e) {
         state.lastPaymentURI = `quantapay:${state.wallet.address}`;
-        box.textContent = `URI error: ${e.message}`;
+        if (box) box.textContent = `URI error: ${e.message}`;
       }
     }
 
@@ -4061,8 +4602,26 @@
 
     function applyPendingDeepLinkPayment() {
       try {
-        let rawUri = '';
         const hash = window.location.hash || '';
+        if (hash.startsWith('#checkout=')) {
+          const rawB64 = decodeURIComponent(hash.slice('#checkout='.length)).replace(/-/g, '+').replace(/_/g, '/');
+          const padded = rawB64 + '='.repeat((4 - (rawB64.length % 4)) % 4);
+          const bin = atob(padded);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const obj = JSON.parse(new TextDecoder().decode(bytes));
+          if (obj && obj.to) {
+            applyInvoiceObjectToSend(obj, Number(obj.amount || 0), false, true, obj.origin || '');
+            return;
+          }
+        }
+        if (hash.startsWith('#invoice=')) {
+          const code = decodeURIComponent(hash.slice('#invoice='.length));
+          const parsed = wasmCall('parseInvoice', code);
+          applyInvoiceObjectToSend(parsed.invoice, parsed.per_person_atomic, parsed.expired, false, '');
+          return;
+        }
+        let rawUri = '';
         if (hash.startsWith('#pay=')) {
           rawUri = decodeURIComponent(hash.slice(5));
         } else {
@@ -4232,12 +4791,23 @@
     }
 
     // ---------- Send Private Transaction (Light-Client Merkle Path + 128-bit zk-STARK) ----------
+    let recipientResolveSeq = 0;
     function liveValidateRecipient() {
       const box = document.getElementById('send-to');
       const val = box.value.trim();
       const status = document.getElementById('send-to-status');
-      if (!val) { status.textContent = ''; return; }
+      state.resolvedRecipient = null;
+      if (!val) {
+        status.textContent = '';
+        return;
+      }
       try {
+        if (val.startsWith('qtpinv1') || val.includes('#invoice=')) {
+          const parsed = wasmCall('parseInvoice', val);
+          applyInvoiceObjectToSend(parsed.invoice, parsed.per_person_atomic, parsed.expired, false, '');
+          showToast('Stateless invoice auto-filled!');
+          return;
+        }
         if (val.toLowerCase().startsWith('quantapay:')) {
           const parsed = wasmCall('parsePaymentURI', val);
           box.value = parsed.address;
@@ -4246,6 +4816,24 @@
           updateSendSplitPreview();
           status.innerHTML = `<span style="color:var(--emerald);">✓ Parsed <span class="mono">quantapay:</span> Payment Request URI${parsed.amount_qtp ? ` (${escapeHtml(parsed.amount_qtp)} QTP)` : ''}${parsed.memo ? ` · Memo: "${escapeHtml(parsed.memo)}"` : ''}</span>`;
           showToast('Payment Request URI auto-filled!');
+          if (parsed.address.startsWith('qtp1s') || parsed.address.startsWith('@')) {
+            setTimeout(() => liveValidateRecipient(), 0);
+          }
+          return;
+        }
+        if (/^qtp1s[0-9a-f]{64}$/i.test(val) || /^@[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$/i.test(val)) {
+          const seq = ++recipientResolveSeq;
+          status.innerHTML = `<span style="color:var(--cyan);">Resolving <span class="mono">${escapeHtml(val)}</span> &amp; verifying SHA3-256 locally…</span>`;
+          resolveDirectoryTargetZeroTrust(val).then((resolved) => {
+            if (seq !== recipientResolveSeq) return;
+            state.resolvedRecipient = resolved;
+            const handleTxt = resolved.handle ? `<strong>@${escapeHtml(resolved.handle)}</strong> · ` : '';
+            const labelTxt = resolved.label ? `${escapeHtml(resolved.label)} · ` : '';
+            status.innerHTML = `<span style="color:var(--emerald);">✓ ${handleTxt}${labelTxt}SHA3-256 Verified PQ Stealth Address (<span class="mono">${escapeHtml(resolved.address.slice(0, 22))}…</span>)</span>`;
+          }).catch((err) => {
+            if (seq !== recipientResolveSeq) return;
+            status.innerHTML = `<span style="color:var(--rose);">✗ ${escapeHtml(err.message)}</span>`;
+          });
           return;
         }
         const res = wasmCall('validateAddress', val);
@@ -4483,13 +5071,27 @@
           throw new Error('Wallet sync is still finishing — please wait a few seconds for the progress bar to reach 100%, then click Send again.');
         }
         let to = document.getElementById('send-to').value.trim();
-        if (to.toLowerCase().startsWith('quantapay:')) {
+        if (to.toLowerCase().startsWith('quantapay:') || to.startsWith('qtpinv1') || to.includes('#invoice=')) {
           liveValidateRecipient();
           to = document.getElementById('send-to').value.trim();
         }
+        if (!to) throw new Error('Recipient (@handle, qtp1s..., or qtpzk1...) is required');
+        if (!to.startsWith('qtpzk1')) {
+          if (state.resolvedRecipient && state.resolvedRecipient.query.toLowerCase() === to.toLowerCase() && state.resolvedRecipient.address) {
+            to = state.resolvedRecipient.address;
+          } else {
+            const resolved = await resolveDirectoryTargetZeroTrust(to);
+            state.resolvedRecipient = resolved;
+            to = resolved.address;
+          }
+        }
         const amtFloat = parseFloat(document.getElementById('send-amount').value);
-        const memo = document.getElementById('send-memo').value;
-        if (!to) throw new Error('Recipient qtpzk1... address is required');
+        let memo = document.getElementById('send-memo').value;
+        const includeRefund = Boolean(document.getElementById('send-include-refund')?.checked);
+        if (includeRefund && state.wallet && state.wallet.short_pointer) {
+          const rf = wasmCall('formatRefundMemo', memo, state.wallet.short_pointer);
+          memo = rf.memo;
+        }
         if (!(amtFloat > 0)) throw new Error('Amount must be greater than 0');
 
         const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
@@ -4655,6 +5257,23 @@
 
         state.lastPaymentProofs = proofs;
         state.lastPaymentProof = proofs[0] || '';
+        if (state.activeCheckout && proofs.length > 0 && window.opener && !window.opener.closed) {
+          try {
+            const rawOrigin = String(state.activeCheckout.origin || '').trim();
+            if (/^https?:\/\/[^/\s]+$/i.test(rawOrigin)) {
+              window.opener.postMessage({
+                type: 'QUANTAPAY_PAYMENT_PROOF',
+                orderId: state.activeCheckout.id,
+                paymentProof: proofs[0],
+                sigHash: broadcasted[0]?.sighash || '',
+                amountAtomic: totalSentAtomic,
+              }, rawOrigin);
+              state.activeCheckout = null;
+              document.getElementById('send-invoice-banner')?.classList.add('hidden');
+              showToast('✓ Verified Payment Proof handed back to merchant storefront!');
+            }
+          } catch (_) {}
+        }
         const stoppedEarly = state.sendCancelRequested && broadcasted.length < totalChunks;
         if (batchErr) {
           errEl.textContent = `Stopped after ${broadcasted.length}/${totalChunks} chunks (${formatQTP(totalSentAtomic)} already broadcast): ${batchErr.message}`;

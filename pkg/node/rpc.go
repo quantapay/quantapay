@@ -73,6 +73,11 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/swaps/offers/link", withPublicCORS(d.handleLinkSwapFill))
 	mux.HandleFunc("/api/swaps/offers/cancel", withPublicCORS(d.handleCancelSwapOffer))
 
+	// Phase 10.5A Real-World Commerce: SHA3-verified short PQ pointers (qtp1s...) & ML-DSA-87 @handles.
+	mux.HandleFunc("/api/directory/register", withPublicCORS(d.handleDirectoryRegister))
+	mux.HandleFunc("/api/directory/resolve", withPublicCORS(d.handleDirectoryResolve))
+	mux.HandleFunc("/api/directory/list", withPublicCORS(d.handleDirectoryList))
+
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
 	mux.HandleFunc("/api/wallet/new", d.requireAuth(d.handleNewWallet))
@@ -263,6 +268,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"faucet_cooldown_sec":  int(d.faucet.cooldown.Seconds()),
 		"vault_count":          len(d.vaults.List()),
 		"swap_count":           len(d.swaps.List()),
+		"directory_pointers":   dirPtrCount(d.directory),
+		"directory_handles":    dirHandleCount(d.directory),
 		"active_validators":      len(d.staking.ActiveRoster()),
 		"total_active_stake_qtp": monetary.FormatQTP(d.staking.TotalActiveStake()),
 		"quorum_stake_qtp":       monetary.FormatQTP(zkpool.WeightedQuorumThreshold(d.staking.TotalActiveStake())),
