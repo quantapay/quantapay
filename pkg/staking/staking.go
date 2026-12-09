@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strings"
 	"sync"
@@ -24,21 +25,23 @@ const (
 	StatusUnbonding = "UNBONDING"
 	StatusSlashed   = "SLASHED"
 
-	DefaultMinStakeQTP        uint64 = 100    // 100 QTP minimum testnet validator bond
-	MainnetMinStakeQTP        uint64 = 10_000 // 10,000 QTP minimum mainnet validator bond
-	DefaultMinDelegationQTP   uint64 = 10     // 10 QTP minimum delegation so everyday holders can stake under a validator
-	DefaultCommissionBps      uint16 = 500    // 5.00% default validator commission on delegated block rewards
-	MaxCommissionBps          uint16 = 5000   // 50.00% hard cap on validator commission
-	DefaultEpochBlocks        uint64 = 20     // Dynamic BFT roster updates every 20 blocks (testnet)
-	MainnetEpochBlocks        uint64 = 200    // Epoch boundary every 200 blocks (mainnet)
-	DefaultUnbondBlocks       uint64 = 40      // 40-block unbonding cooldown (testnet)
-	MainnetUnbondBlocks       uint64 = 403_200 // 14-day unbonding cooldown at 3s blocks (Long-Range Attack weak-subjectivity defense)
-	DefaultMaxActivations     int    = 2      // Rate-limited validator entry per epoch (anti-flash-Sybil)
-	MainnetMaxActivations     int    = 1      // Mainnet churn cap: 1 new validator activation per epoch
-	MainnetBootstrapGuardBlks uint64 = 2000   // Day-1 mainnet guard before permissionless entrants activate
-	MaxValidators                    = 64
-	MaxMonikerLen                    = 48
-	MaxP2PAddrLen                    = 128
+	DefaultMinStakeQTP          uint64 = 100       // 100 QTP minimum testnet validator bond
+	MainnetBootstrapMinStakeQTP uint64 = 250       // 250 QTP Day-0 mainnet minimum validator bond (attainable on Day 1 under 0% pre-mine)
+	MainnetMinStakeQTP          uint64 = 10_000    // 10,000 QTP permanent Day-90+ anti-Sybil mainnet validator bond ceiling
+	MainnetMinStakeRampBlocks   uint64 = 2_592_000 // 90-day linear ramp at 3s blocks (90 * 28,800) tracking circulating supply growth
+	DefaultMinDelegationQTP     uint64 = 10        // 10 QTP minimum delegation so everyday holders can stake under a validator
+	DefaultCommissionBps        uint16 = 500       // 5.00% default validator commission on delegated block rewards
+	MaxCommissionBps            uint16 = 5000      // 50.00% hard cap on validator commission
+	DefaultEpochBlocks          uint64 = 20        // Dynamic BFT roster updates every 20 blocks (testnet)
+	MainnetEpochBlocks          uint64 = 200       // Epoch boundary every 200 blocks (~10 min on 3s mainnet)
+	DefaultUnbondBlocks         uint64 = 40        // 40-block unbonding cooldown (testnet)
+	MainnetUnbondBlocks         uint64 = 403_200   // 14-day unbonding cooldown at 3s blocks (Long-Range Attack weak-subjectivity defense)
+	DefaultMaxActivations       int    = 2         // Rate-limited validator entry per epoch (anti-flash-Sybil)
+	MainnetMaxActivations       int    = 1         // Mainnet churn cap: 1 new validator activation per epoch
+	MainnetBootstrapGuardBlks   uint64 = 2000      // Day-1 mainnet guard (~1.67h at 3s) before permissionless entrants activate
+	MaxValidators                      = 64
+	MaxMonikerLen                      = 48
+	MaxP2PAddrLen                      = 128
 
 	CtxStakeRegister = "pqpay.stake.register.v1"
 	CtxStakeUnbond   = "pqpay.stake.unbond.v1"
@@ -49,12 +52,38 @@ const (
 
 // Policy configures validator staking thresholds, Sybil churn limits, and epoch timings.
 type Policy struct {
-	MinStakeAtomic         uint64 `json:"min_stake_atomic"`
-	EpochBlocks            uint64 `json:"epoch_blocks"`
-	UnbondDelayBlocks      uint64 `json:"unbond_delay_blocks"`
-	MaxActivationsPerEpoch int    `json:"max_activations_per_epoch"`
-	BootstrapGuardBlocks   uint64 `json:"bootstrap_guard_blocks"`
-	RequireOnChainBond     bool   `json:"require_on_chain_bond"`
+	MinStakeAtomic          uint64 `json:"min_stake_atomic"`
+	MinStakeBootstrapAtomic uint64 `json:"min_stake_bootstrap_atomic,omitempty"` // Optional Day-0 floor that ramps linearly to MinStakeAtomic over MinStakeRampBlocks
+	MinStakeRampBlocks      uint64 `json:"min_stake_ramp_blocks,omitempty"`      // Block horizon over which Day-0 MinStakeBootstrapAtomic ramps to MinStakeAtomic (0 = flat)
+	EpochBlocks             uint64 `json:"epoch_blocks"`
+	UnbondDelayBlocks       uint64 `json:"unbond_delay_blocks"`
+	MaxActivationsPerEpoch  int    `json:"max_activations_per_epoch"`
+	BootstrapGuardBlocks    uint64 `json:"bootstrap_guard_blocks"`
+	RequireOnChainBond      bool   `json:"require_on_chain_bond"`
+}
+
+// EffectiveMinStakeAtomic returns the deterministic consensus-enforced minimum validator
+// bond (in atomic units) at block height h. On Testnet (flat policy) it returns MinStakeAtomic;
+// on Mainnet it smoothly ramps linearly from Day-0 MinStakeBootstrapAtomic (250 QTP) up to
+// the permanent anti-Sybil ceiling MinStakeAtomic (10,000 QTP) over MinStakeRampBlocks (90 days),
+// keeping validator entry open on Day 1 (~1.5-2.5% of circulating validator supply) without
+// weakening long-term Sybil resistance.
+func (p Policy) EffectiveMinStakeAtomic(height uint64) uint64 {
+	ceil := p.MinStakeAtomic
+	if ceil == 0 {
+		ceil = DefaultMinStakeQTP * monetary.AtomicUnitsPerCoin
+	}
+	floor := p.MinStakeBootstrapAtomic
+	if floor == 0 || p.MinStakeRampBlocks == 0 || floor >= ceil {
+		return ceil
+	}
+	if height >= p.MinStakeRampBlocks {
+		return ceil
+	}
+	diff := ceil - floor
+	hi, lo := bits.Mul64(diff, height)
+	inc, _ := bits.Div64(hi, lo, p.MinStakeRampBlocks)
+	return floor + inc
 }
 
 // DefaultTestnetPolicy returns testnet-friendly staking parameters with churn protection.
@@ -70,16 +99,19 @@ func DefaultTestnetPolicy() Policy {
 }
 
 // DefaultMainnetPolicy returns Sybil-hardened mainnet staking parameters requiring
-// cryptographically verified on-chain Goldilocks zk-STARK bond locking, strict churn limits,
-// and Day-1 bootstrap protection.
+// cryptographically verified on-chain Goldilocks zk-STARK bond locking, a Day-0 to Day-90
+// supply-aligned progressive MinStake ramp (250 QTP -> 10,000 QTP), strict churn limits,
+// 14-day unbonding, and Day-1 bootstrap protection.
 func DefaultMainnetPolicy() Policy {
 	return Policy{
-		MinStakeAtomic:         MainnetMinStakeQTP * monetary.AtomicUnitsPerCoin,
-		EpochBlocks:            MainnetEpochBlocks,
-		UnbondDelayBlocks:      MainnetUnbondBlocks,
-		MaxActivationsPerEpoch: MainnetMaxActivations,
-		BootstrapGuardBlocks:   MainnetBootstrapGuardBlks,
-		RequireOnChainBond:     true,
+		MinStakeAtomic:          MainnetMinStakeQTP * monetary.AtomicUnitsPerCoin,
+		MinStakeBootstrapAtomic: MainnetBootstrapMinStakeQTP * monetary.AtomicUnitsPerCoin,
+		MinStakeRampBlocks:      MainnetMinStakeRampBlocks,
+		EpochBlocks:             MainnetEpochBlocks,
+		UnbondDelayBlocks:       MainnetUnbondBlocks,
+		MaxActivationsPerEpoch:  MainnetMaxActivations,
+		BootstrapGuardBlocks:    MainnetBootstrapGuardBlks,
+		RequireOnChainBond:      true,
 	}
 }
 
@@ -203,7 +235,7 @@ func (r *Registry) SeedGenesis(genesisIDs []pqcrypto.Hash) {
 		rec := &ValidatorRecord{
 			ValidatorID:      id,
 			Moniker:          fmt.Sprintf("genesis-validator-%d", i+1),
-			StakeAtomic:      r.policy.MinStakeAtomic * 10,
+			StakeAtomic:      r.policy.EffectiveMinStakeAtomic(0) * 10,
 			CommissionBps:    DefaultCommissionBps,
 			Status:           StatusActive,
 			Genesis:          true,
@@ -485,7 +517,7 @@ func (r *Registry) registerWithPoolMode(req *RegisterRequest, currentHeight uint
 
 	r.mu.RLock()
 	requireBond := r.policy.RequireOnChainBond
-	minStake := r.policy.MinStakeAtomic
+	minStake := r.policy.EffectiveMinStakeAtomic(currentHeight)
 	r.mu.RUnlock()
 
 	effectiveStake := req.StakeAtomic
@@ -517,9 +549,9 @@ func (r *Registry) registerWithPoolMode(req *RegisterRequest, currentHeight uint
 	if bondVerified && r.usedBonds[bondHash] {
 		return nil, errors.New("bond_tx has already been consumed by a prior validator registration")
 	}
-	if effectiveStake < r.policy.MinStakeAtomic {
-		return nil, fmt.Errorf("stake %s below minimum required %s",
-			monetary.FormatQTP(effectiveStake), monetary.FormatQTP(r.policy.MinStakeAtomic))
+	if effectiveStake < minStake {
+		return nil, fmt.Errorf("stake %s below minimum required %s at height #%d",
+			monetary.FormatQTP(effectiveStake), monetary.FormatQTP(minStake), currentHeight)
 	}
 	if existing, ok := r.validators[valID]; ok {
 		if existing.Status == StatusSlashed {

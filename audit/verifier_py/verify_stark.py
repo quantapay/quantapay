@@ -1298,13 +1298,15 @@ def audit_supply_schedule() -> dict:
     max_supply = 21_000_000 * atomic_per_coin
     policies = {
         "mainnet": {
-            "initial_reward": 4_161_900,
-            "halving_interval": 252_288_000,
+            "block_time_sec": 3,
+            "initial_reward": 24_971_460,
+            "halving_interval": 42_048_000,
             "founder_epochs": 1,
             "founder_bps": 2_000,
             "founder_cap": max_supply // 10,
         },
         "testnet": {
+            "block_time_sec": 3,
             "initial_reward": 50 * atomic_per_coin,
             "halving_interval": 210_000,
             "founder_epochs": 1,

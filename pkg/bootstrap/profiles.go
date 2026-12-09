@@ -30,8 +30,10 @@ type NetworkProfile struct {
 	RewardEpochBlocks      uint64   `json:"reward_epoch_blocks"`
 	RewardActivationHeight uint64   `json:"reward_activation_height"`
 	OracleEpochBlocks      uint64   `json:"oracle_epoch_blocks"`
+	MainnetMonetary        bool     `json:"mainnet_monetary"`
 	MainnetStaking         bool     `json:"mainnet_staking"`
 	RequireOnChainBond     bool     `json:"require_on_chain_bond"`
+	MinStakeBootstrapQTP   uint64   `json:"min_stake_bootstrap_qtp,omitempty"`
 	MinStakeQTP            uint64   `json:"min_stake_qtp"`
 	RequireManifestDefault bool     `json:"require_manifest_default"`
 	RequireExplicitSeeds   bool     `json:"require_explicit_seeds"`
@@ -75,9 +77,10 @@ func ProfileByName(name string) (*NetworkProfile, error) {
 
 	case "mainnet":
 		// Mainnet enforces a 7-day constitutional timelock (~201,600 blocks at 3s),
-		// 10,000 QTP on-chain zk-STARK bond, 14-day unbonding, 600-block reward/oracle epochs,
-		// mandatory M-of-N ML-DSA-87 release manifests, and explicit operator-verified
-		// multi-seed & Weak Subjectivity Checkpoint anchors (preventing silent testnet peering).
+		// canonical 3s 21M monetary schedule (0.24971460 QTP/blk, 42,048,000-blk 4-year halvings),
+		// Day-0 to Day-90 progressive on-chain zk-STARK bond (250 QTP -> 10,000 QTP ceiling),
+		// 14-day unbonding, 600-block reward/oracle epochs, mandatory M-of-N ML-DSA-87 release
+		// manifests, and explicit operator-verified multi-seed & Weak Subjectivity Checkpoint anchors.
 		constDigest := pqruntime.DefaultConstitution(201_600).Digest().Hex()
 		return &NetworkProfile{
 			Name:                   "mainnet",
@@ -90,8 +93,10 @@ func ProfileByName(name string) (*NetworkProfile, error) {
 			RewardEpochBlocks:      600,
 			RewardActivationHeight: 1,
 			OracleEpochBlocks:      600,
+			MainnetMonetary:        true,
 			MainnetStaking:         true,
 			RequireOnChainBond:     true,
+			MinStakeBootstrapQTP:   250,
 			MinStakeQTP:            10_000,
 			RequireManifestDefault: true,
 			RequireExplicitSeeds:   true,

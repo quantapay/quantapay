@@ -181,11 +181,11 @@ func TestBootstrapSecurityGatesMainnetInjectionAndLockContention(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid mainnet bootstrap failed: %v", err)
 	}
-	if mRes.AutoUpgrade || mRes.MinStakeQTP != 10_000 {
+	if mRes.AutoUpgrade || mRes.MinStakeBootstrapQTP != 250 || mRes.MinStakeQTP != 10_000 {
 		t.Fatalf("unexpected mainnet settings: %+v", mRes)
 	}
 	mEnv, _ := os.ReadFile(prefixPath(mRoot, "/etc/pqpay/pqpayd.env"))
-	for _, want := range []string{"PQPAY_MAINNET_STAKING=true", "PQPAY_REQUIRE_BOND=true", "PQPAY_REWARD_EPOCH_BLOCKS=600", "PQPAY_WS_CHECKPOINT=" + wsAnchor} {
+	for _, want := range []string{"PQPAY_MAINNET_MONETARY=true", "PQPAY_MAINNET_STAKING=true", "PQPAY_REQUIRE_BOND=true", "PQPAY_REWARD_EPOCH_BLOCKS=600", "PQPAY_WS_CHECKPOINT=" + wsAnchor} {
 		if !strings.Contains(string(mEnv), want) {
 			t.Fatalf("mainnet pqpayd.env missing %q:\n%s", want, string(mEnv))
 		}
