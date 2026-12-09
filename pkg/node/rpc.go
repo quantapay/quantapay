@@ -78,6 +78,11 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/directory/resolve", withPublicCORS(d.handleDirectoryResolve))
 	mux.HandleFunc("/api/directory/list", withPublicCORS(d.handleDirectoryList))
 
+	// Phase 10.5B USD-Targeted Auto-MinTxFee BFT 2/3 TWAP Oracle & Stage-1 Non-Custodial Stablecoin Quotes.
+	mux.HandleFunc("/api/oracle/status", withPublicCORS(d.handleOracleStatus))
+	mux.HandleFunc("/api/oracle/vote", withPublicCORS(d.handleOracleVote))
+	mux.HandleFunc("/api/commerce/stable-quote", withPublicCORS(d.handleStableQuote))
+
 	// Wallet inspection & mutating endpoints protected by Bearer --api-token.
 	mux.HandleFunc("/api/wallet", d.requireBearer(d.handleWallet))
 	mux.HandleFunc("/api/wallet/new", d.requireAuth(d.handleNewWallet))
@@ -248,8 +253,9 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"runtime_version":      rt.Version,
 		"runtime_name":         rt.Name,
 		"min_tx_fee":           d.EffectiveMinFee(),
-		"base_min_tx_fee":      rt.MinTxFee,
-		"fee_market":           d.feeMarket.Stats(rt.MinTxFee),
+		"base_min_tx_fee":      d.BaseMinTxFee(),
+		"fee_market":           d.feeMarket.Stats(d.BaseMinTxFee()),
+		"oracle":               d.oracle.Status(d.pool.Height(), rt.MinTxFee),
 		"state_op_mempool":     d.stateOpPoolSize(),
 		"weak_subjectivity":    d.pool.WeakSubjectivityStats(),
 		"active_pq_algorithms": rt.Crypto.SigAlgorithms,
@@ -349,7 +355,7 @@ func (d *Daemon) handleOutputs(w http.ResponseWriter, r *http.Request) {
 	writeJSONMaybeGzip(w, r, http.StatusOK, map[string]any{
 		"height":     d.pool.Height(),
 		"state_root": d.pool.Root().Hex(),
-		"min_tx_fee": d.host.ActiveRuntime().MinTxFee,
+		"min_tx_fee": d.EffectiveMinFee(),
 		"next_since": nextSince,
 		"has_more":   hasMore,
 		"outputs":    page,

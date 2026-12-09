@@ -1185,7 +1185,7 @@ func jsExtractRefundPointer(_ js.Value, args []js.Value) any {
 
 func main() {
 	api := js.Global().Get("Object").New()
-	api.Set("version", "0.16.0-pq-128bit-commerce")
+	api.Set("version", "0.17.0-pq-128bit-oracle-stable")
 	api.Set("zeroizeMemory", js.FuncOf(jsZeroizeMemory))
 	api.Set("generateWallet", js.FuncOf(jsGenerateWallet))
 	api.Set("importSeed", js.FuncOf(jsImportSeed))

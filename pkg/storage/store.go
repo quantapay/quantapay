@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"pqpay/pkg/directory"
+	"pqpay/pkg/oracle"
 	"pqpay/pkg/pqcrypto"
 	pqruntime "pqpay/pkg/runtime"
 	"pqpay/pkg/staking"
@@ -42,16 +43,18 @@ type DiskState struct {
 	Staking   *staking.Snapshot        `json:"staking,omitempty"`
 	Swaps     *swap.Snapshot           `json:"swaps,omitempty"`
 	Directory *directory.Snapshot      `json:"directory,omitempty"`
+	Oracle    *oracle.Snapshot         `json:"oracle,omitempty"`
 }
 
 // MetaState holds compact non-pool operational metadata persisted via O(1) WAL records
-// so RPC mutations (staking, vaults, swaps, directory, runtime) never rewrite the full shielded output tree.
+// so RPC mutations (staking, vaults, swaps, directory, oracle, runtime) never rewrite the full shielded output tree.
 type MetaState struct {
 	Runtime   *pqruntime.RuntimeBundle
 	Vaults    *vault.Snapshot
 	Staking   *staking.Snapshot
 	Swaps     *swap.Snapshot
 	Directory *directory.Snapshot
+	Oracle    *oracle.Snapshot
 }
 
 // StoreStats reports live storage footprint & WAL compaction metrics for observability.

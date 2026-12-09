@@ -94,7 +94,7 @@ func (d *Daemon) handleCompactOutputs(w http.ResponseWriter, r *http.Request) {
 	writeJSONMaybeGzip(w, r, http.StatusOK, map[string]any{
 		"height":          d.pool.Height(),
 		"state_root":      d.pool.Root().Hex(),
-		"min_tx_fee":      d.host.ActiveRuntime().MinTxFee,
+		"min_tx_fee":      d.EffectiveMinFee(),
 		"next_since":      nextSince,
 		"has_more":        hasMore,
 		"compact_outputs": compact,

@@ -46,6 +46,8 @@ func main() {
 	maxBlockTxsRaw := flag.String("max-block-txs", os.Getenv("PQPAY_MAX_BLOCK_TXS"), "maximum shielded zk-STARK transactions per block for dynamic fee market (default 512)")
 	archiveProofsRaw := flag.String("archive-proofs", os.Getenv("PQPAY_ARCHIVE_PROOFS"), "set true/1 to retain raw per-tx STARK proofs on disk instead of Phase 10.3 segregated witness pruning")
 	wsCheckpointRaw := flag.String("weak-subjectivity-checkpoint", os.Getenv("PQPAY_WS_CHECKPOINT"), "comma-separated trusted height:roothex weak subjectivity checkpoints blocking Long-Range Attacks")
+	oracleEpochBlksRaw := flag.String("oracle-epoch-blocks", os.Getenv("PQPAY_ORACLE_EPOCH_BLOCKS"), "Phase 10.5B BFT 2/3 TWAP oracle epoch length in blocks (default 60 testnet / 600 mainnet)")
+	oraclePriceUSDRaw := flag.String("oracle-price-usd", os.Getenv("PQPAY_ORACLE_PRICE_USD"), "optional validator QTP/USD reference price feed (e.g. 50.00; 0=disabled)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("pqpayd %s\n", buildinfo.Version)
@@ -122,6 +124,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("[pqpayd] invalid --weak-subjectivity-checkpoint: %v", err)
 	}
+	var oracleEpochBlks uint64
+	if s := strings.TrimSpace(*oracleEpochBlksRaw); s != "" {
+		if v, err := strconv.ParseUint(s, 10, 64); err == nil && v > 0 {
+			oracleEpochBlks = v
+		}
+	}
+	var oraclePriceMicroUSD uint64
+	if s := strings.TrimSpace(*oraclePriceUSDRaw); s != "" {
+		if v, err := strconv.ParseFloat(s, 64); err == nil && v > 0 {
+			oraclePriceMicroUSD = uint64(v*1_000_000 + 0.5)
+		}
+	}
 
 	d, err := node.Start(node.Config{
 		DataDir:                     *dataDir,
@@ -144,8 +158,10 @@ func main() {
 		FaucetAmountQTP:  faucetAmountQTP,
 		FaucetCooldown:   faucetCooldown,
 		FaucetMaxPerHour: *faucetMaxPerHr,
-		TorProxy:         strings.TrimSpace(*torProxy),
-		TorAll:           torAll,
+		TorProxy:            strings.TrimSpace(*torProxy),
+		TorAll:              torAll,
+		OracleEpochBlocks:   oracleEpochBlks,
+		OraclePriceMicroUSD: oraclePriceMicroUSD,
 	})
 	if err != nil {
 		log.Fatalf("[pqpayd] fatal startup error: %v", err)

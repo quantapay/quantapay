@@ -8,6 +8,7 @@ import (
 
 	"pqpay/pkg/directory"
 	"pqpay/pkg/monetary"
+	"pqpay/pkg/oracle"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
 	"pqpay/pkg/zkpool"
@@ -156,13 +157,52 @@ func (f *feeMarketState) Stats(baseMinFee uint64) FeeMarketStats {
 	}
 }
 
+// SyncBaseFloor adjusts the idle dynamic fee immediately when an oracle epoch lowers the
+// USD-targeted base floor while the network is uncongested (below TargetBlockTxs).
+func (f *feeMarketState) SyncBaseFloor(newBaseMinFee uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lastBlockTxs < f.targetBlockTxs && f.dynamicFee > newBaseMinFee {
+		f.dynamicFee = newBaseMinFee
+	}
+	if f.dynamicFee < newBaseMinFee {
+		f.dynamicFee = newBaseMinFee
+	}
+}
+
+// BaseMinTxFee returns the active epoch base minimum fee: the deterministic BFT 2/3 TWAP
+// USD-targeted fee capped strictly at the governance runtime ceiling (ActiveRuntime.MinTxFee).
+func (d *Daemon) BaseMinTxFee() uint64 {
+	ceiling := d.host.ActiveRuntime().MinTxFee
+	if d.oracle == nil {
+		return ceiling
+	}
+	return d.oracle.AutoBaseFeeAtomic(ceiling)
+}
+
 // EffectiveMinFee returns the node's live congestion-adjusted minimum fee floor.
 func (d *Daemon) EffectiveMinFee() uint64 {
-	base := d.host.ActiveRuntime().MinTxFee
+	base := d.BaseMinTxFee()
 	if d.feeMarket == nil {
 		return base
 	}
 	return d.feeMarket.EffectiveMinFee(base)
+}
+
+// activeOracleWeights returns the active stake weights for oracle vote validation & quorum checks.
+func (d *Daemon) activeOracleWeights() map[pqcrypto.Hash]uint64 {
+	if d.staking != nil {
+		if w := d.staking.ActiveWeights(); len(w) > 0 {
+			return w
+		}
+	}
+	if d.bft != nil && d.bft.enabled() {
+		w, _, _ := d.bft.snapshotWeights()
+		if len(w) > 0 {
+			return w
+		}
+	}
+	return nil
 }
 
 // insertMempoolWithPriorityLocked inserts tx into d.mempool; if mempool is at capacity,
@@ -226,14 +266,22 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	if err := op.ValidateBasic(); err != nil {
 		return false
 	}
-	if op.Kind == zkpool.StateOpDirectoryRegister {
+	switch op.Kind {
+	case zkpool.StateOpDirectoryRegister:
 		if d.directory == nil {
 			return false
 		}
 		if err := d.directory.ValidateStateOp(op); err != nil {
 			return false
 		}
-	} else {
+	case zkpool.StateOpOraclePriceVote:
+		if d.oracle == nil {
+			return false
+		}
+		if err := d.oracle.ValidateStateOp(op, d.pool.Height()+1, d.activeOracleWeights()); err != nil {
+			return false
+		}
+	default:
 		if d.staking == nil {
 			return false
 		}
@@ -306,21 +354,34 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 	if d.directory != nil {
 		dirClone = directory.Restore(d.directory.Snapshot())
 	}
+	var oracleClone *oracle.Engine
+	if d.oracle != nil {
+		oracleClone = oracle.Restore(d.oracle.Snapshot(), d.oracle.EpochBlocks())
+	}
+	oracleWeights := d.activeOracleWeights()
 	for i, op := range b.StateOps {
-		if op.Kind == zkpool.StateOpDirectoryRegister {
+		switch op.Kind {
+		case zkpool.StateOpDirectoryRegister:
 			if dirClone == nil {
 				return fmt.Errorf("block #%d state_op[%d]: directory unavailable", b.Height, i)
 			}
 			if _, err := dirClone.ApplyStateOp(op, b.Height); err != nil {
 				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
 			}
-			continue
-		}
-		if stakeClone == nil {
-			return fmt.Errorf("block #%d state_op[%d]: staking unavailable", b.Height, i)
-		}
-		if _, err := stakeClone.ApplyStateOp(op, b.Height, d.pool); err != nil {
-			return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
+		case zkpool.StateOpOraclePriceVote:
+			if oracleClone == nil {
+				return fmt.Errorf("block #%d state_op[%d]: oracle unavailable", b.Height, i)
+			}
+			if err := oracleClone.ApplyStateOp(op, b.Height, oracleWeights); err != nil {
+				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
+			}
+		default:
+			if stakeClone == nil {
+				return fmt.Errorf("block #%d state_op[%d]: staking unavailable", b.Height, i)
+			}
+			if _, err := stakeClone.ApplyStateOp(op, b.Height, d.pool); err != nil {
+				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
+			}
 		}
 	}
 	return nil
@@ -332,25 +393,33 @@ func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
 		return
 	}
 	rosterChanged := false
+	oracleWeights := d.activeOracleWeights()
 	for i, op := range b.StateOps {
-		if op.Kind == zkpool.StateOpDirectoryRegister {
+		switch op.Kind {
+		case zkpool.StateOpDirectoryRegister:
 			if d.directory != nil {
 				if _, err := d.directory.ApplyStateOp(op, b.Height); err != nil {
 					log.Printf("[pqpayd] WARN: block #%d directory state_op[%d] skipped: %v", b.Height, i, err)
 				}
 			}
-			continue
-		}
-		if d.staking == nil {
-			continue
-		}
-		changed, err := d.staking.ApplyStateOp(op, b.Height, d.pool)
-		if err != nil {
-			log.Printf("[pqpayd] WARN: block #%d state_op[%d] skipped during apply: %v", b.Height, i, err)
-			continue
-		}
-		if changed {
-			rosterChanged = true
+		case zkpool.StateOpOraclePriceVote:
+			if d.oracle != nil {
+				if err := d.oracle.ApplyStateOp(op, b.Height, oracleWeights); err != nil {
+					log.Printf("[pqpayd] WARN: block #%d oracle state_op[%d] skipped: %v", b.Height, i, err)
+				}
+			}
+		default:
+			if d.staking == nil {
+				continue
+			}
+			changed, err := d.staking.ApplyStateOp(op, b.Height, d.pool)
+			if err != nil {
+				log.Printf("[pqpayd] WARN: block #%d state_op[%d] skipped during apply: %v", b.Height, i, err)
+				continue
+			}
+			if changed {
+				rosterChanged = true
+			}
 		}
 	}
 	if rosterChanged && d.bft != nil && d.bft.enabled() {
