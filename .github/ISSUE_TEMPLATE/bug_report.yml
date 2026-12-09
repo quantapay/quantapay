@@ -1,0 +1,49 @@
+name: "Bug Report"
+description: "Report a non-security bug in pqpayd, pqpay CLI, pqpay-visor, scan-server, or Web Wallet."
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security Notice:** If this issue affects STARK soundness, value conservation, key safety, consensus safety, slashing, or P2P DoS, **DO NOT** file a public issue. Use [Private Vulnerability Reporting](https://github.com/quantapay/quantapay/security/advisories/new) instead.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: "Component"
+      options:
+        - "pqpayd (Full Node / BFT / RPC)"
+        - "pqpay CLI (Wallet / Staking / Swap / init-validator)"
+        - "pqpay-visor (Autonomous Upgrade Orchestrator)"
+        - "pqpay scan-server (Viewing-Key Light Scan / Webhooks)"
+        - "Web Wallet / WASM / Merchant POS (wallet.quantapay.org)"
+        - "STARK / Cryptography / Independent Python Verifier"
+        - "Documentation / Build / CI"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "Node / Release Version & OS"
+      placeholder: "e.g., v0.21.2-testnet, Ubuntu 24.04 amd64, Tor-only=true"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "What happened?"
+      description: "Clear description of the unexpected behavior vs. expected behavior."
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: "Steps to Reproduce & Sanitized Logs"
+      description: "Include exact commands or go test -race output. NEVER paste node.key, seeds, Shamir shares, or private API tokens."
+      render: shell
+    validations:
+      required: true
