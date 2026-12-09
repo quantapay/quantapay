@@ -702,22 +702,25 @@ func WeightedQuorumThreshold(totalStake uint64) uint64 {
 
 // ZKBlock is a replicable, ML-DSA-65 signed Phase 2 zero-knowledge block with optional BFT QuorumCert.
 type ZKBlock struct {
-	Height          uint64                      `json:"height"`
-	Round           uint64                      `json:"round,omitempty"`
-	TimestampUnix   int64                       `json:"timestamp_unix"`
-	ParentRoot      stark.Digest                `json:"parent_root"`
-	NewRoot         stark.Digest                `json:"new_root"`
-	TotalMinted     uint64                      `json:"total_minted"`
-	FounderMinted   uint64                      `json:"founder_minted"`
-	FeeVaultBalance uint64                      `json:"fee_vault_balance"`
-	ValidatorPay    uint64                      `json:"validator_pay"`
-	FounderPay      uint64                      `json:"founder_pay"`
-	ValOutput       *ZKOutputRecord             `json:"val_output,omitempty"`
-	FounderOutput   *ZKOutputRecord             `json:"founder_output,omitempty"`
-	Txs             []*ZKTransaction            `json:"txs,omitempty"`
-	ProposerPKHash  pqcrypto.Hash               `json:"proposer_pk_hash"`
-	ProposerSig     *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
-	QuorumCert      []*ZKVote                   `json:"quorum_cert,omitempty"`
+	Height              uint64                      `json:"height"`
+	Round               uint64                      `json:"round,omitempty"`
+	TimestampUnix       int64                       `json:"timestamp_unix"`
+	ParentRoot          stark.Digest                `json:"parent_root"`
+	NewRoot             stark.Digest                `json:"new_root"`
+	TotalMinted         uint64                      `json:"total_minted"`
+	FounderMinted       uint64                      `json:"founder_minted"`
+	FeeVaultBalance     uint64                      `json:"fee_vault_balance"`
+	ValidatorPay        uint64                      `json:"validator_pay"`
+	FounderPay          uint64                      `json:"founder_pay"`
+	ValPayoutMinted     uint64                      `json:"val_payout_minted,omitempty"`
+	FounderPayoutMinted uint64                      `json:"founder_payout_minted,omitempty"`
+	ValPayoutOwnerPK    stark.Digest                `json:"val_payout_owner_pk,omitempty"`
+	ValOutput           *ZKOutputRecord             `json:"val_output,omitempty"`
+	FounderOutput       *ZKOutputRecord             `json:"founder_output,omitempty"`
+	Txs                 []*ZKTransaction            `json:"txs,omitempty"`
+	ProposerPKHash      pqcrypto.Hash               `json:"proposer_pk_hash"`
+	ProposerSig         *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
+	QuorumCert          []*ZKVote                   `json:"quorum_cert,omitempty"`
 }
 
 // HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig and QuorumCert votes.
@@ -747,6 +750,14 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 		var rb [8]byte
 		binary.LittleEndian.PutUint64(rb[:], b.Round)
 		parts = append(parts, rb[:])
+	}
+	if b.ValPayoutMinted > 0 || b.FounderPayoutMinted > 0 || b.ValPayoutOwnerPK != (stark.Digest{}) {
+		var ep [48]byte
+		binary.LittleEndian.PutUint64(ep[0:8], b.ValPayoutMinted)
+		binary.LittleEndian.PutUint64(ep[8:16], b.FounderPayoutMinted)
+		opk := b.ValPayoutOwnerPK.Bytes()
+		copy(ep[16:48], opk[:])
+		parts = append(parts, ep[:])
 	}
 	if b.ValOutput != nil {
 		c := b.ValOutput.Commitment.Bytes()
@@ -846,47 +857,54 @@ func VerifyQuorumCert(b *ZKBlock, activeSet map[pqcrypto.Hash]struct{}, quorum i
 
 // PoolSnapshot captures full deterministic ZKPool state for crash-safe disk persistence.
 type PoolSnapshot struct {
-	Height          uint64           `json:"height"`
-	StateRoot       stark.Digest     `json:"state_root"`
-	TotalMinted     uint64           `json:"total_minted"`
-	FounderMinted   uint64           `json:"founder_minted"`
-	FeeVaultBalance uint64           `json:"fee_vault_balance"`
-	AnchorQueue     []stark.Digest   `json:"anchor_queue"`
-	Nullifiers      []stark.Digest   `json:"nullifiers"`
-	Outputs         []ZKOutputRecord `json:"outputs"`
-	RecentBlocks    []*ZKBlock       `json:"recent_blocks,omitempty"`
+	Height               uint64                   `json:"height"`
+	StateRoot            stark.Digest             `json:"state_root"`
+	TotalMinted          uint64                   `json:"total_minted"`
+	FounderMinted        uint64                   `json:"founder_minted"`
+	FeeVaultBalance      uint64                   `json:"fee_vault_balance"`
+	PendingValRewards    []PendingValidatorReward `json:"pending_val_rewards,omitempty"`
+	PendingFounderReward uint64                   `json:"pending_founder_reward,omitempty"`
+	AnchorQueue          []stark.Digest           `json:"anchor_queue"`
+	Nullifiers           []stark.Digest           `json:"nullifiers"`
+	Outputs              []ZKOutputRecord         `json:"outputs"`
+	RecentBlocks         []*ZKBlock               `json:"recent_blocks,omitempty"`
 }
 
 // ZKPool manages the Phase 2 zero-knowledge shielded UTXO commitment tree, nullifier set,
 // 21M hard-capped monetary policy with Zcash-style Epoch-0 founder streaming + Fee Smoothing
-// Vault, and parallel multi-core zk-STARK verification.
+// Vault, Phase 9.5 epoch-batched reward accrual, and parallel multi-core zk-STARK verification.
 type ZKPool struct {
-	mu              sync.RWMutex
-	policy          monetary.Policy
-	tree            *stark.PoseidonTree
-	disk            *DiskPoolStore // Optional Phase 9.4 pure-Go disk-backed LSM/output store (keeps RAM bounded forever)
-	nullifiers      map[stark.Digest]struct{}
-	anchorQueue     []stark.Digest
-	anchorSet       map[stark.Digest]struct{}
-	outputs         []ZKOutputRecord
-	blocks          []*ZKBlock
-	height          uint64
-	totalMinted     uint64
-	founderMinted   uint64
-	feeVaultBalance uint64
-	founderAddr     *ZKAddress
+	mu                   sync.RWMutex
+	policy               monetary.Policy
+	tree                 *stark.PoseidonTree
+	disk                 *DiskPoolStore // Optional Phase 9.4 pure-Go disk-backed LSM/output store (keeps RAM bounded forever)
+	nullifiers           map[stark.Digest]struct{}
+	anchorQueue          []stark.Digest
+	anchorSet            map[stark.Digest]struct{}
+	outputs              []ZKOutputRecord
+	blocks               []*ZKBlock
+	height               uint64
+	totalMinted          uint64
+	founderMinted        uint64
+	feeVaultBalance      uint64
+	pendingValRewards    map[pqcrypto.Hash]uint64
+	lastValPayoutEpoch   map[pqcrypto.Hash]uint64
+	pendingFounderReward uint64
+	founderAddr          *ZKAddress
 }
 
 // NewZKPool creates a Phase 2 zero-knowledge pool with 0% Genesis pre-mine.
 func NewZKPool(policy monetary.Policy, founderAddr *ZKAddress) *ZKPool {
 	tree := stark.NewPoseidonTree()
 	p := &ZKPool{
-		policy:      policy,
-		tree:        tree,
-		nullifiers:  make(map[stark.Digest]struct{}),
-		anchorQueue: make([]stark.Digest, 0, AnchorWindow),
-		anchorSet:   make(map[stark.Digest]struct{}, AnchorWindow),
-		founderAddr: founderAddr,
+		policy:             policy,
+		tree:               tree,
+		nullifiers:         make(map[stark.Digest]struct{}),
+		anchorQueue:        make([]stark.Digest, 0, AnchorWindow),
+		anchorSet:          make(map[stark.Digest]struct{}, AnchorWindow),
+		pendingValRewards:  make(map[pqcrypto.Hash]uint64),
+		lastValPayoutEpoch: make(map[pqcrypto.Hash]uint64),
+		founderAddr:        founderAddr,
 	}
 	p.recordAnchorLocked(tree.Root())
 	return p
@@ -1271,9 +1289,25 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 		return 0, 0, err
 	}
 
+	opkBytes := validatorAddr.OwnerPK.Bytes()
+	proposerID := pqcrypto.HashDomain("pqpay.valaddr.v1", opkBytes[:])
+	plan, err := p.planCoinbaseLocked(nextHeight, proposerID, valPayout, founderPayout)
+	if err != nil {
+		return 0, 0, err
+	}
+
 	// Seal publicly auditable coinbase + Epoch-0 founder stream directly into ZK shielded notes!
-	if valPayout > 0 {
-		cmVal, _, encVal, err := SealZKNote(validatorAddr, valPayout, []byte("zk-coinbase"))
+	// Under Phase 9.5 epoch batching, non-payout blocks accrue O(1) in consensus state and skip
+	// per-block dust notes, slashing chain output growth by ~95-99%.
+	if plan.flushVal && plan.valMintAmount > 0 {
+		var cmVal stark.Digest
+		var encVal *pqcrypto.EncryptedNote
+		if plan.batchingActive {
+			valBlinding := DeterministicValidatorBlinding(nextHeight, parentRoot, proposerID)
+			cmVal, encVal, err = SealZKNoteWithBlinding(validatorAddr, plan.valMintAmount, valBlinding, []byte("zk-coinbase-epoch"))
+		} else {
+			cmVal, _, encVal, err = SealZKNote(validatorAddr, plan.valMintAmount, []byte("zk-coinbase"))
+		}
 		if err != nil {
 			return 0, 0, err
 		}
@@ -1285,9 +1319,13 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 			Encrypted:   encVal,
 		})
 	}
-	if founderPayout > 0 && p.founderAddr != nil {
+	if plan.flushFnd && plan.fndMintAmount > 0 && p.founderAddr != nil {
 		fndBlinding := DeterministicFounderBlinding(nextHeight, parentRoot)
-		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, founderPayout, fndBlinding, []byte("zk-founders-stream"))
+		memo := []byte("zk-founders-stream")
+		if plan.batchingActive {
+			memo = []byte("zk-founders-epoch")
+		}
+		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, plan.fndMintAmount, fndBlinding, memo)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -1316,6 +1354,7 @@ func (p *ZKPool) ApplyZKBlock(validatorAddr *ZKAddress, txs []*ZKTransaction) (v
 		}
 	}
 
+	p.commitCoinbaseAccrualLocked(proposerID, plan)
 	p.height = nextHeight
 	p.totalMinted += newlyMinted
 	p.founderMinted += founderNewly
@@ -1429,10 +1468,27 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 		return nil, err
 	}
 
+	proposerPKHash := pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, proposer.ConsensusKey.PublicKey().Bytes())
+	plan, err := p.planCoinbaseLocked(nextHeight, proposerPKHash, valPay, fndSub)
+	if err != nil {
+		return nil, err
+	}
+
 	sim := p.tree.Clone()
 	var valRec, fndRec *ZKOutputRecord
-	if valPay > 0 {
-		cmVal, _, encVal, err := SealZKNote(validatorAddr, valPay, []byte("zk-coinbase"))
+	var valPayoutMinted, fndPayoutMinted uint64
+	var valPayoutOwnerPK stark.Digest
+	if plan.flushVal && plan.valMintAmount > 0 {
+		var cmVal stark.Digest
+		var encVal *pqcrypto.EncryptedNote
+		if plan.batchingActive {
+			valBlinding := DeterministicValidatorBlinding(nextHeight, parentRoot, proposerPKHash)
+			cmVal, encVal, err = SealZKNoteWithBlinding(validatorAddr, plan.valMintAmount, valBlinding, []byte("zk-coinbase-epoch"))
+			valPayoutMinted = plan.valMintAmount
+			valPayoutOwnerPK = validatorAddr.OwnerPK
+		} else {
+			cmVal, _, encVal, err = SealZKNote(validatorAddr, plan.valMintAmount, []byte("zk-coinbase"))
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1440,9 +1496,14 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 		rec := ZKOutputRecord{BlockHeight: nextHeight, LeafIndex: idx, Commitment: cmVal, Encrypted: encVal}
 		valRec = &rec
 	}
-	if fndSub > 0 && p.founderAddr != nil {
+	if plan.flushFnd && plan.fndMintAmount > 0 && p.founderAddr != nil {
 		fndBlinding := DeterministicFounderBlinding(nextHeight, parentRoot)
-		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, fndSub, fndBlinding, []byte("zk-founders-stream"))
+		memo := []byte("zk-founders-stream")
+		if plan.batchingActive {
+			memo = []byte("zk-founders-epoch")
+			fndPayoutMinted = plan.fndMintAmount
+		}
+		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, plan.fndMintAmount, fndBlinding, memo)
 		if err != nil {
 			return nil, err
 		}
@@ -1457,20 +1518,23 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 	}
 
 	blk := &ZKBlock{
-		Height:          nextHeight,
-		Round:           round,
-		TimestampUnix:   time.Now().Unix(),
-		ParentRoot:      parentRoot,
-		NewRoot:         sim.Root(),
-		TotalMinted:     p.totalMinted + newlyMinted,
-		FounderMinted:   p.founderMinted + founderNewly,
-		FeeVaultBalance: nextVault,
-		ValidatorPay:    valPay,
-		FounderPay:      fndSub,
-		ValOutput:       valRec,
-		FounderOutput:   fndRec,
-		Txs:             accepted,
-		ProposerPKHash:  pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, proposer.ConsensusKey.PublicKey().Bytes()),
+		Height:              nextHeight,
+		Round:               round,
+		TimestampUnix:       time.Now().Unix(),
+		ParentRoot:          parentRoot,
+		NewRoot:             sim.Root(),
+		TotalMinted:         p.totalMinted + newlyMinted,
+		FounderMinted:       p.founderMinted + founderNewly,
+		FeeVaultBalance:     nextVault,
+		ValidatorPay:        valPay,
+		FounderPay:          fndSub,
+		ValPayoutMinted:     valPayoutMinted,
+		FounderPayoutMinted: fndPayoutMinted,
+		ValPayoutOwnerPK:    valPayoutOwnerPK,
+		ValOutput:           valRec,
+		FounderOutput:       fndRec,
+		Txs:                 accepted,
+		ProposerPKHash:      proposerPKHash,
 	}
 	hd := blk.HeaderDigest()
 	sig, err := pqcrypto.SignMessage(proposer.ConsensusKey, pqcrypto.CtxBlockPropose, hd[:])
@@ -1529,7 +1593,7 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	if b.TotalMinted != p.totalMinted+newlyMinted || b.FounderMinted != p.founderMinted+founderNewly || b.FeeVaultBalance != nextVault {
 		return errors.New("candidate supply/vault counters mismatch")
 	}
-	if err := p.verifyFounderOutputLocked(b); err != nil {
+	if _, err := p.verifyCoinbaseOutputsLocked(b); err != nil {
 		return err
 	}
 	sim := p.tree.Clone()
@@ -1616,9 +1680,26 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		return nil, err
 	}
 
+	proposerPKHash := pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, proposer.ConsensusKey.PublicKey().Bytes())
+	plan, err := p.planCoinbaseLocked(nextHeight, proposerPKHash, valPay, fndSub)
+	if err != nil {
+		return nil, err
+	}
+
 	var valRec, fndRec *ZKOutputRecord
-	if valPay > 0 {
-		cmVal, _, encVal, err := SealZKNote(validatorAddr, valPay, []byte("zk-coinbase"))
+	var valPayoutMinted, fndPayoutMinted uint64
+	var valPayoutOwnerPK stark.Digest
+	if plan.flushVal && plan.valMintAmount > 0 {
+		var cmVal stark.Digest
+		var encVal *pqcrypto.EncryptedNote
+		if plan.batchingActive {
+			valBlinding := DeterministicValidatorBlinding(nextHeight, parentRoot, proposerPKHash)
+			cmVal, encVal, err = SealZKNoteWithBlinding(validatorAddr, plan.valMintAmount, valBlinding, []byte("zk-coinbase-epoch"))
+			valPayoutMinted = plan.valMintAmount
+			valPayoutOwnerPK = validatorAddr.OwnerPK
+		} else {
+			cmVal, _, encVal, err = SealZKNote(validatorAddr, plan.valMintAmount, []byte("zk-coinbase"))
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1627,9 +1708,14 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		p.appendOutputLocked(rec)
 		valRec = &rec
 	}
-	if fndSub > 0 && p.founderAddr != nil {
+	if plan.flushFnd && plan.fndMintAmount > 0 && p.founderAddr != nil {
 		fndBlinding := DeterministicFounderBlinding(nextHeight, parentRoot)
-		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, fndSub, fndBlinding, []byte("zk-founders-stream"))
+		memo := []byte("zk-founders-stream")
+		if plan.batchingActive {
+			memo = []byte("zk-founders-epoch")
+			fndPayoutMinted = plan.fndMintAmount
+		}
+		cmFnd, encFnd, err := SealZKNoteWithBlinding(p.founderAddr, plan.fndMintAmount, fndBlinding, memo)
 		if err != nil {
 			return nil, err
 		}
@@ -1654,6 +1740,7 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 		}
 	}
 
+	p.commitCoinbaseAccrualLocked(proposerPKHash, plan)
 	p.height = nextHeight
 	p.totalMinted += newlyMinted
 	p.founderMinted += founderNewly
@@ -1662,19 +1749,22 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 	p.recordAnchorLocked(newRoot)
 
 	blk := &ZKBlock{
-		Height:          nextHeight,
-		TimestampUnix:   time.Now().Unix(),
-		ParentRoot:      parentRoot,
-		NewRoot:         newRoot,
-		TotalMinted:     p.totalMinted,
-		FounderMinted:   p.founderMinted,
-		FeeVaultBalance: p.feeVaultBalance,
-		ValidatorPay:    valPay,
-		FounderPay:      fndSub,
-		ValOutput:       valRec,
-		FounderOutput:   fndRec,
-		Txs:             accepted,
-		ProposerPKHash:  pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, proposer.ConsensusKey.PublicKey().Bytes()),
+		Height:              nextHeight,
+		TimestampUnix:       time.Now().Unix(),
+		ParentRoot:          parentRoot,
+		NewRoot:             newRoot,
+		TotalMinted:         p.totalMinted,
+		FounderMinted:       p.founderMinted,
+		FeeVaultBalance:     p.feeVaultBalance,
+		ValidatorPay:        valPay,
+		FounderPay:          fndSub,
+		ValPayoutMinted:     valPayoutMinted,
+		FounderPayoutMinted: fndPayoutMinted,
+		ValPayoutOwnerPK:    valPayoutOwnerPK,
+		ValOutput:           valRec,
+		FounderOutput:       fndRec,
+		Txs:                 accepted,
+		ProposerPKHash:      proposerPKHash,
 	}
 	hd := blk.HeaderDigest()
 	sig, err := pqcrypto.SignMessage(proposer.ConsensusKey, pqcrypto.CtxBlockPropose, hd[:])
@@ -1738,7 +1828,8 @@ func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 	if b.TotalMinted != p.totalMinted+newlyMinted || b.FounderMinted != p.founderMinted+founderNewly || b.FeeVaultBalance != nextVault {
 		return errors.New("replicated block supply/vault counters mismatch")
 	}
-	if err := p.verifyFounderOutputLocked(b); err != nil {
+	plan, err := p.verifyCoinbaseOutputsLocked(b)
+	if err != nil {
 		return err
 	}
 
@@ -1788,6 +1879,7 @@ func (p *ZKPool) ApplyReplicatedBlock(b *ZKBlock) error {
 		}
 	}
 
+	p.commitCoinbaseAccrualLocked(b.ProposerPKHash, plan)
 	p.height = b.Height
 	p.totalMinted += newlyMinted
 	p.founderMinted += founderNewly
@@ -1822,15 +1914,17 @@ func (p *ZKPool) Snapshot() *PoolSnapshot {
 	blocksCopy := append([]*ZKBlock(nil), recent...)
 
 	return &PoolSnapshot{
-		Height:          p.height,
-		StateRoot:       p.tree.Root(),
-		TotalMinted:     p.totalMinted,
-		FounderMinted:   p.founderMinted,
-		FeeVaultBalance: p.feeVaultBalance,
-		AnchorQueue:     anchors,
-		Nullifiers:      nfs,
-		Outputs:         outputs,
-		RecentBlocks:    blocksCopy,
+		Height:               p.height,
+		StateRoot:            p.tree.Root(),
+		TotalMinted:          p.totalMinted,
+		FounderMinted:        p.founderMinted,
+		FeeVaultBalance:      p.feeVaultBalance,
+		PendingValRewards:    p.snapshotPendingValRewardsLocked(),
+		PendingFounderReward: p.pendingFounderReward,
+		AnchorQueue:          anchors,
+		Nullifiers:           nfs,
+		Outputs:              outputs,
+		RecentBlocks:         blocksCopy,
 	}
 }
 
@@ -1876,6 +1970,15 @@ func RestoreFromSnapshot(policy monetary.Policy, founderAddr *ZKAddress, snap *P
 	p.totalMinted = snap.TotalMinted
 	p.founderMinted = snap.FounderMinted
 	p.feeVaultBalance = snap.FeeVaultBalance
+	p.pendingFounderReward = snap.PendingFounderReward
+	for _, pr := range snap.PendingValRewards {
+		if pr.PendingAtomic > 0 {
+			p.pendingValRewards[pr.ValidatorID] = pr.PendingAtomic
+		}
+		if pr.LastPayoutEpoch > 0 {
+			p.lastValPayoutEpoch[pr.ValidatorID] = pr.LastPayoutEpoch
+		}
+	}
 	p.blocks = append([]*ZKBlock(nil), snap.RecentBlocks...)
 	return p, nil
 }
@@ -1933,6 +2036,9 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot) error {
 	p.totalMinted = rebuilt.totalMinted
 	p.founderMinted = rebuilt.founderMinted
 	p.feeVaultBalance = rebuilt.feeVaultBalance
+	p.pendingValRewards = rebuilt.pendingValRewards
+	p.lastValPayoutEpoch = rebuilt.lastValPayoutEpoch
+	p.pendingFounderReward = rebuilt.pendingFounderReward
 	p.blocks = rebuilt.blocks
 	return nil
 }

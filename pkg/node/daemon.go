@@ -206,10 +206,17 @@ func Start(cfg Config) (*Daemon, error) {
 			Policy:            cfg.Policy,
 			Crypto:            pqruntime.DefaultCryptoRegistry(),
 		}
-	} else if rtBundle.Crypto.ActiveSTARKVersion < 3 {
-		// Seamlessly lift persisted v2 runtime metadata to 128-bit STARK v3 on binary upgrade.
-		rtBundle = rtBundle.Clone()
-		rtBundle.Crypto.ActiveSTARKVersion = 3
+	} else {
+		if rtBundle.Crypto.ActiveSTARKVersion < 3 {
+			// Seamlessly lift persisted v2 runtime metadata to 128-bit STARK v3 on binary upgrade.
+			rtBundle = rtBundle.Clone()
+			rtBundle.Crypto.ActiveSTARKVersion = 3
+		}
+		if rtBundle.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
+			rtBundle = rtBundle.Clone()
+			rtBundle.Policy.RewardBatchEpochBlocks = cfg.Policy.RewardBatchEpochBlocks
+			rtBundle.Policy.RewardBatchActivationHeight = cfg.Policy.RewardBatchActivationHeight
+		}
 	}
 	host, err := pqruntime.NewHost(pqruntime.DefaultConstitution(cfg.TimelockBlks), rtBundle)
 	if err != nil {
@@ -278,6 +285,10 @@ func Start(cfg Config) (*Daemon, error) {
 					if mr.Crypto.ActiveSTARKVersion < 3 {
 						mr.Crypto.ActiveSTARKVersion = 3
 					}
+					if mr.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
+						mr.Policy.RewardBatchEpochBlocks = cfg.Policy.RewardBatchEpochBlocks
+						mr.Policy.RewardBatchActivationHeight = cfg.Policy.RewardBatchActivationHeight
+					}
 					if newHost, herr := pqruntime.NewHost(pqruntime.DefaultConstitution(cfg.TimelockBlks), mr); herr == nil {
 						host = newHost
 						gov = governance.NewEngine(govCfg, host, []pqcrypto.Hash{id.SpendPKHash})
@@ -319,6 +330,10 @@ func Start(cfg Config) (*Daemon, error) {
 	log.Printf("[pqpayd] Disk KV store ACTIVE (outputs=%d, hot_cache=%d, nullifiers=%d, disk=%.2f MiB, init=%v)",
 		kvStats.OutputsOnDisk, kvStats.HotCacheOutputs, kvStats.NullifiersCount,
 		float64(kvStats.DiskBytes)/(1024*1024), time.Since(kvT0).Round(time.Millisecond))
+	if er := pool.EpochRewardStats(); er.Enabled {
+		log.Printf("[pqpayd] Phase 9.5 Epoch-Batched Rewards ENABLED (epoch=%d blocks, activation=#%d, active_now=%v, next_founder_payout=#%d)",
+			er.EpochBlocks, er.ActivationHeight, er.ActiveAtCurrentHeight, er.NextFounderPayoutBlock)
+	}
 
 	// NOTE: Do NOT synchronously scan the full chain with node.key at startup (or on every
 	// block/snapshot commit). Validators and full nodes—especially low-vCPU hosts or Mainnet
