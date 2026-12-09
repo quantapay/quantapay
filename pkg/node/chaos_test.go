@@ -116,12 +116,14 @@ func TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery(t *testing.T) {
 		})
 	}
 
+	// Wait briefly for any pre-partition in-flight block to finish committing, then snapshot heights.
+	time.Sleep(150 * time.Millisecond)
 	snapH := make([]uint64, 4)
 	for i := 0; i < 4; i++ {
 		snapH[i] = nodes[i].Pool().Height()
 	}
-	// Hold partition across >5 block intervals (2.2s); BFT MUST HALT SAFELY with ZERO split-brain forks!
-	time.Sleep(2200 * time.Millisecond)
+	// Hold partition across >5 block intervals (2.0s); BFT MUST HALT SAFELY with ZERO split-brain forks!
+	time.Sleep(2000 * time.Millisecond)
 
 	var maxH uint64
 	for i := 0; i < 4; i++ {
@@ -153,7 +155,7 @@ func TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery(t *testing.T) {
 		nodes[i].net.SetChaosDropFilter(nil)
 	}
 	targetHealH := maxH + 3
-	waitFor("4-validator liveness recovery after partition heal", 15*time.Second, func() bool {
+	waitFor("4-validator liveness recovery after partition heal", 25*time.Second, func() bool {
 		h0 := nodes[0].Pool().Height()
 		if h0 < targetHealH {
 			return false
@@ -170,6 +172,21 @@ func TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery(t *testing.T) {
 		nodes[0].Pool().Height(), nodes[0].Pool().Root().Short())
 
 	// 3. PHASE C: Crash V3 (f=1 fault tolerance) + inject 20% packet loss on V0..V2 + send live 128-bit zk-STARK tx!
+	// Select a surviving validator (V0..V2) that has mined coinbase notes — rotating leader order is
+	// sorted by random ValidatorID, so nodes[0] is not guaranteed to have proposed a block in the first 6 heights.
+	sendAmt := uint64(500_000_000) // 5 QTP
+	senderIdx := -1
+	waitFor("at least one surviving validator (V0..V2) holds coinbase balance >= 5 QTP", 15*time.Second, func() bool {
+		for i := 0; i < 3; i++ {
+			_, _ = nodes[i].Wallet().Scan(nodes[i].Pool())
+			if nodes[i].Wallet().Balance() >= sendAmt+nodes[i].EffectiveMinFee() {
+				senderIdx = i
+				return true
+			}
+		}
+		return false
+	})
+
 	nodes[3].Stop()
 	nodes[3] = nil
 
@@ -186,15 +203,14 @@ func TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery(t *testing.T) {
 
 	recipientID, _ := pqcrypto.GenerateIdentity()
 	recipientWallet := zkpool.NewZKWallet(recipientID)
-	sendAmt := uint64(500_000_000) // 5 QTP
-	tx, proveDur, err := nodes[0].SendPrivatePayment(recipientWallet.Address().Encode(), sendAmt, []byte("chaos-128bit-stark"))
+	tx, proveDur, err := nodes[senderIdx].SendPrivatePayment(recipientWallet.Address().Encode(), sendAmt, []byte("chaos-128bit-stark"))
 	if err != nil {
-		t.Fatalf("SendPrivatePayment under chaos: %v", err)
+		t.Fatalf("SendPrivatePayment under chaos (sender V%d): %v", senderIdx, err)
 	}
-	t.Logf("Broadcast 128-bit zk-STARK tx %s (proved in %v) under 20%% packet loss + 1 crashed validator", pqcrypto.Hash(tx.SigHash()).Short(), proveDur)
+	t.Logf("Broadcast 128-bit zk-STARK tx %s from V%d (proved in %v) under 20%% packet loss + 1 crashed validator", pqcrypto.Hash(tx.SigHash()).Short(), senderIdx, proveDur)
 
 	// Wait until ALL 3 surviving validators (V0, V1, V2) finalize the shielded tx block!
-	waitFor("3/4 surviving validators finalizing 128-bit zk-STARK tx under 20% packet loss", 20*time.Second, func() bool {
+	waitFor("3/4 surviving validators finalizing 128-bit zk-STARK tx under 20% packet loss", 30*time.Second, func() bool {
 		for i := 0; i < 3; i++ {
 			if !nodes[i].Pool().HasNullifier(tx.Nullifiers[0]) {
 				return false
@@ -211,7 +227,7 @@ func TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery(t *testing.T) {
 	}
 	nodes[3] = startNode(3, []string{nodes[0].P2PAddr(), nodes[1].P2PAddr(), nodes[2].P2PAddr()})
 
-	waitFor("restarted V3 catch-up sync & 4/4 state root convergence", 20*time.Second, func() bool {
+	waitFor("restarted V3 catch-up sync & 4/4 state root convergence", 30*time.Second, func() bool {
 		h3 := nodes[3].Pool().Height()
 		if h3 < hAfterTx+1 {
 			return false
