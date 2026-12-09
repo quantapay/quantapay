@@ -1,0 +1,190 @@
+package stark
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func runIndependentPythonVerifier(t *testing.T, mode string, payload any) (string, error) {
+	t.Helper()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed; skipping independent Python STARK verifier check")
+	}
+	script := filepath.Join("..", "..", "audit", "verifier_py", "verify_stark.py")
+	cmd := exec.Command(pyBin, script, "--mode", mode)
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		cmd.Stdin = bytes.NewReader(raw)
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestIndependentPythonSecondImplementationVerifier(t *testing.T) {
+	// 1. Independent 21M Hard-Cap Supply & Founder Ceiling Audit.
+	supOut, err := runIndependentPythonVerifier(t, "supply", nil)
+	if err != nil {
+		t.Fatalf("independent supply audit failed: %v\n%s", err, supOut)
+	}
+	t.Logf("Independent Supply Audit: %s", supOut)
+
+	// 2. Generate a real 128-bit PQ STARK v4 ShieldedAIR proof (2 inputs -> 2 outputs + fee) in Go,
+	//    then verify it with the zero-dependency Python second implementation!
+	tree := NewPoseidonTree()
+	spendKey1 := DigestFromBytes("indep.sk.1")
+	spendKey2 := DigestFromBytes("indep.sk.2")
+	owner1 := PoseidonOwnerPK(spendKey1)
+	owner2 := PoseidonOwnerPK(spendKey2)
+	blind1 := [2]Elem{111, 222}
+	blind2 := [2]Elem{333, 444}
+	cm1 := PoseidonNoteCommitment(NewElem(600_000), Zero, blind1, owner1)
+	cm2 := PoseidonNoteCommitment(NewElem(400_000), Zero, blind2, owner2)
+	idx1, _ := tree.Append(cm1)
+	idx2, _ := tree.Append(cm2)
+	path1, err := tree.Path(idx1)
+	if err != nil {
+		t.Fatalf("Path idx1: %v", err)
+	}
+	path2, err := tree.Path(idx2)
+	if err != nil {
+		t.Fatalf("Path idx2: %v", err)
+	}
+
+	var sigHash [32]byte
+	for i := range sigHash {
+		sigHash[i] = byte(i + 7)
+	}
+	spends := []ShieldedSpendWitness{
+		{SpendKey: spendKey1, SharedSecret: DomainPKDigest, Value: 600_000, Blinding: blind1, MerklePath: path1},
+		{SpendKey: spendKey2, SharedSecret: DomainPKDigest, Value: 400_000, Blinding: blind2, MerklePath: path2},
+	}
+	outputs := []ShieldedOutputWitness{
+		{Value: 750_000, Blinding: [2]Elem{555, 666}, StealthOwner: DigestFromBytes("indep.recv")},
+		{Value: 240_000, Blinding: [2]Elem{777, 888}, StealthOwner: owner1},
+	}
+	sp, err := ProveShielded(spends, outputs, 10_000, sigHash)
+	if err != nil {
+		t.Fatalf("ProveShielded: %v", err)
+	}
+	proofBin, err := sp.STARK.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+
+	makeShieldedPayload := func(pub ShieldedPublicInputs, raw []byte) map[string]any {
+		anchors := make([]string, len(pub.AnchorRoots))
+		nfs := make([]string, len(pub.Nullifiers))
+		cms := make([]string, len(pub.OutCommitments))
+		for i, a := range pub.AnchorRoots {
+			anchors[i] = a.Hex()
+		}
+		for i, n := range pub.Nullifiers {
+			nfs[i] = n.Hex()
+		}
+		for i, c := range pub.OutCommitments {
+			cms[i] = c.Hex()
+		}
+		return map[string]any{
+			"public": map[string]any{
+				"anchor_roots":    anchors,
+				"nullifiers":      nfs,
+				"out_commitments": cms,
+				"total_fee":       pub.TotalFee,
+				"binding_digest":  hex.EncodeToString(pub.BindingDigest[:]),
+			},
+			"proof_hex": hex.EncodeToString(raw),
+		}
+	}
+
+	// Authentic 2-in/2-out 128-bit STARK v4 proof MUST PASS independent Python verifier!
+	shOut, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(sp.Public, proofBin))
+	if err != nil {
+		t.Fatalf("independent Python verifier rejected valid ShieldedAIR STARK v4: %v\n%s", err, shOut)
+	}
+	t.Logf("Independent Python ShieldedAIR (2-in/2-out, 128-bit PQ): %s", shOut)
+
+	// Adversarial 1: Single bit-flip in STARK binary proof MUST BE REJECTED!
+	flipped := append([]byte(nil), proofBin...)
+	flipped[len(flipped)/2] ^= 0x01
+	if out, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(sp.Public, flipped)); err == nil {
+		t.Fatalf("SECURITY FAILURE: independent verifier accepted bit-flipped STARK proof: %s", out)
+	}
+
+	// Adversarial 2: Inflating TotalFee by +1 atomic unit (value conservation attack) MUST BE REJECTED!
+	inflatedPub := sp.Public
+	inflatedPub.TotalFee++
+	if out, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(inflatedPub, proofBin)); err == nil {
+		t.Fatalf("SECURITY FAILURE: independent verifier accepted +1 atomic inflated fee: %s", out)
+	}
+
+	// Adversarial 3: Mutating BindingDigest (SigHash forgery) MUST BE REJECTED!
+	badSigPub := sp.Public
+	badSigPub.BindingDigest[0] ^= 0x80
+	if out, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(badSigPub, proofBin)); err == nil {
+		t.Fatalf("SECURITY FAILURE: independent verifier accepted tampered BindingDigest: %s", out)
+	}
+
+	// 3. Generate a real Phase 10.3 128-bit BlockAggAIR proof (4 txs) in Go & verify in Python!
+	txStmts := []Digest{
+		DigestFromBytes("tx.stmt.1"),
+		DigestFromBytes("tx.stmt.2"),
+		DigestFromBytes("tx.stmt.3"),
+		DigestFromBytes("tx.stmt.4"),
+	}
+	txFees := []uint64{10_000, 20_000, 15_000, 5_000}
+	stmtRoot, totalFees, err := ComputeBlockStmtRoot(txStmts, txFees)
+	if err != nil {
+		t.Fatalf("ComputeBlockStmtRoot: %v", err)
+	}
+	var witRoot [32]byte
+	witRoot[0] = 0x42
+	baPub := BlockAggPublicInputs{
+		BlockHeight:   42_000,
+		TxCount:       uint32(len(txStmts)),
+		TotalFees:     totalFees,
+		ParentRoot:    DigestFromBytes("parent.root"),
+		NewRoot:       DigestFromBytes("new.root"),
+		WitnessRoot:   witRoot,
+		BlockStmtRoot: stmtRoot,
+	}
+	baProof, err := ProveBlockAgg(baPub, txStmts, txFees)
+	if err != nil {
+		t.Fatalf("ProveBlockAgg: %v", err)
+	}
+
+	makeBlockAggPayload := func(pub BlockAggPublicInputs, raw []byte) map[string]any {
+		return map[string]any{
+			"public": map[string]any{
+				"block_height":    pub.BlockHeight,
+				"tx_count":        pub.TxCount,
+				"total_fees":      pub.TotalFees,
+				"parent_root":     pub.ParentRoot.Hex(),
+				"new_root":        pub.NewRoot.Hex(),
+				"witness_root":    hex.EncodeToString(pub.WitnessRoot[:]),
+				"block_stmt_root": pub.BlockStmtRoot.Hex(),
+			},
+			"proof_hex": hex.EncodeToString(raw),
+		}
+	}
+
+	baOut, err := runIndependentPythonVerifier(t, "block_agg", makeBlockAggPayload(baPub, baProof))
+	if err != nil {
+		t.Fatalf("independent Python verifier rejected valid BlockAggAIR STARK v4: %v\n%s", err, baOut)
+	}
+	t.Logf("Independent Python BlockAggAIR (4 txs, 128-bit PQ): %s", baOut)
+
+	// Adversarial 4: Inflating BlockAgg TotalFees by +1 atomic unit MUST BE REJECTED!
+	badBaPub := baPub
+	badBaPub.TotalFees++
+	if out, err := runIndependentPythonVerifier(t, "block_agg", makeBlockAggPayload(badBaPub, baProof)); err == nil {
+		t.Fatalf("SECURITY FAILURE: independent verifier accepted +1 atomic inflated BlockAgg TotalFees: %s", out)
+	}
+}
