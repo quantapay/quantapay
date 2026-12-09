@@ -47,6 +47,8 @@ func main() {
 		runURICmd(os.Args[2:])
 	case "release":
 		runReleaseCmd(os.Args[2:])
+	case "scan-server":
+		runScanServerCmd(os.Args[2:])
 	case "devnet":
 		runDevnet(os.Args[2:])
 	case "contracts":
@@ -73,6 +75,7 @@ func usage() {
 	fmt.Println("  pqpay proof  verify --proof=qtppayproof1... [--to=qtpzk1...] [--rpc=...]       Verify selective payment receipts")
 	fmt.Println("  pqpay uri    <encode|parse> ...                                                Generate/parse quantapay: QR URIs")
 	fmt.Println("  pqpay release <keygen|sign|verify> ...                                         M-of-N ML-DSA-87 signed release manifests")
+	fmt.Println("  pqpay scan-server [--rpc=...] [--listen=127.0.0.1:8090] [--view-key=qtpvk1...] Read-only Viewing Key Light Scan Server (<50ms sync)")
 	fmt.Println("  pqpay faucet --address=qtpzk1...                                 Claim free testnet QTP")
 	fmt.Println("  pqpay vault  <list|create|approve|cancel|execute>                PQ timelocked social recovery vaults")
 	fmt.Println("  pqpay validator <list|register|unbond>                           Permissionless ML-DSA-65 validator staking")
