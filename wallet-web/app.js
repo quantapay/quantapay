@@ -90,6 +90,8 @@ const state = {
   swapAutoRefreshTimer: null,
   swapUiMode: 'quick',
   quickSwapSide: 'BUY_QTP',
+  desktopMode: false,
+  desktopTorProxy: false,
 };
 
 // ---------- Utility Helpers ----------
@@ -501,8 +503,38 @@ async function bootWASM() {
   pill.innerHTML = `<span class="dot"></span> PQ-WASM Ready${state.offlineEmbedded ? ' (Offline)' : ` · ${WASM_POOL_MAX}x Pool`}`;
   document.getElementById('wasm-sha256').textContent = state.wasmSha256;
 
+  await initDesktopIntegration();
+
   document.getElementById('view-loading').classList.add('hidden');
   renderWelcomeScreen();
+}
+
+async function initDesktopIntegration() {
+  if (location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
+  try {
+    const resp = await fetch('/desktop-api/info', { cache: 'no-store' });
+    if (!resp.ok) return;
+    const info = await resp.json();
+    if (!info || !info.desktop) return;
+    state.desktopMode = true;
+    state.desktopTorProxy = Boolean(info.tor_proxy_enabled);
+    const dPill = document.getElementById('desktop-mode-pill');
+    if (dPill) {
+      dPill.textContent = state.desktopTorProxy
+        ? '🖥️ Desktop App · OS 0600 Vault · Tor'
+        : '🖥️ Desktop App · OS 0600 Vault';
+      dPill.classList.remove('hidden');
+    }
+    if (info.vault_exists && !localStorage.getItem(VAULT_STORAGE_KEY)) {
+      const vResp = await fetch('/desktop-api/vault', { cache: 'no-store' });
+      if (vResp.ok) {
+        const vObj = await vResp.json();
+        if (vObj && vObj.format === 'quantapay-vault-v1') {
+          localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(vObj));
+        }
+      }
+    }
+  } catch (_) {}
 }
 
 function wasmCall(fnName, ...args) {
@@ -576,7 +608,17 @@ function validatePassphrasePair(p1, p2) {
 async function openWalletSession(walletObj, passCfg, showBackupBanner, isBrandNewWallet = false) {
   if (!passCfg.ephemeral) {
     const encrypted = await encryptVaultPayload(walletObj.seed_hex, walletObj.address, passCfg.pass);
-    localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(encrypted));
+    const encJson = JSON.stringify(encrypted);
+    localStorage.setItem(VAULT_STORAGE_KEY, encJson);
+    if (state.desktopMode) {
+      try {
+        await fetch('/desktop-api/vault', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'X-QuantaPay-Desktop': '1' },
+          body: encJson,
+        });
+      } catch (_) {}
+    }
   }
   state.syncCancelToken++;
   state.syncInFlight = false;
@@ -714,6 +756,12 @@ function forgetSavedVault() {
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const k = localStorage.key(i);
     if (k && (k.startsWith(SCANCACHE_PREFIX) || k.startsWith(SWAP_SECRETS_PREFIX))) localStorage.removeItem(k);
+  }
+  if (state.desktopMode) {
+    fetch('/desktop-api/vault', {
+      method: 'DELETE',
+      headers: { 'X-QuantaPay-Desktop': '1' },
+    }).catch(() => {});
   }
   renderWelcomeScreen();
   showToast('Browser vault removed.');

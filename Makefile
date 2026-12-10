@@ -1,4 +1,4 @@
-.PHONY: test audit-verify build-oci build-arm64 build-amd64 build-darwin build-wasm release clean
+.PHONY: test audit-verify build-oci build-arm64 build-amd64 build-darwin build-wasm build-desktop release clean
 
 DIST_DIR := dist
 VERSION  ?= $(shell git describe --tags --exact-match 2>/dev/null || echo dev)
@@ -36,7 +36,10 @@ build-darwin:
 build-wasm:
 	./scripts/build-wallet-web.sh
 
-release: build-oci build-darwin build-wasm
+build-desktop: build-wasm
+	VERSION=$(VERSION) DIST_DIR=$(DIST_DIR) ./scripts/build-desktop.sh
+
+release: build-oci build-darwin build-wasm build-desktop
 	cp wallet-web/quantapay-wallet.wasm wallet-web/quantapay-wallet-offline.html $(DIST_DIR)/
 	(cd $(DIST_DIR) && LC_ALL=C sha256sum pqpay* quantapay-wallet* > SHA256SUMS.txt)
 	cat $(DIST_DIR)/SHA256SUMS.txt
