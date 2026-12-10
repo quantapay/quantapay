@@ -252,6 +252,78 @@
     .hero-setup h1 { font-size: clamp(24px, 4vw, 34px); margin: 8px 0 10px; letter-spacing: -0.03em; }
     .hero-setup p { max-width: 680px; margin: 0 auto; color: var(--muted); font-size: 15px; }
 
+    /* Quick Swap (RFQ) & Guided 4-Step Atomic Swap UI */
+    .swap-mode-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
+    }
+    .swap-mode-seg {
+      display: inline-flex; background: var(--bg-elev);
+      border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 4px;
+    }
+    .swap-mode-btn {
+      border: 0; background: transparent; color: var(--muted);
+      padding: 7px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: all 0.15s;
+    }
+    .swap-mode-btn:hover { color: var(--fg); }
+    .swap-mode-btn.active { background: var(--card); color: var(--cyan); box-shadow: 0 1px 4px rgba(0,0,0,0.35); }
+    .qs-wrap { max-width: 640px; margin: 0 auto; }
+    .qs-leg {
+      background: var(--bg-elev); border: 1px solid var(--border-hi);
+      border-radius: 14px; padding: 14px 16px;
+    }
+    .qs-leg-head {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 8px; margin-bottom: 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap;
+    }
+    .qs-leg-row { display: flex; align-items: center; gap: 12px; }
+    .qs-leg-row input, .qs-readout {
+      flex: 1; font-family: var(--mono); font-size: 22px; font-weight: 700;
+      background: transparent; border: 0; color: var(--fg); outline: none; min-width: 0; padding: 2px 0;
+    }
+    .qs-leg-row select { width: auto; min-width: 150px; font-weight: 600; }
+    .qs-pct-btn {
+      background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.28);
+      color: var(--cyan); border-radius: 6px; padding: 2px 8px;
+      font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .qs-pct-btn:hover { background: rgba(56,189,248,0.2); }
+    .qs-flip-row { display: flex; justify-content: center; margin: -10px 0; position: relative; z-index: 2; }
+    .qs-flip-btn {
+      width: 36px; height: 36px; border-radius: 50%;
+      border: 1px solid var(--border-hi); background: var(--card);
+      color: var(--cyan); font-size: 16px; font-weight: 700; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.45); transition: transform 0.15s;
+    }
+    .qs-flip-btn:hover { transform: rotate(180deg); border-color: var(--cyan); }
+    .qs-quote-box {
+      background: rgba(15, 28, 49, 0.55); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px 14px; margin: 14px 0; font-size: 12.5px;
+    }
+    .qs-quote-row {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 10px; padding: 3px 0;
+    }
+    .swap-stepper {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px;
+    }
+    .swap-step {
+      background: rgba(6,10,18,0.65); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 8px; font-size: 11px; color: var(--muted);
+      text-align: center; font-weight: 600;
+    }
+    .swap-step.done {
+      border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.1); color: var(--emerald);
+    }
+    .swap-step.active {
+      border-color: rgba(56,189,248,0.55); background: rgba(56,189,248,0.12); color: var(--cyan);
+    }
+    .swap-step.err {
+      border-color: rgba(244,63,94,0.45); background: rgba(244,63,94,0.1); color: var(--rose);
+    }
+
     /* Print Styles — ONLY print the Shamir recovery cards cleanly */
     @media print {
       body { background: #fff !important; color: #000 !important; }
@@ -1190,6 +1262,107 @@
 
       <!-- TAB 2.5: UNSTOPPABLE CROSS-CHAIN HTLC ATOMIC SWAP (QTP <-> ETH/LUSD/DAI/USDC/USDT/BTC/ZEC/XMR) -->
       <section id="tab-swap" class="hidden no-print">
+        <div class="swap-mode-bar">
+          <div class="swap-mode-seg">
+            <button id="btn-swap-mode-quick" class="swap-mode-btn active" onclick="setSwapUiMode('quick')">⚡ Quick Swap (RFQ)</button>
+            <button id="btn-swap-mode-adv" class="swap-mode-btn" onclick="setSwapUiMode('advanced')">🛠️ Orderbook &amp; Advanced Tools</button>
+          </div>
+          <div class="inline-row">
+            <span id="swap-secrets-pill" class="pill pill-cyan">🔒 Swap Secrets: 0 saved</span>
+            <span id="swap-autorefresh-pill" class="pill">Auto-refresh: 8s</span>
+            <button class="btn btn-secondary btn-sm" onclick="refreshSwapTabAll()">↻ Refresh</button>
+          </div>
+        </div>
+
+        <div id="swap-quick-card" class="card">
+          <div class="card-header">
+            <div>
+              <h2>Instant P2P Atomic Swap — Best Quote (Zero Bridge · Zero Custody)</h2>
+              <div class="muted">Select an asset and amount. QuantaPay scans live ML-DSA-87 signed P2P Makers for the best quote, reserves your fill, and encrypts your HTLC / XMR secret locally inside your vault.</div>
+            </div>
+            <span class="pill pill-emerald">Zero-Bridge P2P RFQ</span>
+          </div>
+
+          <div class="qs-wrap">
+            <div class="qs-leg">
+              <div class="qs-leg-head">
+                <span id="qs-pay-label">Buy QTP (Pay Counter Asset → Receive QTP)</span>
+                <div id="qs-quick-pcts" class="inline-row hidden" style="gap:5px;">
+                  <span class="muted mono" id="qs-bal-hint"></span>
+                  <button type="button" class="qs-pct-btn" onclick="setQuickSwapPct(0.25)">25%</button>
+                  <button type="button" class="qs-pct-btn" onclick="setQuickSwapPct(0.5)">50%</button>
+                  <button type="button" class="qs-pct-btn" onclick="setQuickSwapPct(1)">Max</button>
+                </div>
+              </div>
+              <div class="qs-leg-row">
+                <input id="qs-amount-qtp" type="number" step="0.01" min="0.01" value="25" placeholder="QTP amount" oninput="updateQuickSwapQuote()" />
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span class="pill pill-cyan">QTP</span>
+                  <select id="qs-asset" onchange="updateQuickSwapQuote()">
+                    <option value="XMR">⇄ Monero (XMR)</option>
+                    <option value="USDC">⇄ USDC</option>
+                    <option value="USDT">⇄ USDT</option>
+                    <option value="LUSD">⇄ LUSD</option>
+                    <option value="DAI">⇄ DAI</option>
+                    <option value="ETH">⇄ ETH</option>
+                    <option value="BTC">⇄ Bitcoin (BTC)</option>
+                    <option value="ZEC">⇄ Zcash (ZEC)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="qs-flip-row">
+              <button type="button" class="qs-flip-btn" title="Flip Buy QTP / Sell QTP" onclick="flipQuickSwapDirection()">⇅</button>
+            </div>
+
+            <div class="qs-leg">
+              <div class="qs-leg-head">
+                <span id="qs-receive-label">Estimated Counterparty Payment</span>
+                <span class="muted">Best live P2P Maker quote</span>
+              </div>
+              <div class="qs-leg-row">
+                <div id="qs-receive-est" class="qs-readout muted">—</div>
+              </div>
+            </div>
+
+            <div id="qs-quote-box" class="qs-quote-box">
+              <div class="muted">Scanning live P2P orderbook for best quote…</div>
+            </div>
+
+            <div id="qs-error" class="banner banner-err hidden"></div>
+            <div id="qs-result" class="banner banner-ok hidden"></div>
+
+            <button id="btn-quick-swap" class="btn btn-emerald" style="width:100%; justify-content:center; padding:12px 18px;" onclick="doQuickSwapExecute()">⚡ Reserve Best Quote &amp; Save Atomic Secret</button>
+          </div>
+        </div>
+
+        <div id="swap-active-card" class="card">
+          <div class="card-header">
+            <div>
+              <h3>Active Swaps &amp; Order Fills</h3>
+              <div class="muted">Guided 4-step tracker with live timelock countdowns and 1-click claim / refund using your encrypted local swap secrets.</div>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="refreshCrossChainSwaps()">↻ Refresh Swaps</button>
+          </div>
+
+          <div id="ob-my-fills-wrap" class="hidden" style="margin-bottom:16px;">
+            <h4 style="margin:0 0 8px; font-size:13.5px; color:var(--cyan);">My Reserved Orderbook Fills</h4>
+            <div style="overflow-x:auto;">
+              <table>
+                <thead>
+                  <tr><th>Fill ID</th><th>Pair</th><th>QTP</th><th>Counter Amount</th><th>Status</th><th>Linked Swap</th></tr>
+                </thead>
+                <tbody id="ob-fills-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="swap-action-banner" class="banner hidden"></div>
+          <div id="swaps-list-container" class="muted">Loading cross-chain swaps…</div>
+        </div>
+
+        <div id="swap-advanced-wrap" class="hidden">
         <div class="card">
           <div class="card-header">
             <div>
@@ -1248,18 +1421,6 @@
                 <tr><td colspan="7" class="muted">No open offers yet — become the first Maker below or run <code>pqpay swap maker</code>!</td></tr>
               </tbody>
             </table>
-          </div>
-
-          <div id="ob-my-fills-wrap" class="hidden" style="margin-bottom:16px;">
-            <h3 style="margin:0 0 8px;">My Orderbook Fills</h3>
-            <div style="overflow-x:auto;">
-              <table>
-                <thead>
-                  <tr><th>Fill ID</th><th>Pair</th><th>QTP</th><th>Counter Amount</th><th>Status</th><th>Linked Swap</th></tr>
-                </thead>
-                <tbody id="ob-fills-tbody"></tbody>
-              </table>
-            </div>
           </div>
 
           <details style="border-top:1px solid var(--border); padding-top:12px;">
@@ -1333,7 +1494,7 @@
           </div>
 
           <div class="banner banner-info" style="font-size:13px;">
-            <strong>Step 1 — Atomic Secret &amp; HashLock:</strong> The swap maker generates a secret 32-byte <span class="mono">Preimage</span> locally in WASM and shares only its <span class="mono">SHA-256 HashLock</span>. Keep the Preimage secret until you verify the counterparty's EVM/BTC lock!
+            <strong>Step 1 — Atomic Secret &amp; HashLock:</strong> The swap maker generates a secret 32-byte <span class="mono">Preimage</span> locally in WASM (encrypted automatically in persistent vault mode) and shares only its <span class="mono">SHA-256 HashLock</span>. Keep the Preimage secret until you verify the counterparty's EVM/BTC lock!
             <div class="inline-row" style="margin-top:10px;">
               <button class="btn btn-primary btn-sm" onclick="doGenerateSwapSecret()">🎲 Generate Secret &amp; SHA-256 HashLock</button>
               <button id="btn-copy-preimage" class="btn btn-secondary btn-sm hidden" onclick="copyText(state.swapSecret.preimage_hex, 'Secret Preimage copied — keep private!')">Copy Secret Preimage</button>
@@ -1512,17 +1673,6 @@
           </div>
           <div id="privacy-swap-output" class="code-box hidden" style="margin-top:8px; font-size:12px;"></div>
         </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3>Live QuantaPay Cross-Chain HTLC Swaps</h3>
-              <div class="muted">When a recipient claims QTP with the secret Preimage, the <span class="mono">0x...</span> Preimage is verified by <span class="mono">OpSHA256</span> VM and published here automatically for EVM/BTC settlement.</div>
-            </div>
-            <button class="btn btn-secondary btn-sm" onclick="refreshCrossChainSwaps()">↻ Refresh Swaps</button>
-          </div>
-          <div id="swap-action-banner" class="banner hidden"></div>
-          <div id="swaps-list-container" class="muted">Loading cross-chain swaps…</div>
         </div>
       </section>
 
@@ -1765,6 +1915,7 @@
   <script>
     const VAULT_STORAGE_KEY = 'quantapay_vault_v1';
     const SCANCACHE_PREFIX = 'quantapay_scancache_v1_';
+    const SWAP_SECRETS_PREFIX = 'quantapay_swapsecrets_v1_';
     const RPC_STORAGE_KEY = 'quantapay_rpc_v1';
     const RPC_POOL_STORAGE_KEY = 'quantapay_rpc_pool_v1';
     const SCAN_SERVER_URL_KEY = 'quantapay_scan_server_v1';
@@ -1847,6 +1998,13 @@
       generatedShares: [],
       importedVaultFileObj: null,
       inactivityTimer: null,
+      swapSecret: null,
+      lastQtpSwapId: '',
+      swapSecrets: {},
+      swapOffersCache: [],
+      swapAutoRefreshTimer: null,
+      swapUiMode: 'quick',
+      quickSwapSide: 'BUY_QTP',
     };
 
     // ---------- Utility Helpers ----------
@@ -2355,6 +2513,12 @@
       if (!state.ephemeral && !isBrandNewWallet) {
         await loadEncryptedScanCache();
       }
+      state.swapSecrets = {};
+      if (!state.ephemeral) {
+        await loadEncryptedSwapSecrets();
+      } else {
+        updateSwapSecretsPill();
+      }
 
       document.getElementById('view-welcome').classList.add('hidden');
       document.getElementById('view-wallet').classList.remove('hidden');
@@ -2464,7 +2628,7 @@
       localStorage.removeItem(VAULT_STORAGE_KEY);
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const k = localStorage.key(i);
-        if (k && k.startsWith(SCANCACHE_PREFIX)) localStorage.removeItem(k);
+        if (k && (k.startsWith(SCANCACHE_PREFIX) || k.startsWith(SWAP_SECRETS_PREFIX))) localStorage.removeItem(k);
       }
       renderWelcomeScreen();
       showToast('Browser vault removed.');
@@ -2488,6 +2652,10 @@
       state.lastPaymentURI = '';
       state.swapSecret = null;
       state.lastQtpSwapId = '';
+      state.swapSecrets = {};
+      state.swapOffersCache = [];
+      stopSwapAutoRefresh();
+      updateSwapSecretsPill();
       state.scanServerAuthToken = '';
       state.scanServerUsedLastSync = false;
       clearTimeout(state.inactivityTimer);
@@ -2509,6 +2677,9 @@
       document.getElementById('wallet-uri-box').textContent = '';
       document.getElementById('swap-secret-box').innerHTML = '';
       document.getElementById('swap-secret-box').classList.add('hidden');
+      document.getElementById('qs-error')?.classList.add('hidden');
+      document.getElementById('qs-result')?.classList.add('hidden');
+      document.getElementById('swap-action-banner')?.classList.add('hidden');
       document.getElementById('evm-preimage').value = '';
       renderWelcomeScreen();
     }
@@ -2665,7 +2836,12 @@
       if (name === 'pos') { refreshSubscriptions(); }
       if (name === 'stake') refreshDelegatedStaking();
       if (name === 'vault') refreshSocialVaults();
-      if (name === 'swap') { refreshSwapOrderbook(); refreshCrossChainSwaps(); }
+      if (name === 'swap') {
+        refreshSwapTabAll();
+        startSwapAutoRefresh();
+      } else {
+        stopSwapAutoRefresh();
+      }
     }
 
     // ---------- Phase 5A: Public Rate-Limited Testnet Faucet ----------
@@ -2957,6 +3133,12 @@
       try {
         const res = wasmCall('generateSwapSecret');
         state.swapSecret = res;
+        recordSwapSecret({
+          kind: 'HTLC',
+          preimage_hex: res.preimage_hex,
+          hash_lock_hex: res.hash_lock_hex,
+          created_at: Date.now(),
+        });
         document.getElementById('swap-hashlock').value = res.hash_lock_hex;
         document.getElementById('evm-preimage').value = res.preimage_hex;
         const box = document.getElementById('swap-secret-box');
@@ -3022,6 +3204,39 @@
       }
     }
 
+    function formatBlocksEta(blocks) {
+      if (blocks <= 0) return 'Expired (ready for refund)';
+      const secs = blocks * 3;
+      if (secs < 60) return `~${secs}s (${blocks} blks)`;
+      const mins = Math.round(secs / 60);
+      if (mins < 60) return `~${mins}m (${blocks} blks)`;
+      const hrs = (secs / 3600).toFixed(1).replace(/\.0$/, '');
+      return `~${hrs}h (${blocks} blks)`;
+    }
+
+    function renderSwapStepper(status, isXMR) {
+      const st = String(status || 'LOCKED').toUpperCase();
+      let s1 = 'done', s2 = 'done', s3 = 'active', s4 = '';
+      let l3 = isXMR ? '3. Claim / Reveal' : '3. Claim Preimage';
+      let l4 = '4. Settled';
+      if (st === 'CLAIMED') {
+        s3 = 'done';
+        s4 = 'done';
+      } else if (st === 'REFUNDED' || st === 'PUNISHED') {
+        s3 = 'err';
+        s4 = 'err';
+        l3 = st === 'PUNISHED' ? '3. Punished' : '3. Refunded';
+        l4 = st === 'PUNISHED' ? '4. Seized' : '4. Returned';
+      }
+      return `
+        <div class="swap-stepper">
+          <div class="swap-step ${s1}">1. Quoted</div>
+          <div class="swap-step ${s2}">2. QTP Locked</div>
+          <div class="swap-step ${s3}">${escapeHtml(l3)}</div>
+          <div class="swap-step ${s4}">${escapeHtml(l4)}</div>
+        </div>`;
+    }
+
     async function refreshCrossChainSwaps() {
       updateEvmModeLabels();
       const box = document.getElementById('swaps-list-container');
@@ -3032,18 +3247,23 @@
         const curH = data.height || 0;
         const myPK = state.wallet ? state.wallet.spend_pk_hash : '';
         if (list.length === 0) {
-          box.innerHTML = '<div class="muted">No cross-chain HTLC swaps active yet. Generate a HashLock and create one above!</div>';
+          box.innerHTML = '<div class="muted">No cross-chain HTLC swaps active yet. Use <strong>Quick Swap</strong> above or open <strong>Orderbook &amp; Advanced Tools</strong>!</div>';
           return;
         }
         box.innerHTML = list.map(s => {
           const isInit = s.initiator_pk_hash === myPK;
           const isRcpt = s.recipient_pk_hash === myPK;
           const role = isInit ? '<span class="pill pill-cyan">You: Initiator</span>' : (isRcpt ? '<span class="pill pill-emerald">You: Recipient</span>' : '<span class="pill">Observer</span>');
-          const stClass = s.status === 'CLAIMED' ? 'pill-emerald' : (s.status === 'REFUNDED' ? 'pill-rose' : 'pill-amber');
+          const stClass = s.status === 'CLAIMED' ? 'pill-emerald' : ((s.status === 'REFUNDED' || s.status === 'PUNISHED') ? 'pill-rose' : 'pill-amber');
           const modePill = s.evm_mode ? `<span class="pill pill-violet">${escapeHtml(s.evm_mode)}</span>` : '';
           const isXMR = (s.evm_mode || '') === 'XMR_ED25519';
           const canRefund = s.status === 'LOCKED' && isInit && curH >= s.refund_height;
           const canPunish = isXMR && s.status === 'LOCKED' && isRcpt && s.punish_height > 0 && curH >= s.punish_height;
+          const savedSec = findSavedSwapSecret(s.hash_lock, s.id, s.xmr_refund_pub);
+          const hasClaimSecret = Boolean(savedSec && (savedSec.preimage_hex || savedSec.xmr_private_spend_hex));
+          const hasXmrRefundSecret = Boolean(isXMR && savedSec && savedSec.xmr_private_spend_hex);
+          const secretPill = savedSec ? '<span class="pill pill-cyan">🔑 Secret Saved</span>' : '';
+          const etaText = s.status === 'LOCKED' ? ` · ${escapeHtml(formatBlocksEta((s.refund_height || 0) - curH))}` : '';
           const revHtml = s.revealed_preimage ? `
             <div class="banner banner-ok" style="margin-top:8px; margin-bottom:0; font-size:12px;">
               <strong>${isXMR ? 'Revealed XMR Spend Share s_A (combine with s_B to sweep XMR):' : 'Revealed Preimage (use on EVM / BTC / ZEC claim):'}</strong>
@@ -3055,25 +3275,30 @@
               <span class="mono" style="word-break:break-all;">${escapeHtml(s.revealed_refund_secret)}</span>
               <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="copyText('${escapeHtml(s.revealed_refund_secret)}', 'Revealed s_B copied!')">Copy</button>
             </div>` : '');
+          const recoverXmrBtn = (isXMR && s.status === 'CLAIMED' && s.revealed_preimage && savedSec && savedSec.xmr_private_spend_hex)
+            ? `<button class="btn btn-primary btn-sm" onclick="oneClickCombineXMRSwap('${escapeHtml(s.revealed_preimage)}', '${escapeHtml(s.hash_lock || '')}', '${escapeHtml(s.xmr_refund_pub || '')}')">💎 1-Click Recover XMR Key</button>`
+            : '';
           return `
             <div class="share-card">
               <div class="share-card-top">
                 <div>
                   <strong>${escapeHtml(s.qtp_amount)} ⇄ ${escapeHtml(s.evm_amount || '?')} ${escapeHtml(s.evm_token)} (${escapeHtml(s.evm_chain)})</strong>
-                  ${role} ${modePill} <span class="pill ${stClass}">${escapeHtml(s.status)}</span>
+                  ${role} ${modePill} <span class="pill ${stClass}">${escapeHtml(s.status)}</span> ${secretPill}
                   <div class="muted mono" style="font-size:11.5px; margin-top:5px;">
                     QTP Swap ID: ${escapeHtml(s.id)}<br/>
                     ${isXMR ? 'XMR Claim Pub P_A' : 'SHA-256 HashLock'}: 0x${escapeHtml(s.hash_lock)}<br/>
-                    Timelock Refund: #${s.refund_height}${isXMR && s.punish_height ? ' · Punish: #' + s.punish_height : ''} (Current: #${curH})${s.evm_htlc_contract ? ' · Addr: ' + escapeHtml(s.evm_htlc_contract) : ''}
+                    Timelock Refund: #${s.refund_height}${isXMR && s.punish_height ? ' · Punish: #' + s.punish_height : ''} (Current: #${curH})${etaText}${s.evm_htlc_contract ? ' · Addr: ' + escapeHtml(s.evm_htlc_contract) : ''}
                   </div>
                 </div>
                 <div class="inline-row">
-                  <button class="btn btn-secondary btn-sm" onclick="loadSwapIntoEvmPanel('${escapeHtml(s.id)}', '0x${escapeHtml(s.hash_lock)}', '${escapeHtml(s.evm_token || '')}', '${escapeHtml(s.evm_token_contract || '')}', '${escapeHtml(s.evm_htlc_contract || '')}', '${escapeHtml(s.evm_mode || 'EPHEMERAL_CREATE2')}', '${escapeHtml(s.evm_amount || '')}', '${escapeHtml(s.revealed_preimage || '')}')">Load Panel</button>
-                  ${s.status === 'LOCKED' && isRcpt ? `<button class="btn btn-emerald btn-sm" onclick="promptClaimQtpSwap('${escapeHtml(s.id)}')">Claim QTP</button>` : ''}
-                  ${canRefund ? `<button class="btn btn-danger btn-sm" onclick="doRefundQtpSwap('${escapeHtml(s.id)}', ${s.refund_height}, ${isXMR})">${isXMR ? 'Refund (Reveal s_B)' : 'Refund Expired QTP'}</button>` : ''}
+                  <button class="btn btn-secondary btn-sm" onclick="loadSwapIntoEvmPanel('${escapeHtml(s.id)}', '0x${escapeHtml(s.hash_lock)}', '${escapeHtml(s.evm_token || '')}', '${escapeHtml(s.evm_token_contract || '')}', '${escapeHtml(s.evm_htlc_contract || '')}', '${escapeHtml(s.evm_mode || 'EPHEMERAL_CREATE2')}', '${escapeHtml(s.evm_amount || '')}', '${escapeHtml(s.revealed_preimage || '')}')">Open in Advanced</button>
+                  ${s.status === 'LOCKED' && isRcpt ? `<button class="btn btn-emerald btn-sm" onclick="promptClaimQtpSwap('${escapeHtml(s.id)}', '${escapeHtml(s.hash_lock || '')}', '${escapeHtml(s.xmr_refund_pub || '')}')">${hasClaimSecret ? '⚡ 1-Click Claim QTP' : 'Claim QTP'}</button>` : ''}
+                  ${canRefund ? `<button class="btn btn-danger btn-sm" onclick="doRefundQtpSwap('${escapeHtml(s.id)}', ${s.refund_height}, ${isXMR}, '${escapeHtml(s.hash_lock || '')}', '${escapeHtml(s.xmr_refund_pub || '')}')">${hasXmrRefundSecret ? '↩ 1-Click Refund (Auto s_B)' : (isXMR ? 'Refund (Reveal s_B)' : 'Refund Expired QTP')}</button>` : ''}
                   ${canPunish ? `<button class="btn btn-danger btn-sm" onclick="doPunishQtpSwap('${escapeHtml(s.id)}', ${s.punish_height})">Punish &amp; Seize QTP</button>` : ''}
+                  ${recoverXmrBtn}
                 </div>
               </div>
+              ${renderSwapStepper(s.status, isXMR)}
               ${revHtml}
             </div>`;
         }).join('');
@@ -3086,22 +3311,33 @@
       state.lastQtpSwapId = qtpSwapId;
       document.getElementById('swap-hashlock').value = hashLockHex;
       if (tokenSym) document.getElementById('swap-evm-token').value = tokenSym;
-      if (mode === 'EPHEMERAL_CREATE2' || mode === 'STANDARD_HTLC') document.getElementById('swap-evm-mode').value = mode;
+      if (mode === 'EPHEMERAL_CREATE2' || mode === 'STANDARD_HTLC' || mode === 'XMR_ED25519' || mode === 'ZEC_P2SH' || mode === 'BTC_HTLC') {
+        document.getElementById('swap-evm-mode').value = mode;
+      }
       document.getElementById('swap-evm-token-addr').value = tokenAddr || '';
       if (htlcAddr) document.getElementById('swap-evm-htlc-addr').value = htlcAddr;
       if (evmAmt) document.getElementById('swap-evm-amt').value = evmAmt;
-      if (revealedPre) document.getElementById('evm-preimage').value = revealedPre;
+      const saved = findSavedSwapSecret(hashLockHex, qtpSwapId);
+      if (revealedPre) {
+        document.getElementById('evm-preimage').value = revealedPre;
+      } else if (saved && saved.preimage_hex) {
+        document.getElementById('evm-preimage').value = saved.preimage_hex;
+      }
       updateEvmModeLabels();
-      showToast('Loaded swap parameters into EVM MetaMask panel!');
+      setSwapUiMode('advanced');
+      showToast('Loaded swap parameters into Advanced panel!');
     }
 
-    async function promptClaimQtpSwap(swapID) {
-      const pre = prompt('Enter 32-byte Secret Preimage (0x... 64 hex chars) to claim QTP via OpSHA256 VM:');
-      if (!pre) return;
+    async function promptClaimQtpSwap(swapID, hashLockHex = '', xmrRefundPubHex = '') {
+      const saved = findSavedSwapSecret(hashLockHex, swapID, xmrRefundPubHex);
+      let pre = saved ? (saved.preimage_hex || saved.xmr_private_spend_hex || '') : '';
+      if (!pre) {
+        pre = prompt('Enter 32-byte Secret Preimage (0x... 64 hex chars) to claim QTP via OpSHA256 VM:') || '';
+      }
+      if (!pre.trim()) return;
       const banner = document.getElementById('swap-action-banner');
       try {
         const signed = wasmCall('signClaimSwap', state.wallet.seed_hex, swapID, pre.trim());
-        const base = state.rpcUrl.replace(/\/+$/, '');
         const resp = await rpcFetch(`/api/swaps/claim`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
         });
@@ -3110,6 +3346,7 @@
         banner.className = 'banner banner-ok';
         banner.textContent = `QTP HTLC Claimed! OpSHA256 VM verified (gas=${data.vm_gas}). Preimage revealed: ${data.revealed_preimage}`;
         banner.classList.remove('hidden');
+        showToast(saved ? '⚡ 1-Click Claim succeeded using saved vault secret!' : 'QTP HTLC Claimed!');
         refreshCrossChainSwaps();
       } catch (e) {
         banner.className = 'banner banner-err';
@@ -3118,16 +3355,21 @@
       }
     }
 
-    async function doRefundQtpSwap(swapID, refundHeight, isXMR) {
+    async function doRefundQtpSwap(swapID, refundHeight, isXMR, hashLockHex = '', xmrRefundPubHex = '') {
       const banner = document.getElementById('swap-action-banner');
       try {
         let sec = '';
+        let usedSaved = false;
         if (isXMR) {
-          sec = prompt('Monero XMR Refund-Reveal: Enter your 32-byte Private Spend Share s_B (64 hex chars) so counterparty can recover XMR:') || '';
+          const saved = findSavedSwapSecret(hashLockHex, swapID, xmrRefundPubHex);
+          sec = (saved && saved.xmr_private_spend_hex) ? saved.xmr_private_spend_hex : '';
+          usedSaved = Boolean(sec);
+          if (!sec) {
+            sec = prompt('Monero XMR Refund-Reveal: Enter your 32-byte Private Spend Share s_B (64 hex chars) so counterparty can recover XMR:') || '';
+          }
           if (!sec.trim()) return;
         }
         const signed = wasmCall('signRefundSwap', state.wallet.seed_hex, swapID, refundHeight, sec.trim());
-        const base = state.rpcUrl.replace(/\/+$/, '');
         const resp = await rpcFetch(`/api/swaps/refund`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: signed.request_json,
         });
@@ -3136,11 +3378,41 @@
         banner.className = 'banner banner-ok';
         banner.textContent = `Expired QTP swap refunded via VM (gas=${data.vm_gas})!` + (data.revealed_refund_secret ? ` Revealed s_B: ${data.revealed_refund_secret}` : '');
         banner.classList.remove('hidden');
+        showToast(usedSaved ? '↩ 1-Click XMR Refund succeeded!' : 'Expired QTP swap refunded!');
         refreshCrossChainSwaps();
       } catch (e) {
         banner.className = 'banner banner-err';
         banner.textContent = e.message;
         banner.classList.remove('hidden');
+      }
+    }
+
+    function oneClickCombineXMRSwap(revealedSA, hashLockHex, xmrRefundPubHex) {
+      try {
+        const saved = findSavedSwapSecret(hashLockHex, '', xmrRefundPubHex);
+        if (!saved || !saved.xmr_private_spend_hex) {
+          throw new Error('Local XMR private spend share not found in this browser vault.');
+        }
+        const sA = String(revealedSA || '').replace(/^0x/i, '').trim();
+        const sB = String(saved.xmr_private_spend_hex || '').replace(/^0x/i, '').trim();
+        const vB = String(saved.xmr_private_view_hex || document.getElementById('xmr-view-b')?.value || '').trim();
+        let vA = String(document.getElementById('xmr-view-a')?.value || '').trim();
+        if (!vA) {
+          vA = prompt('Enter Party A Private View Share v_A (64 hex chars, or leave blank if combined externally):') || '';
+        }
+        const w = wasmCall('combineXMRSwapKeys', sA, sB, vA.trim(), vB);
+        setSwapUiMode('advanced');
+        const box = document.getElementById('privacy-swap-output');
+        box.innerHTML =
+          `<strong style="color:var(--emerald);">RECOVERED MONERO WALLET (Restore from Keys in Cake Wallet / monero-wallet-cli):</strong><br/>` +
+          `<strong>Mainnet Address:</strong> ${escapeHtml(w.mainnet_xmr_address)}<br/>` +
+          `<strong style="color:var(--amber);">Private Spend Key (S = s_A+s_B mod L):</strong> ${escapeHtml(w.combined_private_spend_hex)}<br/>` +
+          `<strong style="color:var(--cyan);">Private View Key (V = v_A+v_B mod L):</strong> ${escapeHtml(w.combined_private_view_hex)}`;
+        box.classList.remove('hidden');
+        box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        showToast('Combined Monero spend keys — ready for Cake Wallet!');
+      } catch (e) {
+        showToast(e.message);
       }
     }
 
@@ -3168,6 +3440,14 @@
     function doGenerateXMRShare() {
       try {
         const sh = wasmCall('generateXMRKeyShare');
+        recordSwapSecret({
+          kind: 'XMR',
+          hash_lock_hex: sh.public_spend_hex,
+          xmr_private_spend_hex: sh.private_spend_hex,
+          xmr_public_spend_hex: sh.public_spend_hex,
+          xmr_private_view_hex: sh.private_view_hex,
+          created_at: Date.now(),
+        });
         const box = document.getElementById('privacy-swap-output');
         box.innerHTML =
           `<strong style="color:var(--amber);">KEEP SECRET — Private Spend Share (s):</strong> ${escapeHtml(sh.private_spend_hex)}<br/>` +
@@ -3565,6 +3845,268 @@
         const k = scanCacheStorageKey();
         if (k) localStorage.removeItem(k);
       } catch (_) {}
+    }
+
+    // ---------- Encrypted Swap Secrets Vault & Quick Swap RFQ Helpers ----------
+    function normalizeSwapKey(hexStr) {
+      return String(hexStr || '').trim().replace(/^0x/i, '').toLowerCase();
+    }
+
+    async function deriveSwapSecretsCryptoKey(seedHex) {
+      if (!window.crypto || !window.crypto.subtle) return null;
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`quantapay:swapsecrets:v1:${seedHex}`));
+      return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    }
+
+    function swapSecretsStorageKey() {
+      if (!state.wallet) return '';
+      return SWAP_SECRETS_PREFIX + state.wallet.spend_pk_hash.slice(0, 16);
+    }
+
+    function updateSwapSecretsPill() {
+      const pill = document.getElementById('swap-secrets-pill');
+      if (!pill) return;
+      const cnt = Object.keys(state.swapSecrets || {}).length;
+      if (state.ephemeral) {
+        pill.className = 'pill pill-amber';
+        pill.textContent = `⚡ RAM-Only Secrets: ${cnt}`;
+      } else {
+        pill.className = 'pill pill-cyan';
+        pill.textContent = `🔒 Swap Secrets: ${cnt} encrypted`;
+      }
+    }
+
+    async function loadEncryptedSwapSecrets() {
+      try {
+        if (state.ephemeral || !state.wallet) {
+          updateSwapSecretsPill();
+          return;
+        }
+        const raw = localStorage.getItem(swapSecretsStorageKey());
+        if (!raw) {
+          updateSwapSecretsPill();
+          return;
+        }
+        const obj = JSON.parse(raw);
+        if (!obj || obj.v !== 1) {
+          updateSwapSecretsPill();
+          return;
+        }
+        const key = await deriveSwapSecretsCryptoKey(state.wallet.seed_hex);
+        if (!key) return;
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: b64Decode(obj.iv) },
+          key,
+          b64Decode(obj.ct)
+        );
+        const parsed = JSON.parse(new TextDecoder().decode(plainBuf));
+        if (parsed && typeof parsed.entries === 'object') {
+          state.swapSecrets = parsed.entries || {};
+        }
+      } catch (_) {}
+      updateSwapSecretsPill();
+    }
+
+    async function saveEncryptedSwapSecrets() {
+      try {
+        if (state.ephemeral || !state.wallet) return;
+        const keys = Object.keys(state.swapSecrets || {});
+        if (keys.length > 100) {
+          keys.sort((a, b) => (state.swapSecrets[a]?.created_at || 0) - (state.swapSecrets[b]?.created_at || 0));
+          for (const k of keys.slice(0, keys.length - 100)) delete state.swapSecrets[k];
+        }
+        const key = await deriveSwapSecretsCryptoKey(state.wallet.seed_hex);
+        if (!key) return;
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const plainBytes = new TextEncoder().encode(JSON.stringify({ entries: state.swapSecrets }));
+        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plainBytes);
+        localStorage.setItem(swapSecretsStorageKey(), JSON.stringify({
+          v: 1,
+          iv: b64Encode(iv),
+          ct: b64Encode(new Uint8Array(ct)),
+        }));
+      } catch (_) {}
+    }
+
+    function recordSwapSecret(entry) {
+      if (!entry) return;
+      const k = normalizeSwapKey(entry.hash_lock_hex || entry.xmr_public_spend_hex || entry.swap_id);
+      if (!k) return;
+      state.swapSecrets[k] = Object.assign({}, state.swapSecrets[k] || {}, entry, { hash_lock_hex: k });
+      updateSwapSecretsPill();
+      saveEncryptedSwapSecrets();
+    }
+
+    function findSavedSwapSecret(hashLockHex, swapID, xmrRefundPubHex) {
+      const secrets = state.swapSecrets || {};
+      const hk = normalizeSwapKey(hashLockHex);
+      if (hk && secrets[hk]) return secrets[hk];
+      const rk = normalizeSwapKey(xmrRefundPubHex);
+      if (rk && secrets[rk]) return secrets[rk];
+      const sid = normalizeSwapKey(swapID);
+      if (sid) {
+        for (const k of Object.keys(secrets)) {
+          if (normalizeSwapKey(secrets[k]?.swap_id) === sid) return secrets[k];
+        }
+      }
+      return null;
+    }
+
+    function setSwapUiMode(mode) {
+      state.swapUiMode = mode === 'advanced' ? 'advanced' : 'quick';
+      const isAdv = state.swapUiMode === 'advanced';
+      document.getElementById('swap-quick-card')?.classList.toggle('hidden', isAdv);
+      document.getElementById('swap-advanced-wrap')?.classList.toggle('hidden', !isAdv);
+      document.getElementById('btn-swap-mode-quick')?.classList.toggle('active', !isAdv);
+      document.getElementById('btn-swap-mode-adv')?.classList.toggle('active', isAdv);
+      if (!isAdv) updateQuickSwapQuote();
+    }
+
+    function refreshSwapTabAll() {
+      return Promise.all([refreshSwapOrderbook(), refreshCrossChainSwaps()]);
+    }
+
+    function startSwapAutoRefresh() {
+      stopSwapAutoRefresh();
+      state.swapAutoRefreshTimer = setInterval(() => {
+        const tab = document.getElementById('tab-swap');
+        if (state.wallet && tab && !tab.classList.contains('hidden') && document.visibilityState === 'visible') {
+          refreshSwapTabAll();
+        }
+      }, 8000);
+    }
+
+    function stopSwapAutoRefresh() {
+      if (state.swapAutoRefreshTimer) {
+        clearInterval(state.swapAutoRefreshTimer);
+        state.swapAutoRefreshTimer = null;
+      }
+    }
+
+    function flipQuickSwapDirection() {
+      state.quickSwapSide = state.quickSwapSide === 'BUY_QTP' ? 'SELL_QTP' : 'BUY_QTP';
+      updateQuickSwapQuote();
+    }
+
+    function setQuickSwapPct(pct) {
+      const avail = (state.balanceAtomic || 0) / ATOMIC_PER_QTP;
+      const feeMargin = (state.minTxFee || 10000) / ATOMIC_PER_QTP;
+      const usable = Math.max(0, avail - (pct >= 1 ? feeMargin : 0));
+      const val = Math.max(0.01, usable * pct);
+      const el = document.getElementById('qs-amount-qtp');
+      if (el) el.value = val.toFixed(4).replace(/\.?0+$/, '');
+      updateQuickSwapQuote();
+    }
+
+    function swapSettlementRailLabel(asset, chain) {
+      if (asset === 'XMR') return 'Monero Ed25519 Split-Key (Zero Linkability)';
+      if (asset === 'BTC') return 'Bitcoin Native BIP-199 P2WSH';
+      if (asset === 'ZEC') return 'Zcash OP_SHA256 P2SH + Shield';
+      return `${chain || 'EVM'} Ephemeral CREATE2 Escrow`;
+    }
+
+    function findBestSwapOffer(userSide, asset, qtpAmt) {
+      const neededMakerSide = userSide === 'SELL_QTP' ? 'BUY_QTP' : 'SELL_QTP';
+      const qtpAtomic = Math.round((qtpAmt || 0) * ATOMIC_PER_QTP);
+      const matchingAssetOffers = (state.swapOffersCache || []).filter(o =>
+        o.status === 'OPEN' && o.counter_asset === asset && o.side === neededMakerSide
+      );
+      const valid = matchingAssetOffers.filter(o =>
+        qtpAtomic > 0 &&
+        qtpAtomic >= (Number(o.min_qtp_atomic) || 0) &&
+        (Number(o.max_qtp_atomic) === 0 || qtpAtomic <= Number(o.max_qtp_atomic)) &&
+        qtpAtomic <= (Number(o.available_qtp_atomic) || 0)
+      );
+      valid.sort((a, b) => {
+        const pa = parseFloat(a.price_per_qtp) || 0;
+        const pb = parseFloat(b.price_per_qtp) || 0;
+        return userSide === 'BUY_QTP' ? (pa - pb) : (pb - pa);
+      });
+      return { best: valid[0] || null, matchingAssetOffers };
+    }
+
+    function updateQuickSwapQuote() {
+      const assetEl = document.getElementById('qs-asset');
+      const amtEl = document.getElementById('qs-amount-qtp');
+      const payLabelEl = document.getElementById('qs-pay-label');
+      const recvLabelEl = document.getElementById('qs-receive-label');
+      const estEl = document.getElementById('qs-receive-est');
+      const quoteBox = document.getElementById('qs-quote-box');
+      const btn = document.getElementById('btn-quick-swap');
+      const pctWrap = document.getElementById('qs-quick-pcts');
+      const balHint = document.getElementById('qs-bal-hint');
+      if (!assetEl || !amtEl || !quoteBox || !btn) return;
+
+      const asset = assetEl.value;
+      const qtpAmt = parseFloat(amtEl.value) || 0;
+      const isSell = state.quickSwapSide === 'SELL_QTP';
+
+      if (payLabelEl) {
+        payLabelEl.textContent = isSell
+          ? `Sell QTP (Send QTP → Receive ${asset})`
+          : `Buy QTP (Pay ${asset} → Receive QTP)`;
+      }
+      if (recvLabelEl) {
+        recvLabelEl.textContent = isSell
+          ? `Estimated ${asset} You Receive`
+          : `Estimated ${asset} You Pay`;
+      }
+      if (pctWrap) pctWrap.classList.toggle('hidden', !isSell);
+      if (balHint) balHint.textContent = `Bal: ${formatQTP(state.balanceAtomic || 0)}`;
+
+      const { best, matchingAssetOffers } = findBestSwapOffer(state.quickSwapSide, asset, qtpAmt);
+      if (!best) {
+        if (estEl) estEl.textContent = `— ${asset}`;
+        btn.disabled = true;
+        if (matchingAssetOffers.length > 0) {
+          const sample = matchingAssetOffers[0];
+          quoteBox.innerHTML = `<div style="color:var(--amber);"><strong>${matchingAssetOffers.length}</strong> ${escapeHtml(asset)} Maker(s) online, but ${qtpAmt || 0} QTP is outside their fill range (${escapeHtml(sample.min_qtp)} – ${escapeHtml(sample.max_qtp)}, avail ${escapeHtml(sample.available_qtp)}). Adjust amount or inspect the Orderbook.</div>`;
+        } else {
+          quoteBox.innerHTML = `<div class="muted">No live Makers currently quoting <strong>${isSell ? 'BUY_QTP' : 'SELL_QTP'}</strong> for <strong>${escapeHtml(asset)}</strong>. Switch asset, flip direction, or post an offer in <strong>Orderbook &amp; Advanced Tools</strong>.</div>`;
+        }
+        btn.textContent = `No Live ${asset} Quote Available`;
+        return;
+      }
+
+      const price = parseFloat(best.price_per_qtp) || 0;
+      const counterTotal = (qtpAmt * price);
+      const decimals = (asset === 'BTC' || asset === 'XMR' || asset === 'ETH' || asset === 'ZEC') ? 6 : 2;
+      const counterFormatted = counterTotal.toFixed(decimals).replace(/\.?0+$/, '') || '0';
+      if (estEl) estEl.textContent = `${counterFormatted} ${asset}`;
+
+      const makerName = best.maker_label || (best.maker_pk_hash ? best.maker_pk_hash.slice(0, 12) + '…' : 'Maker');
+      const rail = swapSettlementRailLabel(best.counter_asset, best.counter_chain);
+      quoteBox.innerHTML = `
+        <div class="qs-quote-row"><span class="muted">Best Rate</span><span class="mono">1 QTP = ${escapeHtml(best.price_per_qtp)} ${escapeHtml(asset)}</span></div>
+        <div class="qs-quote-row"><span class="muted">Selected P2P Maker</span><span><strong>${escapeHtml(makerName)}</strong> <span class="muted mono">(${escapeHtml(best.min_qtp)} – ${escapeHtml(best.max_qtp)})</span></span></div>
+        <div class="qs-quote-row"><span class="muted">Settlement Rail</span><span class="mono" style="color:var(--cyan);">${escapeHtml(rail)}</span></div>
+        <div class="qs-quote-row"><span class="muted">Custody Model</span><span style="color:var(--emerald);">100% Zero-Bridge Atomic HTLC · Local Encrypted Secret</span></div>`;
+      btn.disabled = false;
+      btn.textContent = isSell
+        ? `⚡ Reserve Quote: Sell ${qtpAmt} QTP → ~${counterFormatted} ${asset}`
+        : `⚡ Reserve Quote: Buy ${qtpAmt} QTP for ~${counterFormatted} ${asset}`;
+    }
+
+    async function doQuickSwapExecute() {
+      const errEl = document.getElementById('qs-error');
+      const okEl = document.getElementById('qs-result');
+      errEl?.classList.add('hidden');
+      okEl?.classList.add('hidden');
+      try {
+        if (!state.wallet) throw new Error('Unlock your wallet first');
+        const asset = document.getElementById('qs-asset').value;
+        const qtpAmt = parseFloat(document.getElementById('qs-amount-qtp').value);
+        if (!(qtpAmt > 0)) throw new Error('Enter a valid QTP amount > 0');
+        const { best } = findBestSwapOffer(state.quickSwapSide, asset, qtpAmt);
+        if (!best) throw new Error(`No matching ${asset} Maker quote available for ${qtpAmt} QTP`);
+        await doTakeSwapOffer(best.id, best.counter_asset, best.counter_chain, best.maker_pk_hash, best.price_per_qtp, best.side, qtpAmt);
+        document.getElementById('swap-active-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch (e) {
+        if (errEl) {
+          errEl.textContent = e.message;
+          errEl.classList.remove('hidden');
+        }
+      }
     }
 
     function yieldToUI() {
@@ -4407,15 +4949,21 @@
     function launchStablecoinSettlementFromPOS() {
       const asset = (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
       const settledAtomic = (state.posActive && state.posActive.confirmedAtomic) ? state.posActive.confirmedAtomic : 0;
-      switchTab('swap');
-      const assetFilter = document.getElementById('ob-filter-asset');
-      if (assetFilter) {
-        assetFilter.value = asset;
-        assetFilter.dispatchEvent(new Event('change'));
+      state.quickSwapSide = 'SELL_QTP';
+      const qsAsset = document.getElementById('qs-asset');
+      if (qsAsset) qsAsset.value = asset;
+      if (settledAtomic > 0) {
+        const qsAmt = document.getElementById('qs-amount-qtp');
+        if (qsAmt) qsAmt.value = (settledAtomic / ATOMIC_PER_QTP).toFixed(4).replace(/\.?0+$/, '');
       }
-      if (typeof loadSwapOrderbook === 'function') loadSwapOrderbook();
+      switchTab('swap');
+      setSwapUiMode('quick');
+      const assetFilter = document.getElementById('ob-filter-asset');
+      if (assetFilter) assetFilter.value = asset;
+      updateQuickSwapQuote();
+      refreshSwapTabAll();
       const qtpStr = settledAtomic > 0 ? formatQTP(settledAtomic) : 'your POS balance';
-      showToast(`💵 Showing zero-custody ${asset} P2P HTLC buyers to settle ${qtpStr} with zero volatility!`);
+      showToast(`💵 Ready to settle ${qtpStr} to zero-custody ${asset} via P2P HTLC!`);
     }
 
     // ---------- Phase 10.5A: Short PQ Pointers (qtp1s...), @handles, Invoices, Refund Pointers, Contacts & Camera QR ----------
@@ -6014,7 +6562,6 @@
 
     // ---------- P2P Swap Orderbook (Buy / Sell QTP + Maker Offers) ----------
     async function refreshSwapOrderbook() {
-      const base = state.rpcUrl.replace(/\/+$/, '');
       const asset = document.getElementById('ob-filter-asset').value;
       const side = document.getElementById('ob-filter-side').value;
       const tbody = document.getElementById('ob-offers-tbody');
@@ -6022,11 +6569,13 @@
       const fillsTbody = document.getElementById('ob-fills-tbody');
       try {
         const params = new URLSearchParams();
-        if (asset) params.set('asset', asset);
-        if (side) params.set('side', side);
         if (state.wallet) params.set('participant', state.wallet.spend_pk_hash);
         const res = await rpcFetch(`/api/swaps/offers?${params.toString()}`).then(r => r.json());
-        const offers = (res.offers || []).filter(o => o.status === 'OPEN');
+        const allOpen = (res.offers || []).filter(o => o.status === 'OPEN');
+        state.swapOffersCache = allOpen;
+        updateQuickSwapQuote();
+
+        const offers = allOpen.filter(o => (!asset || o.counter_asset === asset) && (!side || o.side === side));
         tbody.innerHTML = offers.length
           ? offers.map(o => {
               const isMine = state.wallet && o.maker_pk_hash === state.wallet.spend_pk_hash;
@@ -6041,7 +6590,7 @@
                 <td class="mono" style="color:var(--cyan);">${escapeHtml(o.available_qtp)}</td>
                 <td>${escapeHtml(o.maker_label || o.maker_pk_hash.slice(0, 12))}${o.maker_counterparty_addr ? `<div class="mono muted" style="font-size:10px;">${escapeHtml(o.maker_counterparty_addr.slice(0, 20))}…</div>` : ''}</td>
                 <td class="inline-row">
-                  <button class="btn btn-emerald btn-sm" onclick="doTakeSwapOffer('${escapeHtml(o.id)}', '${escapeHtml(o.counter_asset)}', '${escapeHtml(o.counter_chain)}', '${escapeHtml(o.maker_pk_hash)}', '${escapeHtml(o.price_per_qtp)}')">Take Quote</button>
+                  <button class="btn btn-emerald btn-sm" onclick="doTakeSwapOffer('${escapeHtml(o.id)}', '${escapeHtml(o.counter_asset)}', '${escapeHtml(o.counter_chain)}', '${escapeHtml(o.maker_pk_hash)}', '${escapeHtml(o.price_per_qtp)}', '${escapeHtml(o.side)}')">Take Quote</button>
                   ${isMine ? `<button class="btn btn-secondary btn-sm" onclick="doCancelSwapOffer('${escapeHtml(o.id)}')">Cancel</button>` : ''}
                 </td>
               </tr>`;
@@ -6051,15 +6600,19 @@
         const fills = res.fills || [];
         if (fills.length > 0) {
           fillsWrap.classList.remove('hidden');
-          fillsTbody.innerHTML = fills.map(f => `
+          fillsTbody.innerHTML = fills.map(f => {
+            const fillBadge = f.status === 'COMPLETED' ? 'pill-emerald' : (f.status === 'SWAP_LOCKED' ? 'pill-cyan' : 'pill-amber');
+            const hasSaved = Boolean(findSavedSwapSecret(f.hash_lock, f.swap_id, f.xmr_refund_pub));
+            return `
             <tr>
               <td class="mono">${escapeHtml(f.id.slice(0, 12))}…</td>
               <td>${escapeHtml(f.side)} · <strong>${escapeHtml(f.counter_asset)}</strong></td>
               <td class="mono">${escapeHtml(f.qtp_amount)}</td>
               <td class="mono">${escapeHtml(f.counter_amount)} ${escapeHtml(f.counter_asset)}</td>
-              <td><span class="pill ${f.status === 'COMPLETED' ? 'pill-emerald' : ''}">${escapeHtml(f.status)}</span></td>
+              <td><span class="pill ${fillBadge}">${escapeHtml(f.status)}</span> ${hasSaved ? '<span class="pill pill-cyan">🔑 Secret</span>' : ''}</td>
               <td class="mono">${f.swap_id && !/^0+$/.test(f.swap_id) ? escapeHtml(f.swap_id.slice(0, 14)) + '…' : '<span class="muted">Waiting for Maker lock…</span>'}</td>
-            </tr>`).join('');
+            </tr>`;
+          }).join('');
         } else {
           fillsWrap.classList.add('hidden');
         }
@@ -6110,34 +6663,79 @@
       }
     }
 
-    async function doTakeSwapOffer(offerID, asset, chain, makerPK, price) {
+    async function doTakeSwapOffer(offerID, asset, chain, makerPK, price, makerSide = '', overrideQtpAmt = null) {
       const errBox = document.getElementById('ob-error');
       const okBox = document.getElementById('ob-result');
-      errBox.classList.add('hidden');
-      okBox.classList.add('hidden');
+      const qsErr = document.getElementById('qs-error');
+      const qsOk = document.getElementById('qs-result');
+      errBox?.classList.add('hidden');
+      okBox?.classList.add('hidden');
+      qsErr?.classList.add('hidden');
+      qsOk?.classList.add('hidden');
       try {
         if (!state.wallet) throw new Error('Unlock your wallet first');
-        const qtpAmt = parseFloat(document.getElementById('ob-take-qtp').value);
+        const qtpAmt = overrideQtpAmt !== null ? overrideQtpAmt : parseFloat(document.getElementById('ob-take-qtp').value);
         if (!qtpAmt || qtpAmt <= 0) throw new Error('Enter a valid Take Amount (QTP) above');
-        // Generate fresh atomic secret & HashLock in WASM automatically for 1-click fill!
-        const sec = wasmCall('generateSwapSecret');
-        state.swapSecret = sec;
+
+        const isXMR = asset === 'XMR';
+        let hashLockHex = '';
+        let xmrRefundPubHex = '';
         const secretBox = document.getElementById('swap-secret-box');
-        if (secretBox) {
-          secretBox.innerHTML = `<strong>Preimage (KEEP SECRET!):</strong> 0x${sec.preimage_hex}<br/><strong>SHA-256 HashLock:</strong> 0x${sec.hash_lock_hex}`;
-          secretBox.classList.remove('hidden');
-          document.getElementById('btn-copy-preimage')?.classList.remove('hidden');
-          document.getElementById('btn-copy-hashlock')?.classList.remove('hidden');
+
+        if (isXMR) {
+          const sh = wasmCall('generateXMRKeyShare');
+          hashLockHex = sh.public_spend_hex;
+          xmrRefundPubHex = sh.public_spend_hex;
+          recordSwapSecret({
+            kind: 'XMR',
+            hash_lock_hex: sh.public_spend_hex,
+            xmr_private_spend_hex: sh.private_spend_hex,
+            xmr_public_spend_hex: sh.public_spend_hex,
+            xmr_private_view_hex: sh.private_view_hex,
+            offer_id: offerID,
+            asset,
+            created_at: Date.now(),
+          });
+          if (secretBox) {
+            secretBox.innerHTML =
+              `<strong style="color:var(--amber);">XMR Spend Share s (SAVED IN VAULT):</strong> ${escapeHtml(sh.private_spend_hex)}<br/>` +
+              `<strong style="color:var(--emerald);">XMR Public Spend P:</strong> ${escapeHtml(sh.public_spend_hex)}`;
+            secretBox.classList.remove('hidden');
+          }
+          if (document.getElementById('xmr-pub-b')) {
+            document.getElementById('xmr-pub-b').value = sh.public_spend_hex;
+            document.getElementById('xmr-view-b').value = sh.private_view_hex;
+          }
+        } else {
+          const sec = wasmCall('generateSwapSecret');
+          state.swapSecret = sec;
+          hashLockHex = sec.hash_lock_hex;
+          recordSwapSecret({
+            kind: 'HTLC',
+            preimage_hex: sec.preimage_hex,
+            hash_lock_hex: sec.hash_lock_hex,
+            offer_id: offerID,
+            asset,
+            created_at: Date.now(),
+          });
+          if (secretBox) {
+            secretBox.innerHTML = `<strong>Preimage (SAVED IN VAULT):</strong> 0x${escapeHtml(sec.preimage_hex)}<br/><strong>SHA-256 HashLock:</strong> 0x${escapeHtml(sec.hash_lock_hex)}`;
+            secretBox.classList.remove('hidden');
+            document.getElementById('btn-copy-preimage')?.classList.remove('hidden');
+            document.getElementById('btn-copy-hashlock')?.classList.remove('hidden');
+          }
+          if (document.getElementById('evm-preimage')) document.getElementById('evm-preimage').value = sec.preimage_hex;
         }
+
         const takeParams = {
           offer_id: offerID,
           taker_address: state.wallet.address,
           qtp_amount_atomic: Math.round(qtpAmt * 1e8),
-          hash_lock_hex: sec.hash_lock_hex,
+          hash_lock_hex: hashLockHex,
+          xmr_refund_pub_hex: xmrRefundPubHex,
           nonce: Math.floor(Date.now() / 1000),
         };
         const signed = wasmCall('signTakeOffer', state.wallet.seed_hex, JSON.stringify(takeParams));
-        const base = state.rpcUrl.replace(/\/+$/, '');
         const resp = await rpcFetch(`/api/swaps/offers/take`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -6145,13 +6743,33 @@
         });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-        okBox.innerHTML = `✓ Order Fill <code>${escapeHtml(data.fill.id.slice(0, 12))}…</code> reserved (${escapeHtml(data.fill.qtp_amount)} ⇄ <strong>${escapeHtml(data.fill.counter_amount)} ${escapeHtml(asset)}</strong>)! Your fresh HTLC secret is saved in Step 1 below — wait for the Maker bot to lock the swap or lock directly.`;
-        okBox.classList.remove('hidden');
-        showToast('Quote taken! Secret saved in Step 1.');
-        refreshSwapOrderbook();
+
+        // Auto-populate downstream Advanced swap form so nothing needs manual copy-paste.
+        const counterEst = data.fill?.counter_amount || String(qtpAmt * (parseFloat(price) || 0));
+        if (document.getElementById('swap-direction')) {
+          document.getElementById('swap-direction').value = makerSide === 'BUY_QTP' ? 'QTP_TO_EVM' : 'EVM_TO_QTP';
+        }
+        if (document.getElementById('swap-qtp-amt')) document.getElementById('swap-qtp-amt').value = String(qtpAmt);
+        if (document.getElementById('swap-evm-chain') && chain) document.getElementById('swap-evm-chain').value = chain;
+        if (document.getElementById('swap-evm-token') && asset) document.getElementById('swap-evm-token').value = asset;
+        if (document.getElementById('swap-evm-amt')) document.getElementById('swap-evm-amt').value = counterEst;
+        if (document.getElementById('swap-hashlock')) document.getElementById('swap-hashlock').value = hashLockHex;
+        if (document.getElementById('swap-rcpt-pk') && makerPK) document.getElementById('swap-rcpt-pk').value = makerPK;
+        if (document.getElementById('swap-xmr-refund-pub') && xmrRefundPubHex) document.getElementById('swap-xmr-refund-pub').value = '0x' + xmrRefundPubHex;
+        if (document.getElementById('swap-evm-mode')) {
+          document.getElementById('swap-evm-mode').value =
+            asset === 'XMR' ? 'XMR_ED25519' : (asset === 'BTC' ? 'BTC_HTLC' : (asset === 'ZEC' ? 'ZEC_P2SH' : 'EPHEMERAL_CREATE2'));
+        }
+        autoFillEvmTokenContract();
+
+        const msgHtml = `✓ Order Fill <code>${escapeHtml(data.fill.id.slice(0, 12))}…</code> reserved (${escapeHtml(data.fill.qtp_amount)} ⇄ <strong>${escapeHtml(data.fill.counter_amount)} ${escapeHtml(asset)}</strong>)! Your fresh ${isXMR ? 'XMR split-key share' : 'HTLC secret'} is encrypted in your vault — track progress below.`;
+        if (okBox) { okBox.innerHTML = msgHtml; okBox.classList.remove('hidden'); }
+        if (qsOk) { qsOk.innerHTML = msgHtml; qsOk.classList.remove('hidden'); }
+        showToast('Quote reserved & secret encrypted in vault!');
+        refreshSwapTabAll();
       } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
+        if (errBox) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
+        if (qsErr) { qsErr.textContent = err.message; qsErr.classList.remove('hidden'); }
       }
     }
 
