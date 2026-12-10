@@ -11,6 +11,8 @@ wallet-web/wasm_exec.js
 wallet-web/quantapay-wallet-offline.html
 wallet-web/SHA256SUMS.txt
 quantapay-wallet*.json
+pkg/desktop/webassets/*
+!pkg/desktop/webassets/.gitkeep
 
 # Node runtime state & secrets (NEVER commit!)
 pqpay-data/

@@ -49,7 +49,7 @@ jobs:
           TZ: UTC
           RELEASE_SIGNER_SEED: ${{ secrets.RELEASE_SIGNER_SEED }}
         run: |
-          (cd wallet-web && zip -q -X ../dist/quantapay-wallet-web.zip index.html quantapay-wallet.wasm wasm_exec.js wallet-worker.js qr.js quantapay-checkout.js checkout-demo.html favicon.svg _headers quantapay-wallet-offline.html SHA256SUMS.txt)
+          (cd wallet-web && zip -q -X ../dist/quantapay-wallet-web.zip index.html app.js quantapay-wallet.wasm wasm_exec.js wallet-worker.js qr.js quantapay-checkout.js checkout-demo.html favicon.svg _headers quantapay-wallet-offline.html SHA256SUMS.txt)
           (cd dist && LC_ALL=C sha256sum pqpay* quantapay-wallet* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
           if [ -n "${RELEASE_SIGNER_SEED}" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -84,6 +84,11 @@ jobs:
             dist/pqpay-visor-linux-arm64 \
             dist/pqpay-darwin-arm64 \
             dist/pqpay-darwin-amd64 \
+            dist/pqpay-desktop-windows-amd64.exe \
+            dist/pqpay-desktop-darwin-arm64 \
+            dist/pqpay-desktop-darwin-amd64 \
+            dist/pqpay-desktop-linux-amd64 \
+            dist/pqpay-desktop-linux-arm64 \
             dist/quantapay-wallet.wasm \
             dist/quantapay-wallet-offline.html \
             dist/quantapay-wallet-web.zip \
