@@ -17,7 +17,7 @@ func (d *Daemon) handleDirectoryRegister(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	var req directory.RegisterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
@@ -28,7 +28,7 @@ func (d *Daemon) handleDirectoryRegister(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := d.directory.ValidateRegister(&req); err != nil {
+	if err := d.directory.ValidateRegisterWithPool(&req, d.pool.Height()+1, d.pool); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
@@ -38,6 +38,9 @@ func (d *Daemon) handleDirectoryRegister(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
+		}
+		if req.FeeTx != nil {
+			_ = d.SubmitRawZKTransaction(req.FeeTx)
 		}
 		if !d.admitStateOp(op) {
 			// Still allow idempotent re-submission if already in pool or committed.
@@ -66,7 +69,13 @@ func (d *Daemon) handleDirectoryRegister(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	rec, err := d.directory.ApplyRegister(&req, d.pool.Height())
+	if req.FeeTx != nil {
+		if err := d.SubmitRawZKTransaction(req.FeeTx); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	rec, err := d.directory.ApplyRegisterWithPool(&req, d.pool.Height(), d.pool)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -107,6 +116,8 @@ func (d *Daemon) handleDirectoryResolve(w http.ResponseWriter, r *http.Request) 
 		"spend_pk_hash":     rec.SpendPKHash.Hex(),
 		"registered_height": rec.RegisteredHeight,
 		"updated_height":    rec.UpdatedHeight,
+		"expires_height":    rec.ExpiresHeight,
+		"fee_paid_atomic":   rec.FeePaidAtomic,
 		"sig":               rec.Sig,
 	})
 }
@@ -123,8 +134,24 @@ func (d *Daemon) handleDirectoryList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"total_pointers": ptrs,
 		"total_handles":  handles,
+		"policy":         d.directory.Policy(),
+		"disk_kv":        d.directory.DiskStats(),
 		"entries":        d.directory.List(limit),
 	})
+}
+
+func dirDiskStats(r *directory.Registry) directory.DiskStats {
+	if r == nil {
+		return directory.DiskStats{}
+	}
+	return r.DiskStats()
+}
+
+func dirHandleFeesEnabled(r *directory.Registry) bool {
+	if r == nil {
+		return false
+	}
+	return r.Policy().EnforceHandleFees
 }
 
 func dirPtrCount(r *directory.Registry) int {

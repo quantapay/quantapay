@@ -1,7 +1,7 @@
-// Package directory implements QuantaPay's Phase 10.5A consensus-replicated short PQ address
+// Package directory implements QuantaPay's Phase 10.5A+ consensus-replicated short PQ address
 // pointer directory ("qtp1s..." = 69 chars, 100% SHA3-256 self-verifying against full 3,210-char
-// ML-KEM-1024 qtpzk1... addresses) and optional ML-DSA-87 owned @handles for PayPay-speed QR
-// scanning and Venmo/PayPal-style commerce.
+// ML-KEM-1024 qtpzk1... addresses), ML-DSA-87 owned @handles with Mainnet anti-squatting fee
+// tiers, DiskKV storage, and infinite-scale .well-known/quantapay.json / DNS TXT domain naming.
 package directory
 
 import (
@@ -43,6 +43,8 @@ type Record struct {
 	SpendPKHash      pqcrypto.Hash               `json:"spend_pk_hash"`
 	RegisteredHeight uint64                      `json:"registered_height"`
 	UpdatedHeight    uint64                      `json:"updated_height"`
+	ExpiresHeight    uint64                      `json:"expires_height,omitempty"`
+	FeePaidAtomic    uint64                      `json:"fee_paid_atomic,omitempty"`
 	Sig              *pqcrypto.SignatureEnvelope `json:"sig,omitempty"`
 }
 
@@ -53,12 +55,14 @@ type RegisterRequest struct {
 	Handle      string                      `json:"handle,omitempty"`
 	Label       string                      `json:"label,omitempty"`
 	SpendPKHash pqcrypto.Hash               `json:"spend_pk_hash"`
+	FeeTx       *zkpool.ZKTransaction       `json:"fee_tx,omitempty"`
 	Sig         *pqcrypto.SignatureEnvelope `json:"sig"`
 }
 
 // Snapshot persists the full deterministic directory state across restarts.
 type Snapshot struct {
-	Records []*Record `json:"records,omitempty"`
+	Records    []*Record       `json:"records,omitempty"`
+	UsedFeeTxs []pqcrypto.Hash `json:"used_fee_txs,omitempty"`
 }
 
 // ComputePointer deterministically derives the 69-character SHA3-256 short pointer ("qtp1s...")
@@ -143,8 +147,31 @@ func registerDigest(canonicalAddr, normHandle, label string, spendPKHash pqcrypt
 	)
 }
 
+func registerDigestWithFee(canonicalAddr, normHandle, label string, spendPKHash pqcrypto.Hash, feeTx *zkpool.ZKTransaction) pqcrypto.Hash {
+	if feeTx == nil {
+		return registerDigest(canonicalAddr, normHandle, label, spendPKHash)
+	}
+	fh := pqcrypto.Hash(feeTx.SigHash())
+	return pqcrypto.HashDomain(
+		CtxDirectoryRegister,
+		[]byte(canonicalAddr),
+		[]byte{0},
+		[]byte(normHandle),
+		[]byte{0},
+		[]byte(label),
+		spendPKHash[:],
+		fh[:],
+	)
+}
+
 // SignRegisterRequest builds an ML-DSA-87 signed directory registration payload for id.
 func SignRegisterRequest(id *pqcrypto.Identity, zkAddrEncoded, handle, label string) (*RegisterRequest, error) {
+	return SignRegisterRequestWithFee(id, zkAddrEncoded, handle, label, nil)
+}
+
+// SignRegisterRequestWithFee builds an ML-DSA-87 signed directory registration payload
+// optionally bound to a shielded FeeTx for Mainnet @handle anti-squatting registration/renewal.
+func SignRegisterRequestWithFee(id *pqcrypto.Identity, zkAddrEncoded, handle, label string, feeTx *zkpool.ZKTransaction) (*RegisterRequest, error) {
 	if id == nil {
 		return nil, errors.New("identity required")
 	}
@@ -161,7 +188,7 @@ func SignRegisterRequest(id *pqcrypto.Identity, zkAddrEncoded, handle, label str
 	if len(label) > MaxLabelLen {
 		return nil, fmt.Errorf("label exceeds %d chars", MaxLabelLen)
 	}
-	d := registerDigest(canonical, normHandle, label, id.SpendPKHash)
+	d := registerDigestWithFee(canonical, normHandle, label, id.SpendPKHash, feeTx)
 	sig, err := pqcrypto.SignMessage(id.SpendKey, CtxDirectoryRegister, d[:])
 	if err != nil {
 		return nil, fmt.Errorf("sign directory registration: %w", err)
@@ -171,6 +198,7 @@ func SignRegisterRequest(id *pqcrypto.Identity, zkAddrEncoded, handle, label str
 		Handle:      normHandle,
 		Label:       label,
 		SpendPKHash: id.SpendPKHash,
+		FeeTx:       feeTx,
 		Sig:         sig,
 	}, nil
 }
@@ -204,7 +232,7 @@ func VerifyRegisterRequest(req *RegisterRequest) (pointer, canonicalAddr, normHa
 	if len(label) > MaxLabelLen {
 		return "", "", "", "", fmt.Errorf("label exceeds %d chars", MaxLabelLen)
 	}
-	d := registerDigest(canonicalAddr, normHandle, label, req.SpendPKHash)
+	d := registerDigestWithFee(canonicalAddr, normHandle, label, req.SpendPKHash, req.FeeTx)
 	if err := pqcrypto.VerifyMessage(req.Sig, CtxDirectoryRegister, d[:]); err != nil {
 		return "", "", "", "", fmt.Errorf("invalid ML-DSA-87 directory signature: %w", err)
 	}
@@ -226,19 +254,53 @@ func EncodeStateOp(req *RegisterRequest) (zkpool.StateOp, error) {
 	}, nil
 }
 
+// ExtractFeeTx decodes an optional shielded FeeTx carried inside a StateOpDirectoryRegister.
+func ExtractFeeTx(op zkpool.StateOp) *zkpool.ZKTransaction {
+	if op.Kind != zkpool.StateOpDirectoryRegister || len(op.Payload) == 0 {
+		return nil
+	}
+	var req RegisterRequest
+	if err := json.Unmarshal(op.Payload, &req); err != nil {
+		return nil
+	}
+	return req.FeeTx
+}
+
 // Registry maintains the consensus-replicated mapping of qtp1s... pointers and @handles.
 type Registry struct {
-	mu       sync.RWMutex
-	byPtr    map[string]*Record // qtp1s... -> *Record
-	byHandle map[string]string  // normalized handle -> qtp1s...
+	mu             sync.RWMutex
+	policy         Policy
+	disk           *DiskStore
+	parent         *Registry
+	byPtr          map[string]*Record // qtp1s... -> *Record
+	byHandle       map[string]string  // normalized handle -> qtp1s...
+	deletedHandles map[string]struct{}
+	usedFeeTxs     map[pqcrypto.Hash]struct{}
 }
 
 // New creates an empty Registry.
 func New() *Registry {
 	return &Registry{
-		byPtr:    make(map[string]*Record),
-		byHandle: make(map[string]string),
+		policy:         DefaultTestnetPolicy(),
+		byPtr:          make(map[string]*Record),
+		byHandle:       make(map[string]string),
+		deletedHandles: make(map[string]struct{}),
+		usedFeeTxs:     make(map[pqcrypto.Hash]struct{}),
 	}
+}
+
+// SetPolicy configures the @handle anti-squatting fee & renewal policy.
+func (r *Registry) SetPolicy(p Policy) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.policy = p
+}
+
+// Policy returns the active directory policy.
+func (r *Registry) Policy() Policy {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.policy
 }
 
 // Restore rebuilds a Registry from a persisted Snapshot.
@@ -260,13 +322,198 @@ func Restore(snap *Snapshot) *Registry {
 			r.byHandle[cp.Handle] = cp.Pointer
 		}
 	}
+	for _, h := range snap.UsedFeeTxs {
+		if !h.IsZero() {
+			r.usedFeeTxs[h] = struct{}{}
+		}
+	}
 	return r
+}
+
+// AttachDiskStore binds a pure-Go crash-safe DiskStore, migrating any in-memory entries
+// onto disk and releasing in-RAM maps so directory growth has bounded RAM overhead.
+func (r *Registry) AttachDiskStore(ds *DiskStore) error {
+	if ds == nil {
+		return errors.New("nil disk store")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	ptrs := make([]string, 0, len(r.byPtr))
+	for ptr := range r.byPtr {
+		ptrs = append(ptrs, ptr)
+	}
+	sort.Strings(ptrs)
+	for _, ptr := range ptrs {
+		rec := r.byPtr[ptr]
+		if rec == nil {
+			continue
+		}
+		if existing, ok := ds.GetByPointer(ptr); !ok || rec.UpdatedHeight >= existing.UpdatedHeight {
+			if err := ds.PutRecord(rec, ""); err != nil {
+				return err
+			}
+		}
+	}
+	for h := range r.usedFeeTxs {
+		if err := ds.RecordFeeTx(h); err != nil {
+			return err
+		}
+	}
+	r.disk = ds
+	r.byPtr = make(map[string]*Record)
+	r.byHandle = make(map[string]string)
+	r.deletedHandles = make(map[string]struct{})
+	r.usedFeeTxs = make(map[pqcrypto.Hash]struct{})
+	return nil
+}
+
+// CloseDiskStore flushes and closes any attached DiskStore cleanly.
+func (r *Registry) CloseDiskStore() error {
+	r.mu.Lock()
+	ds := r.disk
+	r.disk = nil
+	r.mu.Unlock()
+	if ds != nil {
+		return ds.Close()
+	}
+	return nil
+}
+
+// DiskStats returns live DiskStore metrics (Enabled=false if running RAM-only).
+func (r *Registry) DiskStats() DiskStats {
+	r.mu.RLock()
+	ds := r.disk
+	r.mu.RUnlock()
+	if ds == nil {
+		return DiskStats{}
+	}
+	return ds.Stats()
+}
+
+// NewOverlay returns an O(1) in-memory copy-on-write overlay backed read-only by r
+// so block StateOp validation never scans or mutates DiskKV.
+func (r *Registry) NewOverlay() *Registry {
+	r.mu.RLock()
+	pol := r.policy
+	r.mu.RUnlock()
+	return &Registry{
+		policy:         pol,
+		parent:         r,
+		byPtr:          make(map[string]*Record),
+		byHandle:       make(map[string]string),
+		deletedHandles: make(map[string]struct{}),
+		usedFeeTxs:     make(map[pqcrypto.Hash]struct{}),
+	}
+}
+
+// HasFeeTx reports whether feeTxHash has already been consumed.
+func (r *Registry) HasFeeTx(h pqcrypto.Hash) bool {
+	if h.IsZero() {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.hasFeeTxLocked(h)
+}
+
+func (r *Registry) hasFeeTxLocked(h pqcrypto.Hash) bool {
+	if h.IsZero() {
+		return false
+	}
+	if _, ok := r.usedFeeTxs[h]; ok {
+		return true
+	}
+	if r.disk != nil && r.disk.HasFeeTx(h) {
+		return true
+	}
+	if r.parent != nil {
+		return r.parent.HasFeeTx(h)
+	}
+	return false
+}
+
+func (r *Registry) getPtrLocked(ptr string) (*Record, bool) {
+	if rec, ok := r.byPtr[ptr]; ok {
+		cp := *rec
+		return &cp, true
+	}
+	if r.disk != nil {
+		if rec, ok := r.disk.GetByPointer(ptr); ok {
+			return rec, true
+		}
+	}
+	if r.parent != nil {
+		return r.parent.Resolve(ptr)
+	}
+	return nil, false
+}
+
+func (r *Registry) getHandlePtrLocked(normHandle string) (string, bool) {
+	if normHandle == "" {
+		return "", false
+	}
+	if _, deleted := r.deletedHandles[normHandle]; deleted {
+		return "", false
+	}
+	if ptr, ok := r.byHandle[normHandle]; ok {
+		return ptr, true
+	}
+	if r.disk != nil {
+		if rec, ok := r.disk.GetByHandle(normHandle); ok {
+			return rec.Pointer, true
+		}
+	}
+	if r.parent != nil {
+		if rec, ok := r.parent.Resolve("@" + normHandle); ok {
+			return rec.Pointer, true
+		}
+	}
+	return "", false
+}
+
+func (r *Registry) putRecordLocked(rec *Record, oldHandle string) error {
+	if rec == nil {
+		return errors.New("nil record")
+	}
+	cp := *rec
+	if oldHandle != "" && oldHandle != cp.Handle {
+		delete(r.byHandle, oldHandle)
+		if r.parent != nil {
+			r.deletedHandles[oldHandle] = struct{}{}
+		}
+	}
+	if cp.Handle != "" {
+		delete(r.deletedHandles, cp.Handle)
+	}
+	if r.disk != nil {
+		return r.disk.PutRecord(&cp, oldHandle)
+	}
+	r.byPtr[cp.Pointer] = &cp
+	if cp.Handle != "" {
+		r.byHandle[cp.Handle] = cp.Pointer
+	}
+	return nil
+}
+
+func (r *Registry) recordFeeTxLocked(h pqcrypto.Hash) error {
+	if h.IsZero() {
+		return nil
+	}
+	if r.disk != nil {
+		return r.disk.RecordFeeTx(h)
+	}
+	r.usedFeeTxs[h] = struct{}{}
+	return nil
 }
 
 // Snapshot exports the complete directory for crash-safe disk checkpoints & WAL metadata.
 func (r *Registry) Snapshot() *Snapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if r.disk != nil {
+		return r.disk.Snapshot()
+	}
 	recs := make([]*Record, 0, len(r.byPtr))
 	for _, rec := range r.byPtr {
 		cp := *rec
@@ -275,80 +522,133 @@ func (r *Registry) Snapshot() *Snapshot {
 	sort.Slice(recs, func(i, j int) bool {
 		return recs[i].Pointer < recs[j].Pointer
 	})
-	return &Snapshot{Records: recs}
+	fees := make([]pqcrypto.Hash, 0, len(r.usedFeeTxs))
+	for h := range r.usedFeeTxs {
+		fees = append(fees, h)
+	}
+	sort.Slice(fees, func(i, j int) bool {
+		return fees[i].Hex() < fees[j].Hex()
+	})
+	return &Snapshot{
+		Records:    recs,
+		UsedFeeTxs: fees,
+	}
 }
 
 // Count returns total registered short pointers and named @handles.
 func (r *Registry) Count() (pointers, handles int) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if r.disk != nil {
+		return r.disk.Count()
+	}
 	return len(r.byPtr), len(r.byHandle)
 }
 
-// ValidateRegister checks whether req can be cleanly admitted without mutating state.
-func (r *Registry) ValidateRegister(req *RegisterRequest) error {
-	pointer, _, normHandle, _, err := VerifyRegisterRequest(req)
-	if err != nil {
-		return err
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if _, exists := r.byPtr[pointer]; !exists && len(r.byPtr) >= MaxDirectoryEntries {
-		return fmt.Errorf("directory capacity reached (%d entries)", MaxDirectoryEntries)
-	}
-	if normHandle != "" {
-		if existingPtr, taken := r.byHandle[normHandle]; taken {
-			if existingRec := r.byPtr[existingPtr]; existingRec != nil && existingRec.SpendPKHash != req.SpendPKHash {
-				return fmt.Errorf("handle @%s is already owned by another ML-DSA-87 identity", normHandle)
-			}
-		}
-	}
-	return nil
-}
-
-// ApplyRegister validates and applies a signed RegisterRequest at block height.
-func (r *Registry) ApplyRegister(req *RegisterRequest, height uint64) (*Record, error) {
+func (r *Registry) processRegisterLocked(
+	req *RegisterRequest,
+	height uint64,
+	pool *zkpool.ZKPool,
+	mutate bool,
+	allowCommitted bool,
+) (*Record, error) {
 	pointer, canonicalAddr, normHandle, label, err := VerifyRegisterRequest(req)
 	if err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
-	if _, exists := r.byPtr[pointer]; !exists && len(r.byPtr) >= MaxDirectoryEntries {
+	existingPtrRec, ptrExists := r.getPtrLocked(pointer)
+	if r.disk == nil && r.parent == nil && !ptrExists && len(r.byPtr) >= MaxDirectoryEntries {
 		return nil, fmt.Errorf("directory capacity reached (%d entries)", MaxDirectoryEntries)
 	}
+
+	var oldOwnerRec *Record
 	if normHandle != "" {
-		if existingPtr, taken := r.byHandle[normHandle]; taken {
-			if existingRec := r.byPtr[existingPtr]; existingRec != nil && existingRec.SpendPKHash != req.SpendPKHash {
-				return nil, fmt.Errorf("handle @%s is already owned by another ML-DSA-87 identity", normHandle)
-			}
-			// Owner re-pointing their handle to a new address: clear old handle link cleanly.
-			if existingPtr != pointer {
-				if oldRec := r.byPtr[existingPtr]; oldRec != nil && oldRec.Handle == normHandle {
-					oldRec.Handle = ""
+		if ownerPtr, taken := r.getHandlePtrLocked(normHandle); taken && ownerPtr != pointer {
+			ownerRec, found := r.getPtrLocked(ownerPtr)
+			if found && ownerRec != nil && ownerRec.SpendPKHash != req.SpendPKHash {
+				reclaimable := r.policy.EnforceHandleFees &&
+					ownerRec.ExpiresHeight > 0 &&
+					height > ownerRec.ExpiresHeight+r.policy.GracePeriodBlocks
+				if !reclaimable {
+					return nil, fmt.Errorf("handle @%s is already owned by another ML-DSA-87 identity", normHandle)
 				}
 			}
+			oldOwnerRec = ownerRec
 		}
 	}
 
-	if existing, ok := r.byPtr[pointer]; ok {
-		// Same pointer always maps to the exact same canonical address (SHA3-256 collision-resistant).
-		if existing.SpendPKHash == req.SpendPKHash {
+	var feePaid uint64
+	var consumedFeeTx pqcrypto.Hash
+	var newExpiresHeight uint64
+
+	if r.policy.EnforceHandleFees && normHandle != "" {
+		feeTier := r.policy.HandleFeeAtomic(normHandle)
+		sameOwnerActive := ptrExists &&
+			existingPtrRec.SpendPKHash == req.SpendPKHash &&
+			existingPtrRec.Handle == normHandle &&
+			(existingPtrRec.ExpiresHeight == 0 || height <= existingPtrRec.ExpiresHeight)
+
+		needFee := !sameOwnerActive || req.FeeTx != nil
+		if needFee && feeTier > 0 {
+			if req.FeeTx == nil {
+				return nil, fmt.Errorf("handle @%s requires an on-chain fee transaction of at least %d atomic QTP", normHandle, feeTier)
+			}
+			fh := pqcrypto.Hash(req.FeeTx.SigHash())
+			if r.hasFeeTxLocked(fh) {
+				return nil, errors.New("directory handle fee_tx already consumed")
+			}
+			verifiedHash, fErr := zkpool.VerifyHandleFeeTx(pool, req.FeeTx, feeTier, allowCommitted)
+			if fErr != nil {
+				return nil, fErr
+			}
+			feePaid = req.FeeTx.Fee
+			consumedFeeTx = verifiedHash
+			baseH := height
+			if sameOwnerActive && existingPtrRec.ExpiresHeight > baseH {
+				baseH = existingPtrRec.ExpiresHeight
+			}
+			newExpiresHeight = baseH + r.policy.RenewalPeriodBlocks
+		}
+	}
+
+	if !mutate {
+		return nil, nil
+	}
+
+	if oldOwnerRec != nil && oldOwnerRec.Pointer != pointer && oldOwnerRec.Handle == normHandle {
+		oldOwnerRec.Handle = ""
+		oldOwnerRec.ExpiresHeight = 0
+		if err := r.putRecordLocked(oldOwnerRec, normHandle); err != nil {
+			return nil, err
+		}
+	}
+
+	if ptrExists {
+		if existingPtrRec.SpendPKHash == req.SpendPKHash {
+			oldHandle := existingPtrRec.Handle
 			if normHandle != "" {
-				if existing.Handle != "" && existing.Handle != normHandle {
-					delete(r.byHandle, existing.Handle)
-				}
-				existing.Handle = normHandle
-				r.byHandle[normHandle] = pointer
+				existingPtrRec.Handle = normHandle
 			}
 			if label != "" {
-				existing.Label = label
+				existingPtrRec.Label = label
 			}
-			existing.UpdatedHeight = height
-			existing.Sig = req.Sig
+			existingPtrRec.UpdatedHeight = height
+			existingPtrRec.Sig = req.Sig
+			if newExpiresHeight > 0 {
+				existingPtrRec.ExpiresHeight = newExpiresHeight
+				existingPtrRec.FeePaidAtomic += feePaid
+			}
+			if err := r.putRecordLocked(existingPtrRec, oldHandle); err != nil {
+				return nil, err
+			}
 		}
-		cp := *existing
+		if !consumedFeeTx.IsZero() {
+			if err := r.recordFeeTxLocked(consumedFeeTx); err != nil {
+				return nil, err
+			}
+		}
+		cp := *existingPtrRec
 		return &cp, nil
 	}
 
@@ -360,18 +660,54 @@ func (r *Registry) ApplyRegister(req *RegisterRequest, height uint64) (*Record, 
 		SpendPKHash:      req.SpendPKHash,
 		RegisteredHeight: height,
 		UpdatedHeight:    height,
+		ExpiresHeight:    newExpiresHeight,
+		FeePaidAtomic:    feePaid,
 		Sig:              req.Sig,
 	}
-	r.byPtr[pointer] = rec
-	if normHandle != "" {
-		r.byHandle[normHandle] = pointer
+	if err := r.putRecordLocked(rec, ""); err != nil {
+		return nil, err
+	}
+	if !consumedFeeTx.IsZero() {
+		if err := r.recordFeeTxLocked(consumedFeeTx); err != nil {
+			return nil, err
+		}
 	}
 	cp := *rec
 	return &cp, nil
 }
 
+// ValidateRegister checks whether req can be cleanly admitted without mutating state.
+func (r *Registry) ValidateRegister(req *RegisterRequest) error {
+	return r.ValidateRegisterWithPool(req, 0, nil)
+}
+
+// ValidateRegisterWithPool validates req against pool, height, and anti-squatting fee policy.
+func (r *Registry) ValidateRegisterWithPool(req *RegisterRequest, height uint64, pool *zkpool.ZKPool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, err := r.processRegisterLocked(req, height, pool, false, false)
+	return err
+}
+
+// ApplyRegister validates and applies a signed RegisterRequest at block height.
+func (r *Registry) ApplyRegister(req *RegisterRequest, height uint64) (*Record, error) {
+	return r.ApplyRegisterWithPool(req, height, nil)
+}
+
+// ApplyRegisterWithPool validates and commits req against pool, height, and fee policy.
+func (r *Registry) ApplyRegisterWithPool(req *RegisterRequest, height uint64, pool *zkpool.ZKPool) (*Record, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.processRegisterLocked(req, height, pool, true, true)
+}
+
 // ValidateStateOp validates a consensus-replicated StateOpDirectoryRegister without mutating state.
 func (r *Registry) ValidateStateOp(op zkpool.StateOp) error {
+	return r.ValidateStateOpWithPool(op, 0, nil)
+}
+
+// ValidateStateOpWithPool validates a consensus-replicated StateOpDirectoryRegister against pool & height.
+func (r *Registry) ValidateStateOpWithPool(op zkpool.StateOp, height uint64, pool *zkpool.ZKPool) error {
 	if op.Kind != zkpool.StateOpDirectoryRegister {
 		return fmt.Errorf("unexpected state op kind %d for directory", op.Kind)
 	}
@@ -379,11 +715,16 @@ func (r *Registry) ValidateStateOp(op zkpool.StateOp) error {
 	if err := json.Unmarshal(op.Payload, &req); err != nil {
 		return fmt.Errorf("decode directory state op: %w", err)
 	}
-	return r.ValidateRegister(&req)
+	return r.ValidateRegisterWithPool(&req, height, pool)
 }
 
 // ApplyStateOp applies a consensus-replicated StateOpDirectoryRegister at block height.
 func (r *Registry) ApplyStateOp(op zkpool.StateOp, height uint64) (*Record, error) {
+	return r.ApplyStateOpWithPool(op, height, nil)
+}
+
+// ApplyStateOpWithPool applies a consensus-replicated StateOpDirectoryRegister against pool & height.
+func (r *Registry) ApplyStateOpWithPool(op zkpool.StateOp, height uint64, pool *zkpool.ZKPool) (*Record, error) {
 	if op.Kind != zkpool.StateOpDirectoryRegister {
 		return nil, fmt.Errorf("unexpected state op kind %d for directory", op.Kind)
 	}
@@ -391,7 +732,7 @@ func (r *Registry) ApplyStateOp(op zkpool.StateOp, height uint64) (*Record, erro
 	if err := json.Unmarshal(op.Payload, &req); err != nil {
 		return nil, fmt.Errorf("decode directory state op: %w", err)
 	}
-	return r.ApplyRegister(&req, height)
+	return r.ApplyRegisterWithPool(&req, height, pool)
 }
 
 // Resolve looks up either a 69-char qtp1s... pointer OR an @handle (case-insensitive).
@@ -403,18 +744,11 @@ func (r *Registry) Resolve(query string) (*Record, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if IsShortPointer(q) {
-		if rec, ok := r.byPtr[q]; ok {
-			cp := *rec
-			return &cp, true
-		}
-		return nil, false
+		return r.getPtrLocked(q)
 	}
 	q = strings.TrimPrefix(q, "@")
-	if ptr, ok := r.byHandle[q]; ok {
-		if rec, found := r.byPtr[ptr]; found {
-			cp := *rec
-			return &cp, true
-		}
+	if ptr, ok := r.getHandlePtrLocked(q); ok {
+		return r.getPtrLocked(ptr)
 	}
 	return nil, false
 }
@@ -426,6 +760,9 @@ func (r *Registry) List(limit int) []*Record {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if r.disk != nil {
+		return r.disk.AllRecords(limit)
+	}
 	out := make([]*Record, 0, len(r.byPtr))
 	for _, rec := range r.byPtr {
 		cp := *rec

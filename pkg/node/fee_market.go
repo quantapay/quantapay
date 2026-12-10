@@ -279,8 +279,11 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 		if d.directory == nil {
 			return false
 		}
-		if err := d.directory.ValidateStateOp(op); err != nil {
+		if err := d.directory.ValidateStateOpWithPool(op, d.pool.Height()+1, d.pool); err != nil {
 			return false
+		}
+		if ftx := directory.ExtractFeeTx(op); ftx != nil {
+			_ = d.SubmitRawZKTransaction(ftx)
 		}
 	case op.Kind == zkpool.StateOpOraclePriceVote:
 		if d.oracle == nil {
@@ -387,7 +390,7 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 	}
 	var dirClone *directory.Registry
 	if d.directory != nil {
-		dirClone = directory.Restore(d.directory.Snapshot())
+		dirClone = d.directory.NewOverlay()
 	}
 	var oracleClone *oracle.Engine
 	if d.oracle != nil {
@@ -405,7 +408,7 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 			if dirClone == nil {
 				return fmt.Errorf("block #%d state_op[%d]: directory unavailable", b.Height, i)
 			}
-			if _, err := dirClone.ApplyStateOp(op, b.Height); err != nil {
+			if _, err := dirClone.ApplyStateOpWithPool(op, b.Height, d.pool); err != nil {
 				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
 			}
 		case op.Kind == zkpool.StateOpOraclePriceVote:
@@ -446,7 +449,7 @@ func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
 		switch {
 		case op.Kind == zkpool.StateOpDirectoryRegister:
 			if d.directory != nil {
-				if _, err := d.directory.ApplyStateOp(op, b.Height); err != nil {
+				if _, err := d.directory.ApplyStateOpWithPool(op, b.Height, d.pool); err != nil {
 					log.Printf("[pqpayd] WARN: block #%d directory state_op[%d] skipped: %v", b.Height, i, err)
 				}
 			}

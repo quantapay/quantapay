@@ -9,6 +9,8 @@ func FuzzParseInvoicePointerAndRefundMemo(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, rawInv, rawPtr, rawMemo string) {
 		_, _ = ParseInvoice(rawInv)
+		_, _, _, _ = ParseDomainAddress(rawInv)
+		_, _ = ParseDNSTXT(rawMemo)
 		_ = VerifyPointer(rawPtr, rawInv)
 		_, _ = ComputePointer(rawPtr)
 		_, _ = FormatRefundMemo(rawMemo, rawPtr)
