@@ -732,7 +732,7 @@
 
           <div class="form-row">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
-              <label class="field-label" style="margin:0;">Recipient: <span class="mono">@handle</span>, <span class="mono">qtp1s...</span>, <span class="mono">qtpzk1...</span>, <span class="mono">qtpinv1...</span> Invoice, or <span class="mono">quantapay:</span> URI</label>
+              <label class="field-label" style="margin:0;">Recipient: <span class="mono">pay@shop.tld</span>, <span class="mono">@handle</span>, <span class="mono">qtp1s...</span>, <span class="mono">qtpzk1...</span>, <span class="mono">qtpinv1...</span> Invoice, or <span class="mono">quantapay:</span> URI</label>
               <div class="inline-row">
                 <button class="btn btn-primary btn-sm" type="button" onclick="openQRScanner()">📷 Scan QR</button>
                 <select id="send-contacts-select" onchange="pickSavedContact(this.value)" style="background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:5px 8px; font-size:12px; max-width:170px;">
@@ -741,7 +741,7 @@
                 <button class="btn btn-secondary btn-sm" type="button" onclick="saveCurrentRecipientAsContact()">+ Save</button>
               </div>
             </div>
-            <textarea id="send-to" class="mono" rows="2" placeholder="Paste @handle, qtp1s... pointer, qtpzk1... address, qtpinv1... invoice, or quantapay:... URI" oninput="liveValidateRecipient()"></textarea>
+            <textarea id="send-to" class="mono" rows="2" placeholder="Paste pay@shop.tld, @handle, qtp1s... pointer, qtpzk1... address, qtpinv1... invoice, or quantapay:... URI" oninput="liveValidateRecipient()"></textarea>
             <div id="send-to-status" class="muted" style="margin-top:5px;"></div>
           </div>
 
@@ -5064,6 +5064,18 @@
       }
     }
 
+    function isDomainAddressJS(raw) {
+      const s = String(raw || '').trim().toLowerCase();
+      if (!s || s.startsWith('@') || s.startsWith('qtp1s') || s.startsWith('qtpzk1') || s.startsWith('qtpinv1')) return false;
+      const parts = s.split('@');
+      if (parts.length !== 2) return false;
+      const [user, dom] = parts;
+      if (!/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(user) || user.includes('..')) return false;
+      if (!dom || dom.length > 253 || dom === 'localhost' || /\.(localhost|local|internal|arpa)$/.test(dom)) return false;
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(dom)) return false;
+      return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z][a-z0-9-]{1,62}$/.test(dom);
+    }
+
     async function resolveDirectoryTargetZeroTrust(rawTarget) {
       const q = String(rawTarget || '').trim();
       if (!q) throw new Error('Recipient is required');
@@ -5072,10 +5084,50 @@
         if (!v.valid) throw new Error(v.reason || 'Invalid qtpzk1 address');
         return { query: q, address: q, pointer: wasmCall('computeShortPointer', q).pointer, handle: '', label: '' };
       }
+      if (isDomainAddressJS(q)) {
+        const norm = q.toLowerCase();
+        const at = norm.indexOf('@');
+        const user = norm.slice(0, at);
+        const domain = norm.slice(at + 1);
+        const resp = await fetch(`https://${domain}/.well-known/quantapay.json`, {
+          headers: { 'Accept': 'application/json' },
+          referrerPolicy: 'no-referrer',
+        });
+        if (!resp.ok) {
+          throw new Error(`Failed to fetch https://${domain}/.well-known/quantapay.json (HTTP ${resp.status})`);
+        }
+        const doc = await resp.json().catch(() => null);
+        if (!doc || typeof doc.names !== 'object' || !doc.names) {
+          throw new Error(`Invalid /.well-known/quantapay.json format from ${domain}`);
+        }
+        if (doc.domain && String(doc.domain).trim().toLowerCase() !== domain) {
+          throw new Error(`SECURITY ALERT — domain mismatch (${doc.domain} != ${domain})`);
+        }
+        let rec = doc.names[user];
+        let verifyId = norm;
+        if (!rec && doc.names._default) {
+          rec = doc.names._default;
+          verifyId = `_default@${domain}`;
+        }
+        if (!rec) {
+          throw new Error(`Address "${norm}" not listed in ${domain}/.well-known/quantapay.json`);
+        }
+        const ver = wasmCall('verifyDomainRecord', JSON.stringify(rec), verifyId);
+        if (!ver.valid) {
+          throw new Error(`SECURITY ALERT — ML-DSA-87 verification failed for ${norm}: ${ver.reason || 'invalid signature'}`);
+        }
+        return {
+          query: norm,
+          address: ver.address,
+          pointer: ver.pointer || '',
+          handle: norm,
+          label: ver.label || '',
+        };
+      }
       const isPtr = /^qtp1s[0-9a-f]{64}$/i.test(q);
       const isHandle = /^@[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$/i.test(q);
       if (!isPtr && !isHandle) {
-        throw new Error('Recipient must be a qtpzk1... address, 69-char qtp1s... pointer, or @handle');
+        throw new Error('Recipient must be a pay@shop.tld domain address, qtpzk1... address, 69-char qtp1s... pointer, or @handle');
       }
       const resp = await rpcFetch(`/api/directory/resolve?q=${encodeURIComponent(q)}`);
       const rec = await resp.json().catch(() => ({}));
@@ -5573,20 +5625,21 @@
           updateSendSplitPreview();
           status.innerHTML = `<span style="color:var(--emerald);">✓ Parsed <span class="mono">quantapay:</span> Payment Request URI${parsed.amount_qtp ? ` (${escapeHtml(parsed.amount_qtp)} QTP)` : ''}${parsed.memo ? ` · Memo: "${escapeHtml(parsed.memo)}"` : ''}</span>`;
           showToast('Payment Request URI auto-filled!');
-          if (parsed.address.startsWith('qtp1s') || parsed.address.startsWith('@')) {
+          if (parsed.address.startsWith('qtp1s') || parsed.address.startsWith('@') || isDomainAddressJS(parsed.address)) {
             setTimeout(() => liveValidateRecipient(), 0);
           }
           return;
         }
-        if (/^qtp1s[0-9a-f]{64}$/i.test(val) || /^@[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$/i.test(val)) {
+        if (/^qtp1s[0-9a-f]{64}$/i.test(val) || /^@[a-z0-9][a-z0-9._-]{1,30}[a-z0-9]$/i.test(val) || isDomainAddressJS(val)) {
           const seq = ++recipientResolveSeq;
-          status.innerHTML = `<span style="color:var(--cyan);">Resolving <span class="mono">${escapeHtml(val)}</span> &amp; verifying SHA3-256 locally…</span>`;
+          const isDom = isDomainAddressJS(val);
+          status.innerHTML = `<span style="color:var(--cyan);">Resolving <span class="mono">${escapeHtml(val)}</span> &amp; verifying ${isDom ? 'ML-DSA-87 + SHA3-256' : 'SHA3-256'} locally…</span>`;
           resolveDirectoryTargetZeroTrust(val).then((resolved) => {
             if (seq !== recipientResolveSeq) return;
             state.resolvedRecipient = resolved;
-            const handleTxt = resolved.handle ? `<strong>@${escapeHtml(resolved.handle)}</strong> · ` : '';
+            const handleTxt = resolved.handle ? `<strong>${escapeHtml(resolved.handle.includes('@') ? resolved.handle : '@' + resolved.handle)}</strong> · ` : '';
             const labelTxt = resolved.label ? `${escapeHtml(resolved.label)} · ` : '';
-            status.innerHTML = `<span style="color:var(--emerald);">✓ ${handleTxt}${labelTxt}SHA3-256 Verified PQ Stealth Address (<span class="mono">${escapeHtml(resolved.address.slice(0, 22))}…</span>)</span>`;
+            status.innerHTML = `<span style="color:var(--emerald);">✓ ${handleTxt}${labelTxt}${isDom ? 'ML-DSA-87 + ' : ''}SHA3-256 Verified PQ Stealth Address (<span class="mono">${escapeHtml(resolved.address.slice(0, 22))}…</span>)</span>`;
           }).catch((err) => {
             if (seq !== recipientResolveSeq) return;
             status.innerHTML = `<span style="color:var(--rose);">✗ ${escapeHtml(err.message)}</span>`;

@@ -53,6 +53,7 @@ type Config struct {
 	FaucetCooldown   time.Duration  // Per-IP / per-address faucet cooldown (default 1h)
 	FaucetMaxPerHour int            // Global rolling 1h faucet cap (default 30)
 	StakingPolicy               staking.Policy                        // Optional validator staking parameters
+	DirectoryPolicy             directory.Policy                      // Optional Mainnet @handle anti-squatting fee policy
 	MaxBlockTxs                 int                                   // Per-block shielded tx cap (default 512 under Phase 10.3) for fee market & spam defense
 	ArchiveProofs               bool                                  // If true, retain raw per-tx STARK ProofBytes in persisted WAL/snapshots (default false = Segregated Witness Pruning)
 	WeakSubjectivityCheckpoints []zkpool.WeakSubjectivityCheckpoint   // Pinned (Height, Root) anchors rejecting Long-Range Attack forks
@@ -284,6 +285,7 @@ func Start(cfg Config) (*Daemon, error) {
 	vaultReg := vault.Restore(vaultSnap)
 	swapReg := swap.Restore(swapSnap)
 	dirReg := directory.Restore(dirSnap)
+	dirReg.SetPolicy(cfg.DirectoryPolicy)
 	subReg := subscription.Restore(subSnap)
 	oracleEpochBlks := cfg.OracleEpochBlocks
 	if oracleEpochBlks == 0 {
@@ -316,7 +318,7 @@ func Start(cfg Config) (*Daemon, error) {
 				for _, op := range b.StateOps {
 					switch {
 					case op.Kind == zkpool.StateOpDirectoryRegister:
-						_, _ = dirReg.ApplyStateOp(op, b.Height)
+						_, _ = dirReg.ApplyStateOpWithPool(op, b.Height, pool)
 					case op.Kind == zkpool.StateOpOraclePriceVote:
 						_ = oracleEng.ApplyStateOp(op, b.Height, wSnap)
 					case subscription.IsSubscriptionStateOp(op.Kind):
@@ -401,6 +403,22 @@ func Start(cfg Config) (*Daemon, error) {
 	log.Printf("[pqpayd] Disk KV store ACTIVE (outputs=%d, hot_cache=%d, nullifiers=%d, disk=%.2f MiB, init=%v)",
 		kvStats.OutputsOnDisk, kvStats.HotCacheOutputs, kvStats.NullifiersCount,
 		float64(kvStats.DiskBytes)/(1024*1024), time.Since(kvT0).Round(time.Millisecond))
+
+	dirReg.SetPolicy(cfg.DirectoryPolicy)
+	dirKV, err := directory.OpenDiskStore(filepath.Join(cfg.DataDir, "directory_kv"))
+	if err != nil {
+		_ = pool.CloseDiskStore()
+		return nil, fmt.Errorf("open directory_kv store: %w", err)
+	}
+	if err := dirReg.AttachDiskStore(dirKV); err != nil {
+		_ = dirKV.Close()
+		_ = pool.CloseDiskStore()
+		return nil, fmt.Errorf("attach directory_kv store: %w", err)
+	}
+	if dStats := dirReg.DiskStats(); dStats.TotalPointers > 0 || cfg.DirectoryPolicy.EnforceHandleFees {
+		log.Printf("[pqpayd] Directory DiskKV ACTIVE (pointers=%d, handles=%d, handle_fees=%v)",
+			dStats.TotalPointers, dStats.TotalHandles, cfg.DirectoryPolicy.EnforceHandleFees)
+	}
 	if er := pool.EpochRewardStats(); er.Enabled {
 		log.Printf("[pqpayd] Phase 9.5 Epoch-Batched Rewards ENABLED (epoch=%d blocks, activation=#%d, active_now=%v, next_founder_payout=#%d)",
 			er.EpochBlocks, er.ActivationHeight, er.ActiveAtCurrentHeight, er.NextFounderPayoutBlock)
@@ -1230,6 +1248,9 @@ func (d *Daemon) Stop() {
 			_ = d.net.Close()
 		}
 		d.saveCheckpointLocked()
+		if d.directory != nil {
+			_ = d.directory.CloseDiskStore()
+		}
 		_ = d.pool.CloseDiskStore()
 		_ = d.store.Close()
 	})

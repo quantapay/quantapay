@@ -291,3 +291,41 @@ func verifyEscrowMemoTx(
 	}
 	return totalBonded, pqcrypto.Hash(tx.SigHash()), nil
 }
+
+// VerifyHandleFeeTx verifies a shielded ZKTransaction whose tx.Fee pays at least minFee atomic
+// units (routed natively into the zero-inflation Fee Smoothing Vault via ZKBlock.TotalFees)
+// for Mainnet @handle anti-squatting registration or renewal.
+func VerifyHandleFeeTx(pool *ZKPool, tx *ZKTransaction, minFee uint64, allowCommitted bool) (pqcrypto.Hash, error) {
+	if pool == nil || tx == nil {
+		return pqcrypto.Hash{}, errors.New("pool and fee_tx required")
+	}
+	if tx.Fee < minFee {
+		return pqcrypto.Hash{}, fmt.Errorf("handle fee_tx fee %d below required %d atomic units", tx.Fee, minFee)
+	}
+	if err := pool.VerifyZKTransaction(tx); err != nil {
+		confirmedOnChain := false
+		if allowCommitted && len(tx.Nullifiers) > 0 && len(tx.OutCommitments) > 0 {
+			allSpent := true
+			for _, nf := range tx.Nullifiers {
+				if !pool.HasNullifier(nf) {
+					allSpent = false
+					break
+				}
+			}
+			allCommitted := allSpent
+			if allCommitted {
+				for _, cm := range tx.OutCommitments {
+					if _, ok := pool.FindOutputByCommitment(cm); !ok {
+						allCommitted = false
+						break
+					}
+				}
+			}
+			confirmedOnChain = allCommitted
+		}
+		if !confirmedOnChain {
+			return pqcrypto.Hash{}, fmt.Errorf("handle fee_tx zk-STARK verification failed: %w", err)
+		}
+	}
+	return pqcrypto.Hash(tx.SigHash()), nil
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 
 func runDirectoryCmd(args []string) {
 	if len(args) < 1 {
-		fmt.Println("Usage: pqpay directory <pointer|register|resolve> [flags]")
+		fmt.Println("Usage: pqpay directory <pointer|register|resolve|domain-init|fees> [flags]")
 		os.Exit(2)
 	}
 	sub := args[0]
@@ -73,12 +74,43 @@ func runDirectoryCmd(args []string) {
 
 	case "resolve":
 		fs := flag.NewFlagSet("directory resolve", flag.ExitOnError)
-		query := fs.String("query", "", "qtp1s... pointer or @handle (required)")
+		query := fs.String("query", "", "qtp1s... pointer, @handle, or user@domain.tld (required)")
 		rpcURL := fs.String("rpc", "http://127.0.0.1:8080", "QuantaPay node RPC base URL")
 		_ = fs.Parse(rest)
 		q := strings.TrimSpace(*query)
 		if q == "" {
 			fatal(fmt.Errorf("--query is required"))
+		}
+		if directory.IsDomainAddress(q) {
+			rec, src, err := directory.ResolveDomainAddress(context.Background(), q, directory.DomainResolveOptions{
+				ResolvePointer: func(ctx context.Context, ptr string) (*directory.Record, error) {
+					endpoint := strings.TrimRight(*rpcURL, "/") + "/api/directory/resolve?q=" + url.QueryEscape(ptr)
+					req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						return nil, err
+					}
+					defer resp.Body.Close()
+					if resp.StatusCode >= 300 {
+						return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+					}
+					var r directory.Record
+					if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+						return nil, err
+					}
+					return &r, nil
+				},
+			})
+			if err != nil {
+				fatal(err)
+			}
+			fmt.Printf("Domain   : %s (ML-DSA-87 + SHA3-256 VERIFIED via %s)\n", rec.Identifier, src)
+			fmt.Printf("Pointer  : %s\n", rec.Pointer)
+			if rec.Label != "" {
+				fmt.Printf("Label    : %s\n", rec.Label)
+			}
+			fmt.Printf("Address  : %s\n", rec.Address)
+			return
 		}
 		endpoint := strings.TrimRight(*rpcURL, "/") + "/api/directory/resolve?q=" + url.QueryEscape(q)
 		resp, err := http.Get(endpoint)
@@ -110,8 +142,58 @@ func runDirectoryCmd(args []string) {
 		}
 		fmt.Printf("Address  : %s\n", rec.Address)
 
+	case "domain-init":
+		fs := flag.NewFlagSet("directory domain-init", flag.ExitOnError)
+		keyPath := fs.String("key", "", "wallet key file path (required)")
+		idStr := fs.String("id", "", "domain address e.g. pay@shop.tld (required)")
+		label := fs.String("label", "", "optional display label (<= 48 chars)")
+		expDays := fs.Int("expires-days", 0, "optional validity duration in days (0 = no expiration)")
+		outPath := fs.String("out", "quantapay.json", "output path for /.well-known/quantapay.json")
+		_ = fs.Parse(rest)
+		if *keyPath == "" || *idStr == "" {
+			fatal(fmt.Errorf("--key and --id are required"))
+		}
+		id := loadIdentityFlexible(*keyPath)
+		addr := zkpool.NewZKWallet(id).Address().Encode()
+		var expUnix int64
+		if *expDays > 0 {
+			expUnix = time.Now().Add(time.Duration(*expDays) * 24 * time.Hour).Unix()
+		}
+		rec, err := directory.SignDomainRecord(id, addr, *idStr, *label, expUnix)
+		if err != nil {
+			fatal(err)
+		}
+		doc, err := directory.BuildWellKnownDocument(rec)
+		if err != nil {
+			fatal(err)
+		}
+		pretty, _ := json.MarshalIndent(doc, "", "  ")
+		if err := os.WriteFile(*outPath, append(pretty, '\n'), 0o600); err != nil {
+			fatal(err)
+		}
+		user, dom, _, _ := directory.ParseDomainAddress(rec.Identifier)
+		txt, err := directory.FormatDNSTXT(rec)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Wrote signed /.well-known/quantapay.json -> %s\n", *outPath)
+		fmt.Printf("Host at: https://%s%s\n", dom, directory.DomainWellKnownPath)
+		fmt.Printf("Optional DNS TXT host: %s._quantapay.%s\n", user, dom)
+		fmt.Printf("Optional DNS TXT value: %s\n", txt)
+
+	case "fees":
+		pol := directory.DefaultMainnetPolicy()
+		fmt.Println("QuantaPay Mainnet @handle Anti-Squatting Fee Schedule (0 L1 bloat for qtp1s... / user@domain.tld):")
+		fmt.Printf("  qtp1s... / user@domain.tld : FREE\n")
+		fmt.Printf("  3-char  @abc               : %s\n", monetary.FormatQTP(pol.Fee3CharAtomic))
+		fmt.Printf("  4-char  @abcd              : %s\n", monetary.FormatQTP(pol.Fee4CharAtomic))
+		fmt.Printf("  5-char  @abcde             : %s\n", monetary.FormatQTP(pol.Fee5CharAtomic))
+		fmt.Printf("  6-8chr  @coffee            : %s\n", monetary.FormatQTP(pol.Fee6To8CharAtomic))
+		fmt.Printf("  9+char  @longmerchant      : %s\n", monetary.FormatQTP(pol.Fee9PlusCharAtomic))
+		fmt.Printf("  Renewal / Grace Window     : %d blks (~1 yr) / %d blks (30d grace)\n", pol.RenewalPeriodBlocks, pol.GracePeriodBlocks)
+
 	default:
-		fatal(fmt.Errorf("unknown directory subcommand %q (expected pointer, register, resolve)", sub))
+		fatal(fmt.Errorf("unknown directory subcommand %q (expected pointer, register, resolve, domain-init, fees)", sub))
 	}
 }
 

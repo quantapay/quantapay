@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"pqpay/pkg/directory"
+	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/zkpool"
 )
@@ -230,4 +231,187 @@ func TestCommerceDirectoryBFTConsensusAntiHijackAndRestart(t *testing.T) {
 	var _ pqcrypto.Hash = recAfter.SpendPKHash
 	t.Logf("Phase 10.5A BFT directory verified: ptr=%s (%d chars) uri=%d chars replicated=3/3 persisted=true",
 		wantPtr, len(wantPtr), len(shortURI))
+}
+
+func TestMainnetHandleAntiSquattingFeeVaultAndDiskKVPersistence(t *testing.T) {
+	dir := t.TempDir()
+	founderID, err := pqcrypto.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("gen founder: %v", err)
+	}
+	founderAddr := zkpool.NewZKWallet(founderID).Address().Encode()
+	dirPol := directory.DefaultMainnetPolicy()
+
+	d, err := Start(Config{
+		DataDir:         dir,
+		P2PListen:       "127.0.0.1:0",
+		RPCListen:       "127.0.0.1:0",
+		Validator:       true,
+		FounderAddr:     founderAddr,
+		Policy:          monetary.DevnetFullEconomicsPolicy(),
+		DirectoryPolicy: dirPol,
+		BlockInterval:   150 * time.Millisecond,
+		FastBlockDelay:  40 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+	defer func() {
+		if d != nil {
+			d.Stop()
+		}
+	}()
+
+	// Wait until block #2 so founder wallet receives Epoch-0 20% rewards (2 * 10 QTP = 20 QTP).
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if d.Pool().Height() >= 2 {
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if d.Pool().Height() < 2 {
+		t.Fatalf("daemon did not reach height 2 in time (height=%d)", d.Pool().Height())
+	}
+
+	founderWallet := zkpool.NewZKWallet(founderID)
+	if _, err := founderWallet.Scan(d.Pool()); err != nil {
+		t.Fatalf("founder Scan: %v", err)
+	}
+	if founderWallet.Balance() < 6*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("expected founder balance >= 6 QTP, got %d", founderWallet.Balance())
+	}
+	base := "http://" + d.RPCAddr()
+
+	// 1. Free 3-char @abc claim MUST fail (requires 500 QTP FeeTx under Mainnet policy).
+	freeReq, err := directory.SignRegisterRequest(founderID, founderAddr, "@abc", "Too Cheap")
+	if err != nil {
+		t.Fatalf("SignRegisterRequest free: %v", err)
+	}
+	freeBody, _ := json.Marshal(freeReq)
+	freeResp, err := http.Post(base+"/api/directory/register", "application/json", bytes.NewReader(freeBody))
+	if err != nil {
+		t.Fatalf("POST free @abc: %v", err)
+	}
+	freeResp.Body.Close()
+	if freeResp.StatusCode < 400 {
+		t.Fatalf("expected free @abc under Mainnet policy to fail, got HTTP %d", freeResp.StatusCode)
+	}
+
+	// 2. Pointer-only qtp1s... registration remains FREE!
+	ptrReq, err := directory.SignRegisterRequest(founderID, founderAddr, "", "Cold Pointer")
+	if err != nil {
+		t.Fatalf("SignRegisterRequest ptr: %v", err)
+	}
+	ptrBody, _ := json.Marshal(ptrReq)
+	ptrResp, err := http.Post(base+"/api/directory/register", "application/json", bytes.NewReader(ptrBody))
+	if err != nil {
+		t.Fatalf("POST ptr-only: %v", err)
+	}
+	ptrResp.Body.Close()
+	if ptrResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected free pointer-only registration to succeed, got HTTP %d", ptrResp.StatusCode)
+	}
+
+	// 3. Pay 5 QTP FeeTx for 6-char @coffee -> accepted, FeeTx confirmed on-chain, FeeSmoothingVault > 0!
+	feeTx, err := founderWallet.CreateZKPayment(
+		d.Pool(),
+		founderWallet.Address(),
+		10_000,
+		5*monetary.AtomicUnitsPerCoin,
+		[]byte("QTP_HANDLE:@coffee"),
+	)
+	if err != nil {
+		t.Fatalf("CreateZKPayment fee_tx: %v", err)
+	}
+	paidReq, err := directory.SignRegisterRequestWithFee(founderID, founderAddr, "@coffee", "Tokyo Cafe", feeTx)
+	if err != nil {
+		t.Fatalf("SignRegisterRequestWithFee: %v", err)
+	}
+	paidBody, _ := json.Marshal(paidReq)
+	paidResp, err := http.Post(base+"/api/directory/register", "application/json", bytes.NewReader(paidBody))
+	if err != nil {
+		t.Fatalf("POST paid @coffee: %v", err)
+	}
+	rawPaid, _ := io.ReadAll(paidResp.Body)
+	paidResp.Body.Close()
+	if paidResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected paid @coffee to succeed, got HTTP %d: %s", paidResp.StatusCode, string(rawPaid))
+	}
+
+	// Wait for the submitted FeeTx to be mined into a block and feed the Fee Smoothing Vault.
+	txDeadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(txDeadline) {
+		if d.Pool().FeeVaultBalance() > 0 {
+			break
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if d.Pool().FeeVaultBalance() == 0 {
+		t.Fatal("expected @handle FeeTx fee to feed FeeSmoothingVault (> 0)")
+	}
+
+	// 4. Replaying the same FeeTx for @bakery MUST be rejected!
+	replayReq, _ := directory.SignRegisterRequestWithFee(founderID, founderAddr, "@bakery", "Replay", feeTx)
+	replayBody, _ := json.Marshal(replayReq)
+	replayResp, err := http.Post(base+"/api/directory/register", "application/json", bytes.NewReader(replayBody))
+	if err != nil {
+		t.Fatalf("POST replay: %v", err)
+	}
+	replayResp.Body.Close()
+	if replayResp.StatusCode < 400 {
+		t.Fatalf("SECURITY FAILURE: FeeTx replay accepted with HTTP %d", replayResp.StatusCode)
+	}
+
+	// 5. Restart daemon and confirm @coffee + directory_kv telemetry survive cleanly.
+	d.Stop()
+	d = nil
+
+	d2, err := Start(Config{
+		DataDir:         dir,
+		P2PListen:       "127.0.0.1:0",
+		RPCListen:       "127.0.0.1:0",
+		Validator:       true,
+		FounderAddr:     founderAddr,
+		Policy:          monetary.DevnetFullEconomicsPolicy(),
+		DirectoryPolicy: dirPol,
+		BlockInterval:   150 * time.Millisecond,
+		FastBlockDelay:  40 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("restart daemon: %v", err)
+	}
+	defer d2.Stop()
+
+	resResp, err := http.Get("http://" + d2.RPCAddr() + "/api/directory/resolve?q=" + url.QueryEscape("@coffee"))
+	if err != nil {
+		t.Fatalf("resolve after restart: %v", err)
+	}
+	defer resResp.Body.Close()
+	if resResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected @coffee after restart, got HTTP %d", resResp.StatusCode)
+	}
+	var rec directory.Record
+	if err := json.NewDecoder(resResp.Body).Decode(&rec); err != nil {
+		t.Fatalf("decode resolved record: %v", err)
+	}
+	if rec.Handle != "coffee" || rec.FeePaidAtomic < 5*monetary.AtomicUnitsPerCoin || rec.ExpiresHeight == 0 {
+		t.Fatalf("unexpected persisted Mainnet directory record: %+v", rec)
+	}
+
+	stResp, err := http.Get("http://" + d2.RPCAddr() + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status: %v", err)
+	}
+	defer stResp.Body.Close()
+	var st struct {
+		DirectoryHandleFees bool                `json:"directory_handle_fees"`
+		DirectoryKV         directory.DiskStats `json:"directory_kv"`
+	}
+	if err := json.NewDecoder(stResp.Body).Decode(&st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !st.DirectoryHandleFees || !st.DirectoryKV.Enabled || st.DirectoryKV.TotalHandles < 1 {
+		t.Fatalf("unexpected /api/status directory telemetry: %+v", st)
+	}
 }

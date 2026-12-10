@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"pqpay/pkg/buildinfo"
+	"pqpay/pkg/directory"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/node"
 	"pqpay/pkg/staking"
@@ -61,8 +62,10 @@ func main() {
 	mainnetMonetary := strings.EqualFold(strings.TrimSpace(*mainnetMonetaryRaw), "true") || strings.TrimSpace(*mainnetMonetaryRaw) == "1"
 	archiveProofs := strings.EqualFold(strings.TrimSpace(*archiveProofsRaw), "true") || strings.TrimSpace(*archiveProofsRaw) == "1"
 	stakePol := staking.DefaultTestnetPolicy()
+	dirPol := directory.DefaultTestnetPolicy()
 	if mainnetStaking {
 		stakePol = staking.DefaultMainnetPolicy()
+		dirPol = directory.DefaultMainnetPolicy()
 	}
 	if requireBond {
 		stakePol.RequireOnChainBond = true
@@ -156,6 +159,7 @@ func main() {
 		APIToken:                    *apiToken,
 		Policy:                      policy,
 		StakingPolicy:               stakePol,
+		DirectoryPolicy:             dirPol,
 		MaxBlockTxs:                 maxBlockTxs,
 		ArchiveProofs:               archiveProofs,
 		WeakSubjectivityCheckpoints: wsCheckpoints,

@@ -1108,6 +1108,56 @@ func jsSignDirectoryRegister(_ js.Value, args []js.Value) any {
 	})
 }
 
+func jsSignDomainRecord(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("seedHex and identifier required"))
+	}
+	id, err := deriveFromSeedHex(args[0].String())
+	if err != nil {
+		return jsonErr(err)
+	}
+	identifier := args[1].String()
+	label := ""
+	if len(args) >= 3 {
+		label = args[2].String()
+	}
+	var expiresUnix int64
+	if len(args) >= 4 {
+		expiresUnix = int64(args[3].Int())
+	}
+	addr := zkpool.NewZKWallet(id).Address().Encode()
+	rec, err := directory.SignDomainRecord(id, addr, identifier, label, expiresUnix)
+	if err != nil {
+		return jsonErr(err)
+	}
+	raw, _ := json.Marshal(rec)
+	return jsonOK(map[string]any{
+		"record_json": string(raw),
+		"identifier":  rec.Identifier,
+		"pointer":     rec.Pointer,
+	})
+}
+
+func jsVerifyDomainRecord(_ js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return jsonErr(errors.New("recordJSON and expectedIdentifier required"))
+	}
+	var rec directory.DomainRecord
+	if err := json.Unmarshal([]byte(args[0].String()), &rec); err != nil {
+		return jsonOK(map[string]any{"valid": false, "reason": err.Error()})
+	}
+	if err := directory.VerifyDomainRecord(&rec, args[1].String(), time.Now()); err != nil {
+		return jsonOK(map[string]any{"valid": false, "reason": err.Error()})
+	}
+	return jsonOK(map[string]any{
+		"valid":      true,
+		"identifier": rec.Identifier,
+		"address":    rec.Address,
+		"pointer":    rec.Pointer,
+		"label":      rec.Label,
+	})
+}
+
 func jsEncodeInvoice(_ js.Value, args []js.Value) any {
 	if len(args) < 1 {
 		return jsonErr(errors.New("invoice JSON argument required"))
@@ -1328,6 +1378,8 @@ func main() {
 	api.Set("computeShortPointer", js.FuncOf(jsComputeShortPointer))
 	api.Set("verifyShortPointer", js.FuncOf(jsVerifyShortPointer))
 	api.Set("signDirectoryRegister", js.FuncOf(jsSignDirectoryRegister))
+	api.Set("signDomainRecord", js.FuncOf(jsSignDomainRecord))
+	api.Set("verifyDomainRecord", js.FuncOf(jsVerifyDomainRecord))
 	api.Set("encodeInvoice", js.FuncOf(jsEncodeInvoice))
 	api.Set("parseInvoice", js.FuncOf(jsParseInvoice))
 	api.Set("formatRefundMemo", js.FuncOf(jsFormatRefundMemo))
