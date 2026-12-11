@@ -4617,29 +4617,50 @@ async function refreshDelegatedStaking() {
     ]);
     const vals = vRes.validators || [];
     if (vRes.height) state.lastHeight = vRes.height;
-    document.getElementById('stake-active-count').textContent = vRes.active_count ?? vals.length;
+    document.getElementById('stake-active-count').textContent = `${vRes.active_count ?? vals.length} / ${vRes.max_validators || 64}`;
     document.getElementById('stake-epoch-info').textContent = `Next epoch: #${vRes.next_epoch_height || '—'}`;
     document.getElementById('stake-total-net').textContent = vRes.total_active_stake_qtp || '—';
-    document.getElementById('stake-min-del').textContent = `Min delegation: ${vRes.min_delegation_qtp || '10 QTP'}`;
+    const mult = vRes.max_delegation_multiplier || 0;
+    const satPct = ((vRes.saturation_cap_bps || 0) / 100).toFixed(0);
+    const minDelText = `Min ${vRes.min_delegation_qtp || '10 QTP'}`;
+    const capParts = [];
+    if (mult > 0) capParts.push(`Cap ${mult}x bond`);
+    if (Number(satPct) > 0) capParts.push(`${satPct}% sat`);
+    document.getElementById('stake-min-del').textContent = capParts.length ? `${minDelText} · ${capParts.join(' · ')}` : minDelText;
 
     const prevSelected = sel.value;
     const activeVals = vals.filter(v => v.status === 'ACTIVE');
     sel.innerHTML = activeVals.length
-      ? activeVals.map(v => `<option value="${escapeHtml(v.validator_id)}">${escapeHtml(v.moniker || v.validator_id.slice(0, 12))} · ${((v.commission_bps || 500) / 100).toFixed(1)}% comm · ${escapeHtml(v.total_stake_qtp || v.stake_qtp)}</option>`).join('')
+      ? activeVals.map(v => {
+          const isFull = v.max_delegation_atomic > 0 && !v.delegation_remaining_atomic;
+          const tag = isFull ? ' [FULL]' : (v.saturated ? ' [SATURATED]' : '');
+          return `<option value="${escapeHtml(v.validator_id)}">${escapeHtml(v.moniker || v.validator_id.slice(0, 12))}${tag} · ${((v.commission_bps || 500) / 100).toFixed(1)}% comm · ${escapeHtml(v.total_stake_qtp || v.stake_qtp)}</option>`;
+        }).join('')
       : '<option value="">No ACTIVE validators available</option>';
     if (prevSelected && activeVals.some(v => v.validator_id === prevSelected)) sel.value = prevSelected;
 
     valTbody.innerHTML = vals.length
-      ? vals.map(v => `
+      ? vals.map(v => {
+          const isFull = v.max_delegation_atomic > 0 && !v.delegation_remaining_atomic;
+          const capHint = v.max_delegation_atomic > 0
+            ? (isFull
+                ? `<span class="pill pill-rose" style="font-size:10px; padding:1px 6px;">FULL (${escapeHtml(v.max_delegation_qtp || '')})</span>`
+                : `<div class="muted" style="font-size:11px;">Cap: ${escapeHtml(v.delegation_remaining_qtp || '0 QTP')} left</div>`)
+            : '';
+          const satBadge = v.saturated
+            ? `<span class="pill pill-amber" style="font-size:10px; padding:1px 6px;" title="Exceeds ${(vRes.saturation_cap_bps || 1500)/100}% weight cap — rewards diluted">SATURATED (${((v.saturation_bps || 10000)/100).toFixed(0)}%)</span>`
+            : (v.saturation_bps ? `<div class="muted" style="font-size:11px;">Sat: ${((v.saturation_bps)/100).toFixed(0)}%${v.effective_voting_weight_qtp ? ` · BFT ${escapeHtml(v.effective_voting_weight_qtp)}` : ''}</div>` : '');
+          return `
         <tr>
           <td><strong>${escapeHtml(v.moniker || 'validator')}</strong><div class="mono muted" style="font-size:11px;">${escapeHtml(v.validator_id.slice(0, 16))}…</div></td>
           <td><span class="pill ${v.status === 'ACTIVE' ? 'pill-emerald' : ''}">${escapeHtml(v.status)}</span></td>
           <td class="mono">${escapeHtml(v.stake_qtp || '0 QTP')}</td>
-          <td class="mono" style="color:var(--emerald);">${escapeHtml(v.delegated_stake_qtp || '0 QTP')} <span class="muted">(${v.delegator_count || 0})</span></td>
-          <td class="mono" style="color:var(--cyan);">${escapeHtml(v.total_stake_qtp || v.stake_qtp || '0 QTP')}</td>
+          <td class="mono" style="color:var(--emerald);">${escapeHtml(v.delegated_stake_qtp || '0 QTP')} <span class="muted">(${v.delegator_count || 0})</span>${capHint}</td>
+          <td class="mono" style="color:var(--cyan);">${escapeHtml(v.total_stake_qtp || v.stake_qtp || '0 QTP')}${satBadge}</td>
           <td class="mono">${((v.commission_bps || 500) / 100).toFixed(1)}%</td>
-          <td>${v.status === 'ACTIVE' ? `<button class="btn btn-primary btn-sm" data-click="selectValidatorForDelegation('${escapeHtml(v.validator_id)}')">Delegate</button>` : '<span class="muted">—</span>'}</td>
-        </tr>`).join('')
+          <td>${v.status === 'ACTIVE' ? `<button class="btn btn-primary btn-sm" ${isFull ? 'disabled title="Validator delegation cap reached"' : ''} data-click="selectValidatorForDelegation('${escapeHtml(v.validator_id)}')">${isFull ? 'Full' : 'Delegate'}</button>` : '<span class="muted">—</span>'}</td>
+        </tr>`;
+        }).join('')
       : '<tr><td colspan="7" class="muted">No validators found.</td></tr>';
 
     const dels = dRes.delegations || [];
@@ -4700,7 +4721,12 @@ async function doDelegateStake() {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    okBox.textContent = `✓ Delegated ${data.delegation.amount_qtp} under ${data.delegation.validator_moniker || valID.slice(0, 12)}! Rewards will accrue on every new block.`;
+    if (data.consensus_replicated) {
+      okBox.textContent = `✓ Delegation StateOp submitted to BFT consensus (${data.op_id ? data.op_id.slice(0, 12) + '…' : 'queued'})! Confirmation arrives in ~3s.`;
+    } else {
+      const del = data.delegation || {};
+      okBox.textContent = `✓ Delegated ${del.amount_qtp || `${amtQTP} QTP`} under ${del.validator_moniker || valID.slice(0, 12)}! Rewards will accrue on every new block.`;
+    }
     okBox.classList.remove('hidden');
     showToast('Delegation confirmed!');
     refreshDelegatedStaking();
@@ -4721,7 +4747,7 @@ async function doClaimStakingRewards(valID) {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    showToast(`Claimed ${data.claimed_qtp}!`);
+    showToast(data.consensus_replicated ? 'Reward claim submitted to BFT consensus!' : `Claimed ${data.claimed_qtp || 'rewards'}!`);
     refreshDelegatedStaking();
   } catch (err) {
     showToast(`Claim error: ${err.message}`);
@@ -4739,7 +4765,11 @@ async function doUndelegateStake(valID) {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    showToast(`Undelegating — completes at block #${data.delegation.unbond_complete_height}`);
+    showToast(
+      data.consensus_replicated
+        ? 'Undelegation submitted to BFT consensus!'
+        : `Undelegating — completes at block #${data.delegation?.unbond_complete_height ?? 'soon'}`
+    );
     refreshDelegatedStaking();
   } catch (err) {
     showToast(`Undelegate error: ${err.message}`);

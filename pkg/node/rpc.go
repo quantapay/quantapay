@@ -19,6 +19,7 @@ import (
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	pqruntime "pqpay/pkg/runtime"
+	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
 	"pqpay/pkg/zkpool"
 )
@@ -289,9 +290,14 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"directory_handles":     dirHandleCount(d.directory),
 		"directory_handle_fees": dirHandleFeesEnabled(d.directory),
 		"directory_kv":          dirDiskStats(d.directory),
-		"active_validators":      len(d.staking.ActiveRoster()),
-		"total_active_stake_qtp": monetary.FormatQTP(d.staking.TotalActiveStake()),
-		"quorum_stake_qtp":       monetary.FormatQTP(zkpool.WeightedQuorumThreshold(d.staking.TotalActiveStake())),
+		"active_validators":         len(d.staking.ActiveRoster()),
+		"max_validators":            staking.MaxValidators,
+		"max_delegation_multiplier": d.staking.Policy().MaxDelegationMultiplier,
+		"saturation_cap_bps":        d.staking.Policy().SaturationCapBps,
+		"delegation_count":          d.staking.DelegationCount(),
+		"staking_kv":                d.staking.DiskStats(),
+		"total_active_stake_qtp":    monetary.FormatQTP(d.staking.TotalActiveStake()),
+		"quorum_stake_qtp":          monetary.FormatQTP(zkpool.WeightedQuorumThreshold(d.staking.TotalVotingWeight())),
 		"require_on_chain_bond":  d.staking.Policy().RequireOnChainBond,
 		"staking_epoch_blocks":   d.staking.Policy().EpochBlocks,
 		"next_staking_epoch":     d.staking.NextEpochBoundary(d.pool.Height()),

@@ -385,8 +385,7 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 	// Validate sequentially against cloned snapshots so multiple ops in one block compose cleanly.
 	var stakeClone *staking.Registry
 	if d.staking != nil {
-		snap := d.staking.Snapshot()
-		stakeClone = staking.Restore(snap.Policy, nil, snap)
+		stakeClone = d.staking.NewOverlay()
 	}
 	var dirClone *directory.Registry
 	if d.directory != nil {

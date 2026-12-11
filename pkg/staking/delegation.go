@@ -206,6 +206,19 @@ func (r *Registry) recomputeValidatorDelegationTotalsLocked() {
 	}
 }
 
+// MaxDelegationForValidator returns the maximum allowed delegated stake (atomic units) for a
+// validator with the given self-bond and multiplier cap (0 = unlimited).
+func MaxDelegationForValidator(selfBondAtomic, multiplier uint64) uint64 {
+	if multiplier == 0 || selfBondAtomic == 0 {
+		return 0
+	}
+	hi, lo := bits.Mul64(selfBondAtomic, multiplier)
+	if hi != 0 {
+		return ^uint64(0)
+	}
+	return lo
+}
+
 // MinDelegationAtomic returns the minimum QTP delegation (10 QTP) so everyday holders can participate.
 func MinDelegationAtomic() uint64 {
 	return DefaultMinDelegationQTP * monetary.AtomicUnitsPerCoin
@@ -287,19 +300,33 @@ func (r *Registry) delegateWithPoolMode(req *DelegateRequest, currentHeight uint
 	if v.Status != StatusActive {
 		return nil, fmt.Errorf("target validator is %s (must be ACTIVE to accept delegations)", v.Status)
 	}
-	if bondVerified && r.usedBonds[bondHash] {
+	if bondVerified && r.hasUsedBondLocked(bondHash) {
 		return nil, errors.New("bond_tx has already been consumed by a prior bond or delegation")
 	}
+	if mult := r.policy.MaxDelegationMultiplier; mult > 0 {
+		maxDel := MaxDelegationForValidator(v.StakeAtomic, mult)
+		newTotalDel := v.DelegatedStakeAtomic + effectiveAmt
+		if newTotalDel < v.DelegatedStakeAtomic || newTotalDel > maxDel {
+			var remaining uint64
+			if maxDel > v.DelegatedStakeAtomic {
+				remaining = maxDel - v.DelegatedStakeAtomic
+			}
+			return nil, fmt.Errorf(
+				"delegation %s would exceed validator %s delegation cap (%dx self-bond = %s max, %s remaining)",
+				monetary.FormatQTP(effectiveAmt), v.Moniker, mult, monetary.FormatQTP(maxDel), monetary.FormatQTP(remaining),
+			)
+		}
+	}
 	delID := DelegationID(delPKHash, req.ValidatorID)
-	existing, exists := r.delegations[delID]
-	if !exists && len(r.delegations) >= MaxDelegations {
+	existing, exists := r.getDelegationLocked(delID)
+	if !exists && r.disk == nil && r.parent == nil && len(r.delegations) >= MaxDelegations {
 		return nil, errors.New("delegation registry at capacity")
 	}
-	if bondVerified {
-		r.usedBonds[bondHash] = true
-	}
 
+	var rec *DelegationRecord
+	prevActive := false
 	if exists {
+		prevActive = existing.Status == StatusActive
 		r.settleDelegationLocked(existing, v)
 		if existing.Status == StatusUnbonding {
 			existing.AmountAtomic = effectiveAmt
@@ -316,27 +343,37 @@ func (r *Registry) delegateWithPoolMode(req *DelegateRequest, currentHeight uint
 		}
 		existing.DelegatedHeight = currentHeight
 		existing.refreshFormatted()
-		r.recomputeValidatorDelegationTotalsLocked()
-		cp := *existing
-		return &cp, nil
+		rec = existing
+	} else {
+		rec = &DelegationRecord{
+			ID:               delID,
+			DelegatorPKHash:  delPKHash,
+			RewardAddress:    rewardAddr,
+			ValidatorID:      req.ValidatorID,
+			ValidatorMoniker: v.Moniker,
+			AmountAtomic:     effectiveAmt,
+			BondTxHash:       bondHash,
+			BondVerified:     bondVerified,
+			RewardDebtE12:    v.AccRewardPerStakeE12,
+			Status:           StatusActive,
+			DelegatedHeight:  currentHeight,
+		}
+		rec.refreshFormatted()
 	}
 
-	rec := &DelegationRecord{
-		ID:               delID,
-		DelegatorPKHash:  delPKHash,
-		RewardAddress:    rewardAddr,
-		ValidatorID:      req.ValidatorID,
-		ValidatorMoniker: v.Moniker,
-		AmountAtomic:     effectiveAmt,
-		BondTxHash:       bondHash,
-		BondVerified:     bondVerified,
-		RewardDebtE12:    v.AccRewardPerStakeE12,
-		Status:           StatusActive,
-		DelegatedHeight:  currentHeight,
+	if err := r.putDelegationLocked(rec); err != nil {
+		return nil, fmt.Errorf("persist delegation: %w", err)
 	}
-	rec.refreshFormatted()
-	r.delegations[delID] = rec
-	r.recomputeValidatorDelegationTotalsLocked()
+	if bondVerified {
+		if err := r.recordUsedBondLocked(bondHash); err != nil {
+			return nil, fmt.Errorf("persist used delegation bond: %w", err)
+		}
+	}
+	v.DelegatedStakeAtomic += effectiveAmt
+	if !prevActive {
+		v.DelegatorCount++
+	}
+	v.refreshFormatted()
 	cp := *rec
 	return &cp, nil
 }
@@ -359,20 +396,35 @@ func (r *Registry) Undelegate(req *UndelegateRequest, currentHeight uint64) (*De
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	d, ok := r.delegations[delID]
+	d, ok := r.getDelegationLocked(delID)
 	if !ok {
 		return nil, errors.New("delegation not found")
 	}
 	if d.Status != StatusActive {
 		return nil, fmt.Errorf("delegation is already %s", d.Status)
 	}
-	if v, ok := r.validators[d.ValidatorID]; ok {
+	v, hasVal := r.validators[d.ValidatorID]
+	if hasVal {
 		r.settleDelegationLocked(d, v)
 	}
+	oldAmt := d.AmountAtomic
 	d.Status = StatusUnbonding
 	d.UnbondCompleteHeight = currentHeight + r.policy.UnbondDelayBlocks
 	d.refreshFormatted()
-	r.recomputeValidatorDelegationTotalsLocked()
+	if err := r.putDelegationLocked(d); err != nil {
+		return nil, fmt.Errorf("persist undelegation: %w", err)
+	}
+	if hasVal {
+		if v.DelegatedStakeAtomic >= oldAmt {
+			v.DelegatedStakeAtomic -= oldAmt
+		} else {
+			v.DelegatedStakeAtomic = 0
+		}
+		if v.DelegatorCount > 0 {
+			v.DelegatorCount--
+		}
+		v.refreshFormatted()
+	}
 	cp := *d
 	return &cp, nil
 }
@@ -394,7 +446,7 @@ func (r *Registry) ClaimRewards(req *ClaimRewardsRequest, currentHeight uint64) 
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	d, ok := r.delegations[delID]
+	d, ok := r.getDelegationLocked(delID)
 	if !ok {
 		return 0, nil, errors.New("delegation not found")
 	}
@@ -408,6 +460,9 @@ func (r *Registry) ClaimRewards(req *ClaimRewardsRequest, currentHeight uint64) 
 	d.PendingRewardsAtomic = 0
 	d.TotalClaimedAtomic += claimed
 	d.refreshFormatted()
+	if err := r.putDelegationLocked(d); err != nil {
+		return 0, nil, fmt.Errorf("persist claimed rewards: %w", err)
+	}
 	cp := *d
 	_ = currentHeight
 	return claimed, &cp, nil
@@ -447,17 +502,34 @@ func (r *Registry) AccrueBlockReward(signerValidatorIDs []pqcrypto.Hash, rewardA
 		return
 	}
 
-	var totalEff uint64
+	cappedWeights, _, satActive := r.cappedActiveWeightsLocked()
+	var totalEligibleWeight uint64
 	for _, v := range eligible {
-		totalEff += v.EffectiveStake()
+		w := v.EffectiveStake()
+		if satActive {
+			if cw, ok := cappedWeights[v.ValidatorID]; ok {
+				w = cw
+			}
+		}
+		if totalEligibleWeight+w < totalEligibleWeight {
+			totalEligibleWeight = ^uint64(0)
+		} else {
+			totalEligibleWeight += w
+		}
 	}
-	if totalEff == 0 {
+	if totalEligibleWeight == 0 {
 		return
 	}
 
 	for _, v := range eligible {
 		eff := v.EffectiveStake()
-		valShare := mulDivU64(rewardAtomic, eff, totalEff)
+		w := eff
+		if satActive {
+			if cw, ok := cappedWeights[v.ValidatorID]; ok {
+				w = cw
+			}
+		}
+		valShare := mulDivU64(rewardAtomic, w, totalEligibleWeight)
 		if valShare == 0 {
 			continue
 		}
@@ -475,18 +547,15 @@ func (r *Registry) AccrueBlockReward(signerValidatorIDs []pqcrypto.Hash, rewardA
 func (r *Registry) ListDelegations(delegatorFilter pqcrypto.Hash) []*DelegationRecord {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]*DelegationRecord, 0, len(r.delegations))
-	for _, d := range r.delegations {
-		if !delegatorFilter.IsZero() && d.DelegatorPKHash != delegatorFilter {
-			continue
-		}
-		cp := *d
-		if v, ok := r.validators[d.ValidatorID]; ok {
+	rawList := r.collectDelegationsByDelegatorLocked(delegatorFilter)
+	out := make([]*DelegationRecord, 0, len(rawList))
+	for _, cp := range rawList {
+		if v, ok := r.validators[cp.ValidatorID]; ok {
 			cp.ValidatorMoniker = v.Moniker
-			cp.PendingRewardsAtomic = r.livePendingLocked(d, v)
+			cp.PendingRewardsAtomic = r.livePendingLocked(cp, v)
 		}
 		cp.refreshFormatted()
-		out = append(out, &cp)
+		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Status != out[j].Status {
