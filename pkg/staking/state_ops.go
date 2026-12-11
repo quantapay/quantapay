@@ -87,15 +87,14 @@ func ExtractBondTx(op zkpool.StateOp) *zkpool.ZKTransaction {
 	return nil
 }
 
-// ValidateStateOp dry-runs an incoming StateOp against an isolated snapshot clone of the registry
+// ValidateStateOp dry-runs an incoming StateOp against an O(1) copy-on-write overlay of the registry
 // so BFT nodes can verify ML-DSA signatures and staking constraints BEFORE prevoting on a block
-// without mutating live staking state!
+// without mutating live staking state or scanning DiskKV!
 func (r *Registry) ValidateStateOp(op zkpool.StateOp, height uint64, pool *zkpool.ZKPool) error {
 	if err := op.ValidateBasic(); err != nil {
 		return err
 	}
-	snap := r.Snapshot()
-	clone := Restore(snap.Policy, nil, snap)
+	clone := r.NewOverlay()
 	_, err := clone.applyStateOpInternal(op, height, pool, true)
 	return err
 }

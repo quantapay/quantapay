@@ -419,12 +419,31 @@ func Start(cfg Config) (*Daemon, error) {
 		log.Printf("[pqpayd] Directory DiskKV ACTIVE (pointers=%d, handles=%d, handle_fees=%v)",
 			dStats.TotalPointers, dStats.TotalHandles, cfg.DirectoryPolicy.EnforceHandleFees)
 	}
+	stakeKV, err := staking.OpenDiskStore(filepath.Join(cfg.DataDir, "staking_kv"))
+	if err != nil {
+		_ = dirReg.CloseDiskStore()
+		_ = pool.CloseDiskStore()
+		return nil, fmt.Errorf("open staking_kv store: %w", err)
+	}
+	if err := stakeReg.AttachDiskStore(stakeKV); err != nil {
+		_ = stakeKV.Close()
+		_ = dirReg.CloseDiskStore()
+		_ = pool.CloseDiskStore()
+		return nil, fmt.Errorf("attach staking_kv store: %w", err)
+	}
+	if sStats := stakeReg.DiskStats(); sStats.TotalDelegations > 0 || stakePol.MaxDelegationMultiplier > 0 || stakePol.SaturationCapBps > 0 {
+		log.Printf("[pqpayd] Staking DiskKV ACTIVE (delegations=%d, active=%d, max_del_mult=%dx, sat_cap=%.1f%%@>=%dvals)",
+			sStats.TotalDelegations, sStats.ActiveDelegations, stakePol.MaxDelegationMultiplier,
+			float64(stakePol.SaturationCapBps)/100.0, stakePol.MinValidatorsForSaturation)
+	}
 	if er := pool.EpochRewardStats(); er.Enabled {
 		log.Printf("[pqpayd] Phase 9.5 Epoch-Batched Rewards ENABLED (epoch=%d blocks, activation=#%d, active_now=%v, next_founder_payout=#%d)",
 			er.EpochBlocks, er.ActivationHeight, er.ActiveAtCurrentHeight, er.NextFounderPayoutBlock)
 	}
 	for _, cp := range cfg.WeakSubjectivityCheckpoints {
 		if err := pool.AddWeakSubjectivityCheckpoint(cp.Height, cp.Root); err != nil {
+			_ = stakeReg.CloseDiskStore()
+			_ = dirReg.CloseDiskStore()
 			_ = pool.CloseDiskStore()
 			return nil, fmt.Errorf("apply weak subjectivity checkpoint #%d: %w", cp.Height, err)
 		}
@@ -1248,6 +1267,9 @@ func (d *Daemon) Stop() {
 			_ = d.net.Close()
 		}
 		d.saveCheckpointLocked()
+		if d.staking != nil {
+			_ = d.staking.CloseDiskStore()
+		}
 		if d.directory != nil {
 			_ = d.directory.CloseDiskStore()
 		}
