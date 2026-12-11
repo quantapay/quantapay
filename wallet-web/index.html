@@ -825,26 +825,27 @@
             </div>
             <div style="background:var(--bg-elev); border:1px solid var(--border); border-radius:11px; padding:12px 14px; margin-bottom:12px;">
               <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-                <strong style="font-size:13px;">💵 USD Pricing &amp; Stage-1 Zero-Custody Stablecoin Auto-Settle (L1-Only · Zero L2 / Bridge Risk)</strong>
+                <strong style="font-size:13px;">💵 Exact-Out Merchant Invoice &amp; Zero-Custody Stablecoin Auto-Settle (Zero Short-Change)</strong>
                 <span id="pos-oracle-pill" class="pill">BFT 2/3 TWAP · ~$0.005 Fee Floor</span>
               </div>
               <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; align-items:end;">
                 <div class="form-row" style="margin-bottom:0;">
-                  <label class="field-label">Price in USD (optional)</label>
-                  <input id="pos-usd-amount" type="number" step="0.01" min="0" placeholder="e.g. 5.00" />
+                  <label class="field-label">Exact-Out Invoice Amount (USD / EUR)</label>
+                  <input id="pos-usd-amount" type="number" step="0.01" min="0" placeholder="e.g. 50.00" />
                 </div>
                 <div class="form-row" style="margin-bottom:0;">
-                  <label class="field-label">Target L1 Stablecoin</label>
+                  <label class="field-label">Target Settlement Stablecoin</label>
                   <select id="pos-stable-asset" style="width:100%; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
-                    <option value="USDC">USDC (Ethereum L1 HTLC)</option>
-                    <option value="USDT">USDT (Ethereum L1 HTLC)</option>
-                    <option value="LUSD">LUSD (Decentralized L1 HTLC)</option>
-                    <option value="DAI">DAI (Ethereum L1 HTLC)</option>
+                    <option value="USDC">USDC (Base L2 / Ethereum HTLC)</option>
+                    <option value="EURC">EURC (Circle Euro · EU MiCA · Base)</option>
+                    <option value="USDT">USDT (Base / Arbitrum / Ethereum)</option>
+                    <option value="LUSD">LUSD (Decentralized Unfreezable USD)</option>
+                    <option value="DAI">DAI (Decentralized USD)</option>
                   </select>
                 </div>
-                <button class="btn btn-primary btn-sm" type="button" data-click="fetchPOSStableQuote()">↻ Quote QTP &amp; Stablecoin</button>
+                <button class="btn btn-primary btn-sm" type="button" data-click="fetchPOSStableQuote()">↻ Exact-Out 60s Quote</button>
               </div>
-              <div id="pos-stable-quote-msg" class="muted mono" style="font-size:12px; margin-top:8px;">Price in USD or QTP — Stage-1 settles non-custodially to USDC/USDT/LUSD via P2P HTLC (zero bridge custody).</div>
+              <div id="pos-stable-quote-msg" class="muted mono" style="font-size:12px; margin-top:8px;">Quote guarantees Exact-Out delivery (ceiling-rounded QTP, 60s TTL, &gt;1.5% spread warning, refunds fixed in invoice asset).</div>
             </div>
             <div id="pos-error" class="banner banner-err hidden"></div>
             <button class="btn btn-emerald" data-click="startPOSCheckout()">⚡ Launch POS Checkout</button>
@@ -1302,6 +1303,7 @@
                   <select id="qs-asset" data-change="updateQuickSwapQuote()">
                     <option value="XMR">⇄ Monero (XMR)</option>
                     <option value="USDC">⇄ USDC</option>
+                    <option value="EURC">⇄ EURC (EU MiCA Euro)</option>
                     <option value="USDT">⇄ USDT</option>
                     <option value="LUSD">⇄ LUSD</option>
                     <option value="DAI">⇄ DAI</option>
@@ -1377,13 +1379,14 @@
             <div class="form-row" style="margin-bottom:0;">
               <label class="field-label">Filter Asset</label>
               <select id="ob-filter-asset" data-change="refreshSwapOrderbook()">
-                <option value="">All Assets (XMR / ZEC / ETH / USD / BTC)</option>
+                <option value="">All Assets (XMR / ZEC / ETH / USD / EUR / BTC)</option>
                 <option value="XMR">Monero (XMR)</option>
                 <option value="ZEC">Zcash (ZEC)</option>
                 <option value="ETH">Ethereum (ETH)</option>
                 <option value="LUSD">Liquity USD (LUSD)</option>
                 <option value="DAI">DAI</option>
                 <option value="USDC">USDC</option>
+                <option value="EURC">EURC (Euro)</option>
                 <option value="USDT">USDT</option>
                 <option value="BTC">Bitcoin (BTC)</option>
               </select>
@@ -1444,6 +1447,7 @@
                     <option value="LUSD">LUSD</option>
                     <option value="DAI">DAI</option>
                     <option value="USDC">USDC</option>
+                    <option value="EURC">EURC (Circle Euro)</option>
                     <option value="USDT">USDT</option>
                     <option value="BTC">BTC (Bitcoin)</option>
                   </select>
@@ -1546,6 +1550,7 @@
                 <option value="ZEC">Zcash ZEC (P2SH t3/t2 OP_SHA256 + Orchard Shield)</option>
                 <option value="BTC">Bitcoin BTC (Native BIP-199 P2WSH)</option>
                 <option value="USDC">USDC (6 dec)</option>
+                <option value="EURC">EURC (Circle Euro · EU MiCA · 6 dec)</option>
                 <option value="USDT">USDT (6 dec · SafeERC20)</option>
               </select>
             </div>

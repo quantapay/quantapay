@@ -401,9 +401,9 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		token = "LUSD"
 	}
 	switch token {
-	case "USDC", "USDT", "LUSD", "DAI", "ETH", "POL", "BTC", "ZEC", "XMR":
+	case "USDC", "USDT", "EURC", "LUSD", "DAI", "ETH", "POL", "BTC", "ZEC", "XMR":
 	default:
-		return nil, fmt.Errorf("unsupported asset %q (use LUSD, DAI, ETH, POL, USDC, USDT, BTC, ZEC, or XMR)", token)
+		return nil, fmt.Errorf("unsupported asset %q (use LUSD, DAI, ETH, POL, USDC, USDT, EURC, BTC, ZEC, or XMR)", token)
 	}
 	mode := strings.ToUpper(strings.TrimSpace(req.EVMMode))
 	if mode == "" {

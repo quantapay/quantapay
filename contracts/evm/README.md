@@ -1,6 +1,6 @@
 # QuantaPay Unstoppable Cross-Chain EVM HTLC Contracts
 
-Trustless, zero-bridge, zero-admin **Hash Time-Locked Contracts (HTLC)** for atomic **QTP ⇄ ETH / LUSD / DAI / USDC / USDT** swaps across **Base, Arbitrum, Polygon, Optimism, and Ethereum**.
+Trustless, zero-bridge, zero-admin **Hash Time-Locked Contracts (HTLC)** for atomic **QTP ⇄ ETH / LUSD / DAI / USDC / USDT / EURC** swaps across **Base, Arbitrum, Polygon, Optimism, and Ethereum**.
 
 ## Two Deployment Modes (Choose Your Censorship-Resistance Level)
 
@@ -29,18 +29,22 @@ Trustless, zero-bridge, zero-admin **Hash Time-Locked Contracts (HTLC)** for ato
 | **Arbitrum One** | `42161` | **`DAI`** | `0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1` | `18` | **None** |
 | **Polygon PoS** | `137` | **`DAI`** | `0x8f3Cf7ad23Cd3CaDbD9735AFf958023239c6A063` | `18` | **None** |
 
-### Tier 2 — Major Fiat Stablecoins (`USDC` / `USDT`)
+### Tier 2 — Major Fiat Stablecoins (`USDC` / `USDT` / `EURC` EU MiCA)
 
 | Chain | Chain ID | Asset | Contract Address | Decimals |
 | :--- | :--- | :--- | :--- | :---: |
 | **Base** *(lowest fees)* | `8453` | **USDC** | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | `6` |
+| **Base** *(EU MiCA)* | `8453` | **EURC** *(Circle)* | `0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42` | `6` |
 | **Arbitrum One** | `42161` | **USDC** | `0xaf88d065e77c8cC2239327C5EDb3A432268e5831` | `6` |
 | **Arbitrum One** | `42161` | **USDT** | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | `6` |
 | **Polygon PoS** | `137` | **USDC** | `0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359` | `6` |
 | **Polygon PoS** | `137` | **USDT** | `0xc2132D05D31c914a87C6611C10748AEb04B58e8F` | `6` |
 | **Ethereum Mainnet** | `1` | **USDC** | `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | `6` |
 | **Ethereum Mainnet** | `1` | **USDT** | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | `6` |
+| **Ethereum Mainnet** *(EU MiCA)* | `1` | **EURC** *(Circle)* | `0x1aBaEA1f7C830bD89Acc67eC4af516284b1bC33c` | `6` |
 | **Base Sepolia** *(testnet)* | `84532` | **USDC** | `0x036CbD53842c5426634e7929541eC2318f3dCF7e` | `6` |
+| **Base Sepolia** *(testnet)* | `84532` | **EURC** *(Circle)* | `0x808456652fdb597867f38412077A9182bf77359F` | `6` |
+| **Ethereum Sepolia** *(testnet)* | `11155111` | **EURC** *(Circle)* | `0x08210F9170F89Ab7658F0B5E3fF39b0E03C594D4` | `6` |
 
 ## 1-Minute Deployment (Remix or Foundry)
 

@@ -31,7 +31,11 @@ const (
 	MaxOrderFills       = 2048
 	MaxMakerLabelLen    = 48
 	MaxCounterAddrLen   = 160
+	MaxInvoiceIDLen     = 64
 	DefaultOfferTTLBlks = 1440
+
+	DefaultIntentQuoteTTLBlocks uint64 = 20  // ~60s exact-out quote lifetime at 3s blocks
+	MaxSafeSpreadBps            uint64 = 150 // 1.50% spread warning threshold for payer UI
 
 	CtxOfferPost   = "pqpay.swap.offer.post.v1"
 	CtxOfferTake   = "pqpay.swap.offer.take.v1"
@@ -90,8 +94,14 @@ type SwapOrderFill struct {
 	XMRRefundPub          pqcrypto.Hash `json:"xmr_refund_pub,omitempty"`
 	SwapID                pqcrypto.Hash `json:"swap_id,omitempty"`
 	CreatedHeight         uint64        `json:"created_height"`
+	ExpiresHeight         uint64        `json:"expires_height,omitempty"`
 	Nonce                 uint64        `json:"nonce"`
 	Status                string        `json:"status"`
+	ExactOut              bool          `json:"exact_out,omitempty"`
+	ExactOutAmount        string        `json:"exact_out_amount,omitempty"`
+	InvoiceID             string        `json:"invoice_id,omitempty"`
+	RecipientCounterAddr  string        `json:"recipient_counter_addr,omitempty"`
+	RefundAsset           string        `json:"refund_asset,omitempty"`
 }
 
 // PostOfferRequest is signed by a Maker's ML-DSA-87 SpendKey.
@@ -120,6 +130,11 @@ type TakeOfferRequest struct {
 	HashLock              pqcrypto.Hash               `json:"hash_lock"`
 	XMRRefundPub          pqcrypto.Hash               `json:"xmr_refund_pub,omitempty"`
 	Nonce                 uint64                      `json:"nonce"`
+	ExactOutAmount        string                      `json:"exact_out_amount,omitempty"`
+	InvoiceID             string                      `json:"invoice_id,omitempty"`
+	RecipientCounterAddr  string                      `json:"recipient_counter_addr,omitempty"`
+	ExpiresHeight         uint64                      `json:"expires_height,omitempty"`
+	RefundAsset           string                      `json:"refund_asset,omitempty"`
 	TakerSig              *pqcrypto.SignatureEnvelope `json:"taker_sig"`
 }
 
@@ -138,7 +153,7 @@ type CancelOfferRequest struct {
 
 func isValidOfferAsset(asset string) bool {
 	switch strings.ToUpper(strings.TrimSpace(asset)) {
-	case "XMR", "ZEC", "ETH", "LUSD", "DAI", "USDC", "USDT", "BTC", "POL":
+	case "XMR", "ZEC", "ETH", "LUSD", "DAI", "USDC", "USDT", "EURC", "BTC", "POL":
 		return true
 	default:
 		return false
@@ -185,6 +200,21 @@ func TakeOfferDigest(req *TakeOfferRequest) pqcrypto.Hash {
 	var buf [16]byte
 	binary.LittleEndian.PutUint64(buf[0:8], req.QTPAmountAtomic)
 	binary.LittleEndian.PutUint64(buf[8:16], req.Nonce)
+	exactOutAmt := strings.TrimSpace(req.ExactOutAmount)
+	invID := strings.TrimSpace(req.InvoiceID)
+	recipAddr := strings.TrimSpace(req.RecipientCounterAddr)
+	if exactOutAmt == "" && invID == "" && recipAddr == "" && req.ExpiresHeight == 0 {
+		return pqcrypto.HashDomain(CtxOfferTake,
+			req.OfferID[:],
+			[]byte(strings.TrimSpace(req.TakerAddress)),
+			[]byte(strings.TrimSpace(req.TakerCounterpartyAddr)),
+			req.HashLock[:],
+			req.XMRRefundPub[:],
+			buf[:],
+		)
+	}
+	var expBuf [8]byte
+	binary.LittleEndian.PutUint64(expBuf[:], req.ExpiresHeight)
 	return pqcrypto.HashDomain(CtxOfferTake,
 		req.OfferID[:],
 		[]byte(strings.TrimSpace(req.TakerAddress)),
@@ -192,6 +222,10 @@ func TakeOfferDigest(req *TakeOfferRequest) pqcrypto.Hash {
 		req.HashLock[:],
 		req.XMRRefundPub[:],
 		buf[:],
+		[]byte(exactOutAmt),
+		[]byte(invID),
+		[]byte(recipAddr),
+		expBuf[:],
 	)
 }
 
@@ -241,6 +275,10 @@ func SignTakeOffer(id *pqcrypto.Identity, req *TakeOfferRequest) (*TakeOfferRequ
 	cp := *req
 	cp.TakerAddress = strings.TrimSpace(cp.TakerAddress)
 	cp.TakerCounterpartyAddr = strings.TrimSpace(cp.TakerCounterpartyAddr)
+	cp.ExactOutAmount = strings.TrimSpace(cp.ExactOutAmount)
+	cp.InvoiceID = strings.TrimSpace(cp.InvoiceID)
+	cp.RecipientCounterAddr = strings.TrimSpace(cp.RecipientCounterAddr)
+	cp.RefundAsset = strings.ToUpper(strings.TrimSpace(cp.RefundAsset))
 	d := TakeOfferDigest(&cp)
 	sig, err := pqcrypto.SignMessage(id.SpendKey, CtxOfferTake, d[:])
 	if err != nil {
@@ -403,6 +441,14 @@ func (r *Registry) TakeOffer(req *TakeOfferRequest, currentHeight uint64) (*Swap
 	if len(strings.TrimSpace(req.TakerCounterpartyAddr)) > MaxCounterAddrLen {
 		return nil, nil, fmt.Errorf("taker_counterparty_addr exceeds %d chars", MaxCounterAddrLen)
 	}
+	invID := strings.TrimSpace(req.InvoiceID)
+	if len(invID) > MaxInvoiceIDLen {
+		return nil, nil, fmt.Errorf("invoice_id exceeds %d chars", MaxInvoiceIDLen)
+	}
+	recipCounter := strings.TrimSpace(req.RecipientCounterAddr)
+	if len(recipCounter) > MaxCounterAddrLen {
+		return nil, nil, fmt.Errorf("recipient_counter_addr exceeds %d chars", MaxCounterAddrLen)
+	}
 	d := TakeOfferDigest(req)
 	if err := pqcrypto.VerifyMessage(req.TakerSig, CtxOfferTake, d[:]); err != nil {
 		return nil, nil, fmt.Errorf("invalid ML-DSA-87 taker signature: %w", err)
@@ -411,6 +457,9 @@ func (r *Registry) TakeOffer(req *TakeOfferRequest, currentHeight uint64) (*Swap
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if req.ExpiresHeight > 0 && currentHeight > req.ExpiresHeight {
+		return nil, nil, errors.New("exact-out intent quote expired")
+	}
 	offer, ok := r.offers[req.OfferID]
 	if !ok {
 		return nil, nil, errors.New("offer not found")
@@ -421,6 +470,21 @@ func (r *Registry) TakeOffer(req *TakeOfferRequest, currentHeight uint64) (*Swap
 	if currentHeight >= offer.ExpiresHeight {
 		offer.Status = OfferStatusExpired
 		return nil, nil, errors.New("offer has expired")
+	}
+	if ra := strings.ToUpper(strings.TrimSpace(req.RefundAsset)); ra != "" && ra != offer.CounterAsset {
+		return nil, nil, fmt.Errorf("refund_asset %s must match invoice settlement asset %s", ra, offer.CounterAsset)
+	}
+	if invID != "" {
+		normInv := strings.ToLower(invID)
+		normRecip := strings.ToLower(recipCounter)
+		for _, existing := range r.fills {
+			if strings.ToLower(existing.InvoiceID) != normInv {
+				continue
+			}
+			if existing.OfferID == offer.ID || (normRecip != "" && strings.ToLower(existing.RecipientCounterAddr) == normRecip) {
+				return nil, nil, errors.New("duplicate exact-out invoice_id already reserved")
+			}
+		}
 	}
 	if req.QTPAmountAtomic < offer.MinQTPAtomic || req.QTPAmountAtomic > offer.MaxQTPAtomic {
 		return nil, nil, fmt.Errorf("qtp_amount %s outside offer limits [%s, %s]",
@@ -437,6 +501,29 @@ func (r *Registry) TakeOffer(req *TakeOfferRequest, currentHeight uint64) (*Swap
 	price, err := parsePositivePrice(offer.PricePerQTP)
 	if err != nil {
 		return nil, nil, err
+	}
+	exactOutStr := strings.TrimSpace(req.ExactOutAmount)
+	exactOut := false
+	counterAmt := formatCounterAmount(req.QTPAmountAtomic, price)
+	refundAsset := ""
+	if exactOutStr != "" {
+		if offer.Side != OfferSideBuyQTP {
+			return nil, nil, errors.New("exact-out merchant settlement requires a BUY_QTP offer")
+		}
+		wantOut, err := parsePositivePrice(exactOutStr)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid exact_out_amount: %w", err)
+		}
+		actualOut := (float64(req.QTPAmountAtomic) / float64(monetary.AtomicUnitsPerCoin)) * price
+		if actualOut+1e-9 < wantOut {
+			return nil, nil, fmt.Errorf("exact-out underpayment: %s QTP * %s = %.6f < required %s %s",
+				monetary.FormatQTP(req.QTPAmountAtomic), offer.PricePerQTP, actualOut, exactOutStr, offer.CounterAsset)
+		}
+		exactOut = true
+		counterAmt = exactOutStr
+		refundAsset = offer.CounterAsset
+	} else if invID != "" || recipCounter != "" {
+		refundAsset = offer.CounterAsset
 	}
 	fillID := pqcrypto.HashDomain("pqpay.swap.fill.id.v1", offer.ID[:], takerPK[:], d[:])
 	if _, exists := r.fills[fillID]; exists {
@@ -463,12 +550,18 @@ func (r *Registry) TakeOffer(req *TakeOfferRequest, currentHeight uint64) (*Swap
 		PricePerQTP:           offer.PricePerQTP,
 		QTPAmountAtomic:       req.QTPAmountAtomic,
 		QTPAmount:             monetary.FormatQTP(req.QTPAmountAtomic),
-		CounterAmount:         formatCounterAmount(req.QTPAmountAtomic, price),
+		CounterAmount:         counterAmt,
 		HashLock:              req.HashLock,
 		XMRRefundPub:          req.XMRRefundPub,
 		CreatedHeight:         currentHeight,
+		ExpiresHeight:         req.ExpiresHeight,
 		Nonce:                 req.Nonce,
 		Status:                FillStatusRequested,
+		ExactOut:              exactOut,
+		ExactOutAmount:        exactOutStr,
+		InvoiceID:             invID,
+		RecipientCounterAddr:  recipCounter,
+		RefundAsset:           refundAsset,
 	}
 	r.fills[fillID] = fill
 
@@ -620,4 +713,136 @@ func (r *Registry) ListFills(offerID, participantPK pqcrypto.Hash) []*SwapOrderF
 		return out[i].ID.Hex() < out[j].ID.Hex()
 	})
 	return out
+}
+
+// ExactOutQuote summarizes a ceiling-rounded Exact-Out merchant settlement route over live
+// non-custodial P2P BUY_QTP liquidity without short-change risk.
+type ExactOutQuote struct {
+	Asset                 string     `json:"asset"`
+	ExactOutAmount        float64    `json:"exact_out_amount,omitempty"`
+	BestOffer             *SwapOffer `json:"best_offer,omitempty"`
+	EffectiveRate         float64    `json:"effective_rate"`
+	NeededQTPAtomic       uint64     `json:"needed_qtp_atomic"`
+	ExactFit              bool       `json:"exact_fit"`
+	MinQTPWarning         bool       `json:"min_qtp_warning"`
+	InsufficientLiquidity bool       `json:"insufficient_liquidity"`
+	SpreadBps             uint64     `json:"spread_bps"`
+	SpreadWarning         bool       `json:"spread_warning"`
+	QuoteExpiresHeight    uint64     `json:"quote_expires_height"`
+	QuoteTTLSeconds       uint64     `json:"quote_ttl_seconds"`
+	RefundAsset           string     `json:"refund_asset"`
+	RefundPolicy          string     `json:"refund_policy"`
+	OpenOffersCount       int        `json:"open_offers_count"`
+}
+
+func ceilQTPAtomic(targetOut, ratePerQTP float64) uint64 {
+	if !(targetOut > 0) || !(ratePerQTP > 0) {
+		return 0
+	}
+	raw := (targetOut / ratePerQTP) * float64(monetary.AtomicUnitsPerCoin)
+	ceiled := math.Ceil(raw - 1e-6)
+	if ceiled < 1 {
+		ceiled = 1
+	}
+	n := uint64(ceiled)
+	for (float64(n)/float64(monetary.AtomicUnitsPerCoin))*ratePerQTP+1e-9 < targetOut {
+		n++
+	}
+	return n
+}
+
+// QuoteExactOut finds the best open BUY_QTP solver offer for `asset` capable of delivering `exactOutAmount`,
+// preferring size-compatible liquidity and computing ceiling QTP input, 60s expiry, and spread warnings.
+func (r *Registry) QuoteExactOut(currentHeight uint64, asset string, exactOutAmount float64, refRatePerQTP float64) *ExactOutQuote {
+	normAsset := strings.ToUpper(strings.TrimSpace(asset))
+	q := &ExactOutQuote{
+		Asset:              normAsset,
+		ExactOutAmount:     exactOutAmount,
+		QuoteExpiresHeight: currentHeight + DefaultIntentQuoteTTLBlocks,
+		QuoteTTLSeconds:    60,
+		RefundAsset:        normAsset,
+		RefundPolicy:       "REFUND_IN_INVOICE_ASSET",
+	}
+
+	type offerCand struct {
+		offer *SwapOffer
+		price float64
+	}
+	var allOpen []offerCand
+
+	r.mu.RLock()
+	for _, o := range r.offers {
+		if o == nil || o.Status != OfferStatusOpen || o.Side != OfferSideBuyQTP || o.CounterAsset != normAsset {
+			continue
+		}
+		if o.AvailableQTPAtomic == 0 || currentHeight >= o.ExpiresHeight {
+			continue
+		}
+		p, err := parsePositivePrice(o.PricePerQTP)
+		if err != nil {
+			continue
+		}
+		allOpen = append(allOpen, offerCand{offer: o, price: p})
+	}
+	r.mu.RUnlock()
+
+	q.OpenOffersCount = len(allOpen)
+	if len(allOpen) == 0 {
+		if refRatePerQTP > 0 {
+			q.EffectiveRate = refRatePerQTP
+			if exactOutAmount > 0 {
+				q.NeededQTPAtomic = ceilQTPAtomic(exactOutAmount, refRatePerQTP)
+			}
+		}
+		return q
+	}
+
+	sort.Slice(allOpen, func(i, j int) bool {
+		if allOpen[i].price != allOpen[j].price {
+			return allOpen[i].price > allOpen[j].price
+		}
+		if allOpen[i].offer.AvailableQTPAtomic != allOpen[j].offer.AvailableQTPAtomic {
+			return allOpen[i].offer.AvailableQTPAtomic > allOpen[j].offer.AvailableQTPAtomic
+		}
+		return allOpen[i].offer.ID.Hex() < allOpen[j].offer.ID.Hex()
+	})
+
+	var chosen *offerCand
+	var chosenNeed uint64
+	if exactOutAmount > 0 {
+		for i := range allOpen {
+			c := &allOpen[i]
+			need := ceilQTPAtomic(exactOutAmount, c.price)
+			if need >= c.offer.MinQTPAtomic && need <= c.offer.MaxQTPAtomic && need <= c.offer.AvailableQTPAtomic {
+				chosen = c
+				chosenNeed = need
+				q.ExactFit = true
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		chosen = &allOpen[0]
+		if exactOutAmount > 0 {
+			chosenNeed = ceilQTPAtomic(exactOutAmount, chosen.price)
+			q.MinQTPWarning = chosenNeed < chosen.offer.MinQTPAtomic
+			q.InsufficientLiquidity = chosenNeed > chosen.offer.AvailableQTPAtomic
+		}
+	}
+
+	cp := *chosen.offer
+	cp.refreshFormatted()
+	q.BestOffer = &cp
+	q.EffectiveRate = chosen.price
+	q.NeededQTPAtomic = chosenNeed
+
+	ref := refRatePerQTP
+	if ref <= 0 {
+		ref = allOpen[0].price
+	}
+	if ref > 0 && q.EffectiveRate > 0 && ref > q.EffectiveRate {
+		q.SpreadBps = uint64(math.Round(((ref - q.EffectiveRate) / ref) * 10_000.0))
+		q.SpreadWarning = q.SpreadBps > MaxSafeSpreadBps
+	}
+	return q
 }
