@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -81,8 +80,8 @@ func (d *Daemon) handleOracleVote(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStableQuote powers Phase 10.5B Stage-1 L1-Only Non-Custodial Merchant Stablecoin Auto-Settlement:
-// combines the live BFT 2/3 TWAP reference rate with active P2P HTLC BUY_QTP stablecoin offers
-// (USDC / USDT / LUSD / DAI) so merchants can price in USD and settle non-custodially with zero L2/bridge risk.
+// combines the live BFT 2/3 TWAP reference rate with active P2P HTLC BUY_QTP stablecoin solver offers
+// (USDC / USDT / EURC / LUSD / DAI) so merchants can quote Exact-Out amounts non-custodially with zero short-change.
 func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
@@ -94,14 +93,14 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 		asset = "USDC"
 	}
 	switch asset {
-	case "USDC", "USDT", "LUSD", "DAI":
+	case "USDC", "USDT", "EURC", "LUSD", "DAI":
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported stablecoin asset (supported: USDC, USDT, LUSD, DAI)"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported stablecoin asset (supported: USDC, USDT, EURC, LUSD, DAI)"})
 		return
 	}
 
 	var amountQTP float64
-	var amountUSD float64
+	var targetOut float64
 	if raw := strings.TrimSpace(q.Get("amount_qtp")); raw != "" {
 		v, err := strconv.ParseFloat(raw, 64)
 		if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -110,72 +109,80 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 		}
 		amountQTP = v
 	}
-	if raw := strings.TrimSpace(q.Get("amount_usd")); raw != "" {
-		v, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid amount_usd"})
-			return
+	for _, key := range []string{"exact_out", "amount_usd"} {
+		if raw := strings.TrimSpace(q.Get(key)); raw != "" {
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid " + key})
+				return
+			}
+			targetOut = v
+			break
 		}
-		amountUSD = v
 	}
 
+	h := d.pool.Height()
 	twapMicro := d.oracle.TWAPPriceMicroUSD()
 	twapUSD := float64(twapMicro) / float64(oracle.MicroUSDPerUSD)
+	refRate := twapUSD
+	if asset == "EURC" {
+		// BFT TWAP oracle tracks QTP/USD; never confuse EUR invoices with USD oracle prices.
+		refRate = 0
+	}
 
-	// Scan live decentralized P2P orderbook for OPEN BUY_QTP offers paying the target stablecoin.
-	type candidateOffer struct {
-		offer *swap.SwapOffer
-		price float64
-	}
-	var matches []candidateOffer
+	var intentQuote *swap.ExactOutQuote
 	if d.swaps != nil {
-		for _, o := range d.swaps.ListOffers(d.pool.Height(), asset, swap.OfferSideBuyQTP) {
-			if o == nil || o.Status != swap.OfferStatusOpen || o.AvailableQTPAtomic == 0 {
-				continue
-			}
-			p, err := strconv.ParseFloat(strings.TrimSpace(o.PricePerQTP), 64)
-			if err != nil || !(p > 0) {
-				continue
-			}
-			matches = append(matches, candidateOffer{offer: o, price: p})
+		intentQuote = d.swaps.QuoteExactOut(h, asset, targetOut, refRate)
+	} else {
+		intentQuote = &swap.ExactOutQuote{
+			Asset:              asset,
+			ExactOutAmount:     targetOut,
+			EffectiveRate:      refRate,
+			QuoteExpiresHeight: h + swap.DefaultIntentQuoteTTLBlocks,
+			QuoteTTLSeconds:    60,
+			RefundAsset:        asset,
+			RefundPolicy:       "REFUND_IN_INVOICE_ASSET",
 		}
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].price != matches[j].price {
-			return matches[i].price > matches[j].price // highest stablecoin bid per QTP first!
-		}
-		return matches[i].offer.AvailableQTPAtomic > matches[j].offer.AvailableQTPAtomic
-	})
 
 	var bestOffer map[string]any
-	effectiveRate := twapUSD
-	rateSource := "BFT_2_3_TWAP_ORACLE"
-	if len(matches) > 0 {
-		best := matches[0]
-		effectiveRate = best.price
+	effectiveRate := refRate
+	rateSource := "UNINITIALIZED"
+	if effectiveRate > 0 {
+		rateSource = "BFT_2_3_TWAP_ORACLE"
+	}
+	if intentQuote.BestOffer != nil {
+		b := intentQuote.BestOffer
+		effectiveRate = intentQuote.EffectiveRate
 		rateSource = "LIVE_P2P_HTLC_ORDERBOOK"
 		bestOffer = map[string]any{
-			"offer_id":                best.offer.ID.Hex(),
-			"maker_label":             best.offer.MakerLabel,
-			"counter_asset":           best.offer.CounterAsset,
-			"counter_chain":           best.offer.CounterChain,
-			"price_per_qtp":           best.offer.PricePerQTP,
-			"available_qtp_atomic":    best.offer.AvailableQTPAtomic,
-			"available_qtp":           best.offer.AvailableQTP,
-			"min_qtp_atomic":          best.offer.MinQTPAtomic,
-			"max_qtp_atomic":          best.offer.MaxQTPAtomic,
-			"maker_counterparty_addr": best.offer.MakerCounterpartyAddr,
+			"offer_id":                b.ID.Hex(),
+			"maker_label":             b.MakerLabel,
+			"counter_asset":           b.CounterAsset,
+			"counter_chain":           b.CounterChain,
+			"price_per_qtp":           b.PricePerQTP,
+			"available_qtp_atomic":    b.AvailableQTPAtomic,
+			"available_qtp":           b.AvailableQTP,
+			"min_qtp_atomic":          b.MinQTPAtomic,
+			"max_qtp_atomic":          b.MaxQTPAtomic,
+			"maker_counterparty_addr": b.MakerCounterpartyAddr,
 		}
-	} else if effectiveRate == 0 {
-		rateSource = "UNINITIALIZED"
 	}
 
 	var qtpAtomic uint64
 	var estStable float64
-	if amountUSD > 0 && effectiveRate > 0 {
-		amountQTP = amountUSD / effectiveRate
-		qtpAtomic = uint64(math.Round(amountQTP * float64(monetary.AtomicUnitsPerCoin)))
-		estStable = amountUSD
+	if targetOut > 0 && effectiveRate > 0 {
+		if intentQuote.NeededQTPAtomic > 0 {
+			qtpAtomic = intentQuote.NeededQTPAtomic
+		} else {
+			raw := (targetOut / effectiveRate) * float64(monetary.AtomicUnitsPerCoin)
+			ceiled := math.Ceil(raw - 1e-6)
+			if ceiled < 1 {
+				ceiled = 1
+			}
+			qtpAtomic = uint64(ceiled)
+		}
+		estStable = targetOut
 	} else if amountQTP > 0 {
 		qtpAtomic = uint64(math.Round(amountQTP * float64(monetary.AtomicUnitsPerCoin)))
 		if effectiveRate > 0 {
@@ -184,25 +191,39 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"asset":                   asset,
-		"custody":                 "ZERO_CUSTODY_L1_HTLC",
-		"l2_required":             false,
-		"bridge_vault_risk":       false,
-		"rate_source":             rateSource,
-		"oracle_twap_micro_usd":   twapMicro,
-		"oracle_twap_usd":         oracle.FormatMicroUSD(twapMicro),
-		"oracle_stale_frozen":     d.oracle.IsStaleFrozen(),
-		"effective_rate_usd":      fmt.Sprintf("%.6f", effectiveRate),
-		"qtp_amount_atomic":       qtpAtomic,
-		"qtp_amount_qtp":          monetary.FormatQTP(qtpAtomic),
-		"estimated_stable_amount": fmt.Sprintf("%.4f", estStable),
-		"open_p2p_offers_count":   len(matches),
-		"best_p2p_offer":          bestOffer,
+		"asset":                       asset,
+		"custody":                     "ZERO_CUSTODY_L1_HTLC",
+		"l2_required":                 false,
+		"bridge_vault_risk":           false,
+		"rate_source":                 rateSource,
+		"oracle_twap_micro_usd":       twapMicro,
+		"oracle_twap_usd":             oracle.FormatMicroUSD(twapMicro),
+		"oracle_stale_frozen":         d.oracle.IsStaleFrozen(),
+		"effective_rate_usd":          fmt.Sprintf("%.6f", effectiveRate),
+		"effective_rate":              fmt.Sprintf("%.6f", effectiveRate),
+		"qtp_amount_atomic":           qtpAtomic,
+		"qtp_amount_qtp":              monetary.FormatQTP(qtpAtomic),
+		"estimated_stable_amount":     fmt.Sprintf("%.4f", estStable),
+		"open_p2p_offers_count":       intentQuote.OpenOffersCount,
+		"best_p2p_offer":              bestOffer,
+		"exact_out":                   targetOut > 0,
+		"exact_fit":                   intentQuote.ExactFit,
+		"min_qtp_warning":             intentQuote.MinQTPWarning,
+		"insufficient_liquidity":      intentQuote.InsufficientLiquidity,
+		"spread_bps":                  intentQuote.SpreadBps,
+		"spread_warning":              intentQuote.SpreadWarning,
+		"max_safe_spread_bps":         swap.MaxSafeSpreadBps,
+		"quote_expires_height":        intentQuote.QuoteExpiresHeight,
+		"quote_ttl_seconds":           intentQuote.QuoteTTLSeconds,
+		"refund_asset":                intentQuote.RefundAsset,
+		"refund_policy":               intentQuote.RefundPolicy,
+		"eu_mica_compliant":           asset == "EURC" || asset == "USDC",
+		"recommended_rail":            "Base L2 (QuantaPayEphemeralEscrow CREATE2, <$0.01 gas)",
 		"stage2_qusd_architecture": map[string]any{
-			"min_collateral_ratio_pct":  qusd.MinCollateralRatioBps / 100,
-			"safe_mint_ratio_pct":       qusd.SafeMintRatioBps / 100,
-			"redemption_fee_bps":        qusd.RedemptionFeeBps,
-			"has_admin_or_freeze_key":   false,
+			"min_collateral_ratio_pct":   qusd.MinCollateralRatioBps / 100,
+			"safe_mint_ratio_pct":        qusd.SafeMintRatioBps / 100,
+			"redemption_fee_bps":         qusd.RedemptionFeeBps,
+			"has_admin_or_freeze_key":    false,
 			"transparent_vault_solvency": true,
 		},
 	})

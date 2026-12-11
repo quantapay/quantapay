@@ -1189,8 +1189,10 @@ const OFFICIAL_EVM_TOKENS = {
   'Base:ETH': '',
   'Base:USDC': '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
   'Base:USDT': '0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2',
+  'Base:EURC': '0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42',
   'Base Sepolia:ETH': '',
   'Base Sepolia:USDC': '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+  'Base Sepolia:EURC': '0x808456652fdb597867f38412077A9182bf77359F',
   'Arbitrum:LUSD': '0x93b346b6BC2548dA6A1E7d98E9a421B42541425b',
   'Arbitrum:DAI': '0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1',
   'Arbitrum:ETH': '',
@@ -1206,9 +1208,10 @@ const OFFICIAL_EVM_TOKENS = {
   'Ethereum:ETH': '',
   'Ethereum:USDC': '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
   'Ethereum:USDT': '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+  'Ethereum:EURC': '0x1aBaEA1f7C830bD89Acc67eC4af516284b1bC33c',
 };
 
-const TOKEN_DECIMALS = { LUSD: 18, DAI: 18, ETH: 18, POL: 18, USDC: 6, USDT: 6, BTC: 8 };
+const TOKEN_DECIMALS = { LUSD: 18, DAI: 18, ETH: 18, POL: 18, USDC: 6, USDT: 6, EURC: 6, BTC: 8 };
 
 const EVM_SEL = {
   approve: '0x095ea7b3',
@@ -3051,11 +3054,15 @@ async function fetchPOSStableQuote() {
   const asset = (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
   const usdVal = parseFloat(document.getElementById('pos-usd-amount')?.value || '');
   const qtpVal = parseFloat(document.getElementById('pos-amount')?.value || '');
-  if (msgEl) msgEl.textContent = `Fetching live ${asset} zero-custody L1 HTLC quote…`;
+  if (msgEl) msgEl.textContent = `Fetching Exact-Out ${asset} zero-custody intent quote…`;
   try {
     const qs = new URLSearchParams({ asset });
-    if (usdVal > 0) qs.set('amount_usd', usdVal.toFixed(4));
-    else if (qtpVal > 0) qs.set('amount_qtp', qtpVal.toFixed(8));
+    if (usdVal > 0) {
+      qs.set('exact_out', usdVal.toFixed(4));
+      if (asset !== 'EURC') qs.set('amount_usd', usdVal.toFixed(4));
+    } else if (qtpVal > 0) {
+      qs.set('amount_qtp', qtpVal.toFixed(8));
+    }
     const resp = await rpcFetch('/api/commerce/stable-quote?' + qs.toString());
     const q = await resp.json();
     if (!resp.ok) throw new Error(q.error || `HTTP ${resp.status}`);
@@ -3064,15 +3071,22 @@ async function fetchPOSStableQuote() {
       document.getElementById('pos-amount').value = (q.qtp_amount_atomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
     }
     if (msgEl) {
+      const rateNum = q.effective_rate || q.effective_rate_usd;
+      const ccySym = asset === 'EURC' ? '€' : '$';
       const srcLabel = q.rate_source === 'LIVE_P2P_HTLC_ORDERBOOK'
-        ? `Live P2P HTLC Maker (${escapeHtml(q.best_p2p_offer?.maker_label || 'Maker')}) @ $${escapeHtml(q.effective_rate_usd)}/QTP`
-        : (q.oracle_twap_micro_usd > 0
-          ? `BFT 2/3 TWAP ${escapeHtml(q.oracle_twap_usd)}/QTP (${q.open_p2p_offers_count} open ${escapeHtml(asset)} offers)`
-          : `Oracle uninitialized & ${q.open_p2p_offers_count} open ${escapeHtml(asset)} makers — enter QTP directly or post a BUY_QTP offer in Swap tab.`);
+        ? `Exact-Out Solver (${escapeHtml(q.best_p2p_offer?.maker_label || 'Maker')}) @ ${ccySym}${escapeHtml(rateNum)}/QTP`
+        : (q.oracle_twap_micro_usd > 0 && asset !== 'EURC'
+          ? `BFT 2/3 TWAP ${escapeHtml(q.oracle_twap_usd)}/QTP (${q.open_p2p_offers_count} open ${escapeHtml(asset)} solvers)`
+          : `No open ${escapeHtml(asset)} BUY_QTP solver yet (${q.open_p2p_offers_count} offers) — post a ${escapeHtml(asset)} solver quote or enter QTP directly.`);
       const estLine = Number(q.estimated_stable_amount || 0) > 0
-        ? ` → ${escapeHtml(q.qtp_amount_qtp)} ≈ <strong>${escapeHtml(q.estimated_stable_amount)} ${escapeHtml(asset)}</strong>`
+        ? ` → ${escapeHtml(q.qtp_amount_qtp)} ⇄ <strong>Exact ${escapeHtml(q.estimated_stable_amount)} ${escapeHtml(asset)}</strong>`
         : '';
-      msgEl.innerHTML = `<span style="color:var(--emerald);">✓ ${srcLabel}${estLine} · Zero Custody · Zero L2</span>`;
+      const spreadWarn = q.spread_warning
+        ? ` <span style="color:var(--amber);font-weight:700;">⚠ High spread ${(Number(q.spread_bps || 0) / 100).toFixed(2)}% (&gt;1.5%)</span>`
+        : (q.spread_bps > 0 ? ` · Spread ${(Number(q.spread_bps) / 100).toFixed(2)}%` : '');
+      const expiryTag = q.quote_expires_height ? ` · Expires #${Number(q.quote_expires_height).toLocaleString()} (60s)` : '';
+      const policyTag = ` · Refunds fixed in ${escapeHtml(q.refund_asset || asset)} · Zero Custody`;
+      msgEl.innerHTML = `<span style="color:var(--emerald);">✓ ${srcLabel}${estLine}${spreadWarn}${expiryTag}${policyTag}</span>`;
     }
   } catch (e) {
     if (msgEl) msgEl.innerHTML = `<span style="color:var(--rose);">✗ ${escapeHtml(e.message)}</span>`;
