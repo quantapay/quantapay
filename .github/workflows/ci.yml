@@ -22,6 +22,30 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Enforce zero third-party Go dependencies
+        run: |
+          MODS=$(go list -m all | tr -d '\r')
+          echo "$MODS"
+          test "$MODS" = "pqpay"
+          if grep -Eq '^[[:space:]]*require([[:space:]\(]|$)' go.mod; then
+            echo "ERROR: third-party require directive found in go.mod"
+            exit 1
+          fi
+
+      - name: Enforce strict CSP on wallet-web
+        run: |
+          python3 -c '
+          import re, sys
+          html = open("wallet-web/index.html", encoding="utf-8").read()
+          inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html, re.I)
+          inline_handlers = re.findall(r"\son[a-z]+\s*=", html, re.I)
+          print(f"inline_scripts={len(inline_scripts)} inline_handlers={len(inline_handlers)}")
+          sys.exit(0 if not inline_scripts and not inline_handlers else 1)
+          '
+
+      - name: Run independent Python 21M supply & STARK verifier
+        run: make audit-verify
+
       - name: Run go vet (native + WASM)
         run: |
           go vet ./...
