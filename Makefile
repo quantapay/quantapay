@@ -34,10 +34,10 @@ build-darwin:
 	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/pqpay-darwin-amd64 ./cmd/pqpay
 
 build-wasm:
-	./scripts/build-wallet-web.sh
+	bash ./scripts/build-wallet-web.sh
 
 build-desktop: build-wasm
-	VERSION=$(VERSION) DIST_DIR=$(DIST_DIR) ./scripts/build-desktop.sh
+	VERSION=$(VERSION) DIST_DIR=$(DIST_DIR) bash ./scripts/build-desktop.sh
 
 release: build-oci build-darwin build-wasm build-desktop
 	cp wallet-web/quantapay-wallet.wasm wallet-web/quantapay-wallet-offline.html $(DIST_DIR)/

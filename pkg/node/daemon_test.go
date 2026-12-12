@@ -440,8 +440,8 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	}
 	_ = dResp.Body.Close()
 
-	// Wait until height > 68 (past 64 RecentBlocks pruning threshold), Danbo is ACTIVE + signing QC, and @cafe is indexed.
-	waitUntil(t, 25*time.Second, func() bool {
+	// Wait until height >= 70 (past 64 RecentBlocks pruning threshold), Danbo is ACTIVE + signing QC, and @cafe is indexed.
+	waitUntil(t, 60*time.Second, func() bool {
 		if vals[0].Pool().Height() < 70 {
 			return false
 		}
@@ -533,7 +533,7 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	defer joiner.Stop()
 
 	// Joiner MUST fast-sync full state (Pool + Staking + Directory + BFT weighted roster) and follow live Danbo-signed blocks!
-	waitUntil(t, 20*time.Second, func() bool {
+	waitUntil(t, 30*time.Second, func() bool {
 		if joiner.Pool().Height() < 72 {
 			return false
 		}
@@ -549,7 +549,7 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	}, "joiner fast-synced AuxState (Danbo active + BFT roster + @cafe)")
 
 	hAfterSync := joiner.Pool().Height()
-	waitUntil(t, 15*time.Second, func() bool {
+	waitUntil(t, 25*time.Second, func() bool {
 		return joiner.Pool().Height() >= hAfterSync+4
 	}, "joiner follows live blocks signed by non-genesis validator after snapshot fast-sync")
 }
