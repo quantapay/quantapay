@@ -406,10 +406,10 @@ func (b *bftState) AttachStateFile(path string, restoredHeight uint64) error {
 func (b *bftState) FlushState() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	_ = b.persistStateLocked()
+	_ = b.persistStateLocked(true)
 }
 
-func (b *bftState) persistStateLocked() error {
+func (b *bftState) persistStateLocked(fsync bool) error {
 	if b.statePath == "" {
 		return nil
 	}
@@ -477,10 +477,12 @@ func (b *bftState) persistStateLocked() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
+	if fsync {
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return err
+		}
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
@@ -558,7 +560,7 @@ func (b *bftState) signVoteLocked(id *pqcrypto.Identity, height, round uint64, p
 	if phase == zkpool.VotePhaseCommit {
 		b.lastCommitVote = v
 	}
-	if err := b.persistStateLocked(); err != nil {
+	if err := b.persistStateLocked(phase == zkpool.VotePhaseCommit); err != nil {
 		if hadKey {
 			b.signedVotes[k] = prevDig
 		} else {
@@ -1021,7 +1023,7 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (emitPolkaQC *zkpo
 				d.bft.lockedDigest[cand.Height] = digest
 				d.bft.lockedRound[cand.Height] = cand.Round
 				d.bft.lockedBlock[cand.Height] = cand
-				_ = d.bft.persistStateLocked()
+				_ = d.bft.persistStateLocked(false)
 			}
 		}
 	}

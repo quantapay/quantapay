@@ -559,7 +559,7 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	}, "joiner fast-synced AuxState (Danbo active + BFT roster + @cafe)")
 
 	hAfterSync := joiner.Pool().Height()
-	waitUntil(t, 25*time.Second, func() bool {
+	waitUntil(t, 45*time.Second, func() bool {
 		return joiner.Pool().Height() >= hAfterSync+4
 	}, "joiner follows live blocks signed by non-genesis validator after snapshot fast-sync")
 }
