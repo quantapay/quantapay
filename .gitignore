@@ -26,3 +26,7 @@ Thumbs.db
 *.swp
 .vscode/
 .idea/
+
+# Python bytecode
+__pycache__/
+*.pyc
