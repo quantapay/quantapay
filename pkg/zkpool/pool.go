@@ -17,6 +17,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/bits"
@@ -881,6 +882,7 @@ type PoolSnapshot struct {
 	Nullifiers           []stark.Digest           `json:"nullifiers"`
 	Outputs              []ZKOutputRecord         `json:"outputs"`
 	RecentBlocks         []*ZKBlock               `json:"recent_blocks,omitempty"`
+	AuxStateJSON         json.RawMessage          `json:"aux_state_json,omitempty"`
 }
 
 // ZKPool manages the Phase 2 zero-knowledge shielded UTXO commitment tree, nullifier set,

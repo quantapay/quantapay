@@ -347,6 +347,64 @@ func (ds *DiskStore) GetByHandle(handle string) (*Record, bool) {
 	return ds.getByDigestLocked(d)
 }
 
+// ReplaceAll atomically wipes records.dat and replaces all stored pointers, handles, and
+// consumed fee transaction hashes from a verified remote snapshot.
+func (ds *DiskStore) ReplaceAll(recs []*Record, usedFeeTxs []pqcrypto.Hash) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if ds.closed || ds.f == nil {
+		return errors.New("directory disk store is closed")
+	}
+	if err := ds.f.Truncate(0); err != nil {
+		return fmt.Errorf("truncate directory records.dat: %w", err)
+	}
+	ds.fileSize = 0
+	ds.ptrOffset = make(map[[32]byte]int64, len(recs))
+	ds.handleToPtr = make(map[string][32]byte, len(recs))
+	ds.usedFeeTxs = make(map[pqcrypto.Hash]struct{}, len(usedFeeTxs))
+	ds.hotCache = make(map[[32]byte]*Record)
+	ds.hotOrder = nil
+
+	for _, rec := range recs {
+		if rec == nil || !IsShortPointer(rec.Pointer) {
+			continue
+		}
+		if err := VerifyPointer(rec.Pointer, rec.Address); err != nil {
+			continue
+		}
+		d, err := ptrToDigest(rec.Pointer)
+		if err != nil {
+			continue
+		}
+		cp := *rec
+		off, err := ds.appendFrameLocked(&diskFrame{
+			Type:   "record",
+			Record: &cp,
+		})
+		if err != nil {
+			return err
+		}
+		ds.ptrOffset[d] = off
+		if cp.Handle != "" {
+			ds.handleToPtr[cp.Handle] = d
+		}
+		ds.putHotLocked(d, &cp)
+	}
+	for _, h := range usedFeeTxs {
+		if h.IsZero() {
+			continue
+		}
+		if _, exists := ds.usedFeeTxs[h]; exists {
+			continue
+		}
+		if _, err := ds.appendFrameLocked(&diskFrame{Type: "fee_tx", FeeTx: h}); err != nil {
+			return err
+		}
+		ds.usedFeeTxs[h] = struct{}{}
+	}
+	return ds.f.Sync()
+}
+
 // Count returns total pointers and active handles stored on disk.
 func (ds *DiskStore) Count() (ptrs, handles int) {
 	ds.mu.Lock()

@@ -654,6 +654,26 @@ func Restore(snap *Snapshot) *Registry {
 	return r
 }
 
+// ReplaceFromSnapshot atomically replaces subscription records from a verified remote snapshot.
+func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
+	if snap == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make(map[pqcrypto.Hash]*Record, len(snap.Subscriptions))
+	for _, rec := range snap.Subscriptions {
+		if rec == nil || rec.ID.IsZero() {
+			continue
+		}
+		cp := *rec
+		cp.RecentPulls = append([]PullReceipt(nil), rec.RecentPulls...)
+		normalizeBuckets(&cp)
+		next[cp.ID] = &cp
+	}
+	r.subs = next
+}
+
 // Snapshot exports deterministic subscription state for checkpoints & WAL metadata.
 func (r *Registry) Snapshot() *Snapshot {
 	r.mu.RLock()

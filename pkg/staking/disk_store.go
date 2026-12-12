@@ -426,6 +426,59 @@ func (ds *DiskStore) ValidatorTotals() (map[pqcrypto.Hash]uint64, map[pqcrypto.H
 	return totals, counts
 }
 
+// ReplaceAll atomically wipes delegations.dat and replaces all stored delegations and
+// consumed bond hashes from a verified remote snapshot while keeping existing indexes clean.
+func (ds *DiskStore) ReplaceAll(dels []*DelegationRecord, usedBonds []pqcrypto.Hash) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if ds.closed || ds.f == nil {
+		return errors.New("staking disk store is closed")
+	}
+	if err := ds.f.Truncate(0); err != nil {
+		return fmt.Errorf("truncate staking delegations.dat: %w", err)
+	}
+	ds.fileSize = 0
+	ds.delOffset = make(map[pqcrypto.Hash]int64, len(dels))
+	ds.byDelegator = make(map[pqcrypto.Hash]map[pqcrypto.Hash]struct{})
+	ds.byValidator = make(map[pqcrypto.Hash]map[pqcrypto.Hash]struct{})
+	ds.activeAmount = make(map[pqcrypto.Hash]uint64)
+	ds.activeValidator = make(map[pqcrypto.Hash]pqcrypto.Hash)
+	ds.valDelegated = make(map[pqcrypto.Hash]uint64)
+	ds.valDelCount = make(map[pqcrypto.Hash]int)
+	ds.usedBonds = make(map[pqcrypto.Hash]struct{}, len(usedBonds))
+	ds.hotCache = make(map[pqcrypto.Hash]*DelegationRecord)
+	ds.hotOrder = nil
+
+	for _, d := range dels {
+		if d == nil || d.ID.IsZero() {
+			continue
+		}
+		cp := *d
+		cp.refreshFormatted()
+		off, err := ds.appendFrameLocked(&diskFrame{
+			Type:       "delegation",
+			Delegation: &cp,
+		})
+		if err != nil {
+			return err
+		}
+		ds.indexDelegationLocked(&cp, off)
+	}
+	for _, h := range usedBonds {
+		if h.IsZero() {
+			continue
+		}
+		if _, exists := ds.usedBonds[h]; exists {
+			continue
+		}
+		if _, err := ds.appendFrameLocked(&diskFrame{Type: "used_bond", UsedBond: h}); err != nil {
+			return err
+		}
+		ds.usedBonds[h] = struct{}{}
+	}
+	return ds.f.Sync()
+}
+
 // Count returns total persisted delegation records.
 func (ds *DiskStore) Count() int {
 	ds.mu.Lock()

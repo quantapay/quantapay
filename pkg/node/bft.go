@@ -603,7 +603,8 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	if qc == nil || !d.bft.enabled() {
 		return true, false
 	}
-	if qc.Height <= d.pool.Height() {
+	curHeight := d.pool.Height()
+	if qc.Height <= curHeight || qc.Height > curHeight+1 {
 		return true, false
 	}
 	weights, _, _ := d.bft.snapshotWeights()

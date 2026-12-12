@@ -330,6 +330,54 @@ func Restore(snap *Snapshot) *Registry {
 	return r
 }
 
+// ReplaceFromSnapshot atomically replaces all directory pointers, handles, and used fee hashes
+// from a verified snapshot while preserving any attached DiskStore in-place.
+func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) error {
+	if snap == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.disk != nil {
+		if err := r.disk.ReplaceAll(snap.Records, snap.UsedFeeTxs); err != nil {
+			return err
+		}
+		r.byPtr = make(map[string]*Record)
+		r.byHandle = make(map[string]string)
+		r.deletedHandles = make(map[string]struct{})
+		r.usedFeeTxs = make(map[pqcrypto.Hash]struct{})
+		return nil
+	}
+
+	nextPtr := make(map[string]*Record, len(snap.Records))
+	nextHandle := make(map[string]string, len(snap.Records))
+	for _, rec := range snap.Records {
+		if rec == nil || !IsShortPointer(rec.Pointer) {
+			continue
+		}
+		if err := VerifyPointer(rec.Pointer, rec.Address); err != nil {
+			continue
+		}
+		cp := *rec
+		nextPtr[cp.Pointer] = &cp
+		if cp.Handle != "" {
+			nextHandle[cp.Handle] = cp.Pointer
+		}
+	}
+	nextFees := make(map[pqcrypto.Hash]struct{}, len(snap.UsedFeeTxs))
+	for _, h := range snap.UsedFeeTxs {
+		if !h.IsZero() {
+			nextFees[h] = struct{}{}
+		}
+	}
+	r.byPtr = nextPtr
+	r.byHandle = nextHandle
+	r.deletedHandles = make(map[string]struct{})
+	r.usedFeeTxs = nextFees
+	return nil
+}
+
 // AttachDiskStore binds a pure-Go crash-safe DiskStore, migrating any in-memory entries
 // onto disk and releasing in-RAM maps so directory growth has bounded RAM overhead.
 func (r *Registry) AttachDiskStore(ds *DiskStore) error {

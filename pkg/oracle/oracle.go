@@ -313,6 +313,46 @@ func Restore(snap *Snapshot, defaultEpochBlocks uint64) *Engine {
 	return e
 }
 
+// ReplaceFromSnapshot atomically replaces oracle state from a verified remote snapshot.
+func (e *Engine) ReplaceFromSnapshot(snap *Snapshot) {
+	if snap == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if snap.EpochBlocks > 0 {
+		e.epochBlocks = snap.EpochBlocks
+	}
+	if snap.TargetFeeMicroUSD > 0 {
+		e.targetFeeMicroUSD = snap.TargetFeeMicroUSD
+	}
+	e.twapPriceMicroUSD = snap.TWAPPriceMicroUSD
+	e.lastMedianMicroUSD = snap.LastMedianMicroUSD
+	e.lastFinalizedEpoch = snap.LastFinalizedEpoch
+	if len(snap.EpochMedians) > 0 {
+		e.epochMedians = append([]uint64(nil), snap.EpochMedians...)
+		if len(e.epochMedians) > TWAPWindowEpochs {
+			e.epochMedians = e.epochMedians[len(e.epochMedians)-TWAPWindowEpochs:]
+		}
+	} else {
+		e.epochMedians = nil
+	}
+	e.circuitBreakerClamped = snap.CircuitBreakerClamped
+	e.staleFrozen = snap.StaleFrozen
+	e.pendingVotes = make(map[uint64]map[pqcrypto.Hash]uint64)
+	for _, ve := range snap.PendingVotes {
+		if ve.Epoch <= e.lastFinalizedEpoch || ve.PriceMicroUSD < MinValidPriceMicroUSD || ve.PriceMicroUSD > MaxValidPriceMicroUSD {
+			continue
+		}
+		m := e.pendingVotes[ve.Epoch]
+		if m == nil {
+			m = make(map[pqcrypto.Hash]uint64)
+			e.pendingVotes[ve.Epoch] = m
+		}
+		m[ve.ValidatorID] = ve.PriceMicroUSD
+	}
+}
+
 // Snapshot exports deterministic state for disk checkpoints & WAL metadata.
 func (e *Engine) Snapshot() *Snapshot {
 	e.mu.RLock()
