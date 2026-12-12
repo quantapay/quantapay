@@ -116,65 +116,65 @@
         </marker>
       </defs>
 
-      <!-- Cloudflare Edge Box -->
+      <!-- DNS Only Edge Box -->
       <rect x="20" y="18" width="1000" height="86" rx="12" fill="#101b30" stroke="#38bdf8" stroke-width="1.5"/>
-      <text x="40" y="42" fill="#38bdf8" font-size="13" font-weight="700" font-family="sans-serif">CLOUDFLARE GLOBAL EDGE ($0/mo)</text>
+      <text x="40" y="42" fill="#38bdf8" font-size="13" font-weight="700" font-family="sans-serif">DIRECT SOVEREIGN EDGE · DNS ONLY (ZERO PROXY MITM)</text>
       <rect x="40" y="54" width="295" height="36" rx="7" fill="#070b14" stroke="#1f304d"/>
       <text x="54" y="76" fill="#ecf2fa" font-size="11.5" font-family="monospace">quantapay.org + wallet.quantapay.org</text>
       <rect x="355" y="54" width="320" height="36" rx="7" fill="#070b14" stroke="#1f304d"/>
-      <text x="369" y="76" fill="#34d399" font-size="12" font-family="monospace">https://explorer.quantapay.org (Tunnel)</text>
+      <text x="369" y="76" fill="#34d399" font-size="12" font-family="monospace">https://explorer.quantapay.org (Caddy)</text>
       <rect x="695" y="54" width="305" height="36" rx="7" fill="#070b14" stroke="#fbbf24" stroke-dasharray="4 3"/>
       <text x="709" y="76" fill="#fbbf24" font-size="12" font-family="monospace">seed1/2/3.quantapay.org (DNS Only)</text>
 
-      <!-- OCI Region Box -->
+      <!-- Northern Europe Box -->
       <rect x="20" y="148" width="585" height="202" rx="12" fill="#0e1729" stroke="#2a4066" stroke-width="1.5"/>
-      <text x="40" y="173" fill="#ecf2fa" font-size="13" font-weight="700" font-family="sans-serif">ORACLE CLOUD (OCI) · US-SANJOSE-1 · quantapay-vcn</text>
-      <text x="40" y="191" fill="#8ea1be" font-size="11" font-family="monospace">Firewall Ingress: TCP 22 (SSH) &amp; TCP 9000 (PQ TLS P2P) ONLY · Zero HTTP Ports</text>
+      <text x="40" y="173" fill="#ecf2fa" font-size="13" font-weight="700" font-family="sans-serif">EUROPE SOVEREIGN MESH · SWEDEN, ROMANIA &amp; FINLAND SENTRY</text>
+      <text x="40" y="191" fill="#8ea1be" font-size="11" font-family="monospace">Validators: TCP 9000 P2P + Tor .onion SSH ONLY · Sentry: Caddy Auto-TLS</text>
 
-      <!-- Node 1 -->
+      <!-- Sentry & Seed1 -->
       <rect x="40" y="208" width="258" height="122" rx="9" fill="#070b14" stroke="#34d399" stroke-width="1.5"/>
-      <text x="54" y="230" fill="#34d399" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node1 (BFT Validator)</text>
-      <text x="54" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed1.quantapay.org:9000</text>
-      <text x="54" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">E5.Flex · 1 OCPU · 8 GB · Ubuntu</text>
+      <text x="54" y="230" fill="#34d399" font-size="12.5" font-weight="700" font-family="monospace">qtp-web-01 + qtp-se-01</text>
+      <text x="54" y="249" fill="#8ea1be" font-size="11" font-family="monospace">Sentry (FI) + seed1 (SE):9000</text>
+      <text x="54" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">Static Site + Strict-CSP Wallet</text>
       <text x="54" y="285" fill="#38bdf8" font-size="11" font-family="monospace">RPC: 127.0.0.1:8080 + Faucet</text>
-      <text x="54" y="303" fill="#fbbf24" font-size="11" font-family="monospace">cloudflared → HTTPS Explorer</text>
-      <text x="54" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">/var/lib/pqpay/{node.key,state.json}</text>
+      <text x="54" y="303" fill="#fbbf24" font-size="11" font-family="monospace">Caddy TLS 1.3 → HTTPS Explorer</text>
+      <text x="54" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">Verified Checkpoint + DiskKV</text>
 
-      <!-- Node 2 -->
+      <!-- Romania + Tor -->
       <rect x="330" y="208" width="255" height="122" rx="9" fill="#070b14" stroke="#38bdf8" stroke-width="1.5"/>
-      <text x="344" y="230" fill="#38bdf8" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node2 (BFT Validator)</text>
-      <text x="344" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed2.quantapay.org:9000</text>
-      <text x="344" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">E5.Flex · 1 OCPU · 8 GB · Ubuntu</text>
-      <text x="344" y="285" fill="#34d399" font-size="11" font-family="monospace">2-Phase ML-DSA-65 QuorumCert</text>
+      <text x="344" y="230" fill="#38bdf8" font-size="12.5" font-weight="700" font-family="monospace">qtp-ro-01 + Danbo (Tor)</text>
+      <text x="344" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed2.quantapay.org:9000 + .onion</text>
+      <text x="344" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">2-Phase ML-DSA-65 QuorumCert</text>
+      <text x="344" y="285" fill="#34d399" font-size="11" font-family="monospace">PQPAY_TOR_ALL=true (4th Val)</text>
       <text x="344" y="303" fill="#8ea1be" font-size="11" font-family="monospace">Snapshot Fast-Sync + Live Gossip</text>
       <text x="344" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">RPC: 127.0.0.1:8080 (loopback)</text>
 
-      <!-- GCP Region Box -->
+      <!-- APAC Region Box -->
       <rect x="645" y="148" width="375" height="202" rx="12" fill="#0e1729" stroke="#2a4066" stroke-width="1.5"/>
-      <text x="665" y="173" fill="#ecf2fa" font-size="13" font-weight="700" font-family="sans-serif">GOOGLE CLOUD (GCP) · US-WEST1 ($0/mo)</text>
-      <text x="665" y="191" fill="#8ea1be" font-size="11" font-family="monospace">Always Free e2-micro · Firewall: TCP 9000 only</text>
+      <text x="665" y="173" fill="#ecf2fa" font-size="13" font-weight="700" font-family="sans-serif">ASIA-PACIFIC · SINGAPORE (CROSS-REGION)</text>
+      <text x="665" y="191" fill="#8ea1be" font-size="11" font-family="monospace">Firewall: TCP 9000 only · Tor .onion SSH</text>
 
       <!-- Node 3 -->
       <rect x="665" y="208" width="335" height="122" rx="9" fill="#070b14" stroke="#a78bfa" stroke-width="1.5"/>
-      <text x="679" y="230" fill="#a78bfa" font-size="12.5" font-weight="700" font-family="monospace">quantapay-node3 (Cross-Cloud Validator)</text>
-      <text x="679" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed3.quantapay.org:9000 · us-west1-b</text>
-      <text x="679" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">e2-micro · 1 GB RAM + 2 GB Swap · 30 GB HDD</text>
-      <text x="679" y="285" fill="#34d399" font-size="11" font-family="monospace">Peers: seed1 + seed2 (Full Triangle Mesh)</text>
+      <text x="679" y="230" fill="#a78bfa" font-size="12.5" font-weight="700" font-family="monospace">qtp-ap-01 (Cross-Region Validator)</text>
+      <text x="679" y="249" fill="#8ea1be" font-size="11" font-family="monospace">seed3.quantapay.org:9000 · Singapore</text>
+      <text x="679" y="267" fill="#cbd5e1" font-size="11" font-family="monospace">Ubuntu 24.04 · Isolated P2P + DiskKV</text>
+      <text x="679" y="285" fill="#34d399" font-size="11" font-family="monospace">Peers: seed1 + seed2 (Full Mesh)</text>
       <text x="679" y="303" fill="#8ea1be" font-size="11" font-family="monospace">X25519MLKEM768 PQ TLS 1.3 · ML-DSA-87 Auth</text>
       <text x="679" y="320" fill="#8ea1be" font-size="10.5" font-family="monospace">Verified Poseidon Merkle Root Parity</text>
 
       <!-- Connections -->
-      <!-- Tunnel -->
+      <!-- Direct TLS -->
       <line x1="510" y1="90" x2="170" y2="208" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-green)"/>
-      <text x="242" y="136" fill="#34d399" font-size="11" font-family="monospace">Encrypted CF Tunnel → 127.0.0.1:8080</text>
-      <!-- Node1 <-> Node2 -->
+      <text x="242" y="136" fill="#34d399" font-size="11" font-family="monospace">Direct Caddy TLS → 127.0.0.1:8080</text>
+      <!-- SE <-> RO -->
       <line x1="298" y1="268" x2="330" y2="268" stroke="#38bdf8" stroke-width="2" marker-start="url(#arr-cyan)" marker-end="url(#arr-cyan)"/>
-      <!-- Node2 <-> Node3 -->
+      <!-- RO <-> AP -->
       <line x1="585" y1="268" x2="665" y2="268" stroke="#38bdf8" stroke-width="2" marker-start="url(#arr-cyan)" marker-end="url(#arr-cyan)"/>
       <text x="595" y="258" fill="#38bdf8" font-size="10" font-family="monospace">PQ TLS 1.3</text>
-      <!-- Node1 <-> Node3 bottom arc -->
+      <!-- SE <-> AP bottom arc -->
       <path d="M170,330 Q495,368 830,330" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="4 3" marker-start="url(#arr-cyan)" marker-end="url(#arr-cyan)"/>
-      <text x="412" y="362" fill="#38bdf8" font-size="10.5" font-family="monospace">Cross-Cloud X25519MLKEM768 + Dandelion++ Mesh</text>
+      <text x="412" y="362" fill="#38bdf8" font-size="10.5" font-family="monospace">Multi-Region X25519MLKEM768 + Dandelion++ Mesh</text>
     </svg>
   </div>
 
@@ -252,7 +252,7 @@
     <table>
       <thead><tr><th>Security Layer</th><th>Active Control</th></tr></thead>
       <tbody>
-        <tr><td>HTTP Transport</td><td class="mono ok">TLS 1.3 via CF Tunnel (zero VM HTTP ports)</td></tr>
+        <tr><td>HTTP Transport</td><td class="mono ok">Direct Caddy TLS 1.3 + strict CSP (zero proxy MITM)</td></tr>
         <tr><td>RPC Listener</td><td class="mono">127.0.0.1:8080 loopback-only</td></tr>
         <tr><td>Wallet &amp; Writes</td><td class="mono ok">Constant-time Bearer API token, no CORS</td></tr>
         <tr><td>P2P Transport</td><td class="mono">X25519MLKEM768 + ML-DSA-87 EKM binding</td></tr>
@@ -266,12 +266,9 @@
     <div class="card">
       <h3>Deploy / Join a New Sync Node (Linux amd64/arm64)</h3>
 <pre><code>git clone https://github.com/quantapay/quantapay.git &amp;&amp; cd quantapay
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o pqpayd ./cmd/pqpayd
-sudo bash deploy/oci/setup-oci.sh ./pqpayd
-sudo systemctl stop pqpayd &amp;&amp; sudo rm -f /var/lib/pqpay/state.json
-sudo sed -i 's|^PQPAY_PEERS=.*|PQPAY_PEERS=seed1.quantapay.org:9000,seed2.quantapay.org:9000,seed3.quantapay.org:9000|' /etc/pqpay/pqpayd.env
-sudo sed -i 's|^PQPAY_EXTRA_FLAGS=.*|PQPAY_EXTRA_FLAGS=|' /etc/pqpay/pqpayd.env
-sudo systemctl start pqpayd</code></pre>
+make build
+sudo ./pqpay init-validator --network testnet --moniker my-validator --apply
+./pqpay init-validator --check --rpc http://127.0.0.1:8080</code></pre>
     </div>
     <div class="card">
       <h3>Rotate API Token &amp; Verify Health</h3>

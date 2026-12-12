@@ -68,15 +68,15 @@ go build -trimpath -ldflags="-s -w" -o pqpay ./cmd/pqpay
 
 ---
 
-## Join the Live Multi-Cloud Public Testnet
+## Join the Live Multi-Region Public Testnet
 
 Active public PQ TLS 1.3 (`X25519MLKEM768`) seed nodes:
 
-| Seed Hostname | Port | Cloud / Region | Role |
+| Seed Hostname | Port | Region | Role |
 | :--- | :---: | :--- | :--- |
-| `seed1.quantapay.org` | `9000` | Oracle Cloud (US San Jose) | Primary Validator & Explorer |
-| `seed2.quantapay.org` | `9000` | Oracle Cloud (US San Jose) | Sync Relay |
-| `seed3.quantapay.org` | `9000` | Google Cloud (US Oregon) | Cross-Cloud Sync Relay |
+| `seed1.quantapay.org` | `9000` | Northern Europe (Sweden) | Rotating BFT Validator & Seed |
+| `seed2.quantapay.org` | `9000` | Eastern Europe (Romania) | Rotating BFT Validator & Seed |
+| `seed3.quantapay.org` | `9000` | Southeast Asia (Singapore) | Cross-Region BFT Validator & Seed |
 
 ### Quickstart (3-Minute Safe Zero-Touch Validator or Independent Audit)
 
@@ -149,7 +149,7 @@ go run ./cmd/pqpay bench --batch=200                # Parallel PQ UTXO verificat
 | `pkg/wallet`, `pkg/devnet` | Seed-derived PQ HD wallet helpers and localhost multi-validator devnet harness |
 | `cmd/pqpay`, `cmd/pqpayd`, `cmd/pqpay-wasm` | Cold Wallet CLI (`wallet init/split/recover/balance/send`), BFT daemon, and browser Go-WASM engine |
 | `wallet-web/`, `scripts/build-wallet-web.sh` | Zero-custody Web Wallet (`https://wallet.quantapay.org`) & air-gapped single-file offline HTML builder |
-| `deploy/oci/` | Hardened systemd unit, `setup-oci.sh`, Docker Compose, and cloud deployment guide |
+| `deploy/oci/` | Hardened Linux systemd unit, setup template, and Docker Compose guide |
 | `site/`, `docs/` | Official static website, Technical Whitepaper (`https://quantapay.org`), and system blueprint |
 
 ---

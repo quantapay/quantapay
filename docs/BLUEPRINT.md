@@ -105,69 +105,64 @@ Deterministic, non-Turing-complete stack VM bounded strictly to `MaxGas = 10,000
 
 ---
 
-## 4. Multi-Cloud Production Infrastructure Blueprint
+## 4. Sovereign Multi-Region Production Infrastructure Blueprint
 
 ### 4.1 Live Network Topology
 ```
                           ┌────────────────────────────────────────┐
-                          │             Cloudflare Edge            │
-                          │  • quantapay.org (Workers Static, $0)  │
-                          │  • explorer.quantapay.org (Tunnel TLS) │
-                          │  • seed1/2/3.quantapay.org (DNS Only)  │
+                          │        DNS Only (Zero Proxy MITM)      │
+                          │  • quantapay.org / www / wallet / exp  │
+                          │  • seed1/2/3.quantapay.org (A records) │
                           └──────┬───────────────────────┬─────────┘
-                                 │ QUIC/TLS Tunnel       │ Raw TCP 9000 (PQ TLS 1.3)
-                                 │ (Zero open HTTP ports)│
+                                 │ Direct TLS 1.3 (Caddy)│ Raw TCP 9000 (PQ TLS 1.3)
+                                 │                       │
          ┌───────────────────────▼───────────┐           │
-         │   Oracle Cloud — US San Jose      │           │
+         │   Northern Europe — Sentry Host   │           │
          │  ┌─────────────────────────────┐  │           │
-         │  │ quantapay-node1 (Validator) │  │◄──────────┤
-         │  │ seed1.quantapay.org:9000    │  │           │
-         │  │ RPC: 127.0.0.1:8080 (local) │  │           │
-         │  └──────────────▲──────────────┘  │           │
-         │                 │ PQ TLS 1.3      │           │
-         │  ┌──────────────▼──────────────┐  │           │
-         │  │ quantapay-node2 (Relay)     │  │◄──────────┤
-         │  │ seed2.quantapay.org:9000    │  │           │
+         │  │ qtp-web-01 (Sentry + Caddy) │  │◄──────────┤
+         │  │ Static Site + Strict-CSP    │  │           │
+         │  │ Explorer RPC: 127.0.0.1:8080│  │           │
          │  └──────────────▲──────────────┘  │           │
          └─────────────────┼─────────────────┘           │
-                           │ Cross-Cloud X25519MLKEM768  │
-         ┌─────────────────▼─────────────────┐           │
-         │   Google Cloud — US Oregon ($0)   │           │
-         │  ┌─────────────────────────────┐  │           │
-         │  │ quantapay-node3 (e2-micro)  │◄─┼───────────┘
-         │  │ seed3.quantapay.org:9000    │  │
-         │  │ 30GB pd-standard + 2GB swap │  │
-         │  └─────────────────────────────┘  │
-         └───────────────────────────────────┘
+                           │ X25519MLKEM768              │
+   ┌───────────────────────┼─────────────────────────────┼───────────────────────┐
+   │                       ▼                             ▼                       │
+   │  qtp-se-01 (Sweden)          qtp-ro-01 (Romania)          qtp-ap-01 (SG)    │
+   │  seed1.quantapay.org:9000    seed2.quantapay.org:9000     seed3:9000        │
+   └───────────────────────▲─────────────────────────────▲───────────────────────┘
+                           │        Tor v3 / SOCKS5      │
+                 ┌─────────┴─────────────────────────────┴─────────┐
+                 │  qtp-nl-01 / Danbo (Tor-only BFT Validator)     │
+                 │  PQPAY_TOR_ALL=true · zero inbound clearnet     │
+                 └─────────────────────────────────────────────────┘
 ```
 
-### 4.2 Cloud Resource Inventory (Testnet)
-| Component | Provider / Region | Spec | Exposed Ports | Role |
+### 4.2 Sovereign Resource Inventory (Testnet)
+| Component | Region | Role | Exposed Ports | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| `quantapay-node1` | OCI `us-sanjose-1` (`AD-1`) | `VM.Standard.E5.Flex` (1 OCPU, 8 GB, Ubuntu 24.04) | TCP `22`, `9000` only | Rotating BFT Validator + Testnet Faucet + `cloudflared` Explorer origin |
-| `quantapay-node2` | OCI `us-sanjose-1` (`AD-1`) | `VM.Standard.E5.Flex` (1 OCPU, 4–8 GB, Ubuntu 24.04) | TCP `22`, `9000` only | Rotating BFT Validator (`seed2.quantapay.org`) |
-| `quantapay-node3` | GCP `us-west1-b` (Oregon) | Always Free `e2-micro` + 30 GB `pd-standard` + 2 GB swap | TCP `22`, `9000` only | Cross-Cloud Rotating BFT Validator (`seed3.quantapay.org`) |
-| `quantapay-site` | Cloudflare Workers Static Assets | Unlimited free static requests (`$0/mo`) | HTTPS `443` | `quantapay.org`, `/whitepaper.html`, `/wallet-guide.html` |
-| `wallet-quantapay` | Cloudflare Workers Static Assets | Unlimited free static requests (`$0/mo`) | HTTPS `443` | `wallet.quantapay.org` (Zero-Custody WASM + Offline HTML + MetaMask Swaps) |
-| `quantapay-node1` Tunnel | Cloudflare Zero Trust Free | `cloudflared` (`$0/mo`) → `http://127.0.0.1:8080` | Outbound only | `https://explorer.quantapay.org` |
-| `quantapay/quantapay` | GitHub Public (MIT) | GitHub Actions CI + Ephemeral Reproducible Releases | Public Git | Source code & SHA-256 verified releases |
+| `qtp-se-01` | Northern Europe (Sweden) | Rotating BFT Validator (`seed1.quantapay.org`) | TCP `9000` only | SSH via Tor `.onion` hidden service |
+| `qtp-ro-01` | Eastern Europe (Romania) | Rotating BFT Validator (`seed2.quantapay.org`) | TCP `9000` only | SSH via Tor `.onion` hidden service |
+| `qtp-ap-01` | Southeast Asia (Singapore) | Cross-Region BFT Validator (`seed3.quantapay.org`) | TCP `9000` only | SSH via Tor `.onion` hidden service |
+| `qtp-nl-01` | Europe (Tor-only) | 4th BFT Validator (`PQPAY_TOR_ALL=true`) | Zero clearnet ports | IPv6 + Tor `.onion` hidden service |
+| `qtp-web-01` | Northern Europe (Finland) | Independent Sentry + Caddy HTTPS | TCP `80`, `443`, `9000` | Serves `quantapay.org`, `wallet`, `explorer` |
+| `quantapay/quantapay` | GitHub Public (MIT) | GitHub Actions CI + Reproducible Releases | Public Git | Source code & SHA-256 verified releases |
 
-### 4.3 Cloudflare DNS Blueprint (`quantapay.org`)
+### 4.3 DNS Blueprint (`quantapay.org`)
 | Type | Name | Target | Proxy Status | Notes |
 | :---: | :--- | :--- | :---: | :--- |
-| Worker | `quantapay.org` | `quantapay-site` | Proxied | Official landing page, whitepaper v1.2, wallet guide |
-| Worker | `wallet.quantapay.org` | `wallet-quantapay` | Proxied | Zero-custody WASM Web Wallet & offline HTML bundle |
-| Tunnel | `explorer.quantapay.org` | `quantapay-node1` tunnel | Proxied | HTTPS Explorer (`http://127.0.0.1:8080`) |
-| `A` | `seed1.quantapay.org` | `<NODE1_PUBLIC_IP>` | **DNS only (Grey)** | Required for raw TCP `9000` PQ TLS 1.3 |
-| `A` | `seed2.quantapay.org` | `<NODE2_PUBLIC_IP>` | **DNS only (Grey)** | Required for raw TCP `9000` PQ TLS 1.3 |
-| `A` | `seed3.quantapay.org` | `<NODE3_PUBLIC_IP>` | **DNS only (Grey)** | Required for raw TCP `9000` PQ TLS 1.3 |
+| `A` | `@`, `www` | Sentry Host IP | **DNS only (Grey)** | Direct Caddy TLS 1.3 (`quantapay.org` static site) |
+| `A` | `wallet` | Sentry Host IP | **DNS only (Grey)** | Direct Caddy TLS 1.3 (Zero-custody WASM Web Wallet) |
+| `A` | `explorer` | Sentry Host IP | **DNS only (Grey)** | Direct Caddy TLS 1.3 (`127.0.0.1:8080` RPC proxy) |
+| `A` | `seed1.quantapay.org` | Sweden Validator IP | **DNS only (Grey)** | Raw TCP `9000` PQ TLS 1.3 |
+| `A` | `seed2.quantapay.org` | Romania Validator IP | **DNS only (Grey)** | Raw TCP `9000` PQ TLS 1.3 |
+| `A` | `seed3.quantapay.org` | Singapore Validator IP | **DNS only (Grey)** | Raw TCP `9000` PQ TLS 1.3 |
 
 ---
 
 ## 5. Security Hardening & Operations Playbook
 
 ### 5.1 Defense-in-Depth Controls
-- **Zero Plaintext HTTP Exposure:** `pqpayd` defaults to `--rpc-listen=127.0.0.1:8080`; OCI & GCP firewalls block TCP `80`, `443`, and `8080`. All browser traffic flows over TLS 1.3 through Cloudflare Tunnel.
+- **Zero Proxy MITM / Direct Caddy TLS:** `pqpayd` binds `--rpc-listen=127.0.0.1:8080`; Caddy terminates TLS 1.3 directly on the Sentry host with Let's Encrypt and strict CSP headers on `wallet.quantapay.org`. Validator hosts block HTTP ports `80`, `443`, and `8080`, and accept SSH exclusively over Tor v3 `.onion` hidden services.
 - **Endpoint Separation & Auth:**
   - Public read-only (`GET`, CORS-enabled): `/api/status`, `/api/blocks`, `/api/proposals`, `/healthz`.
   - Authenticated (`Authorization: Bearer <PQPAY_API_TOKEN>`, constant-time compare, NO CORS): `/api/wallet`, `/api/wallet/new`, `/api/tx/send`, `/api/gov/propose`, `/api/gov/vote`, `/api/gov/tally`.
@@ -202,12 +197,12 @@ sudo grep PQPAY_API_TOKEN /etc/pqpay/pqpayd.env
 sudo systemctl restart pqpayd
 ```
 
-**Zero-Loss Cloud Migration (e.g., Moving Off 30-Day OCI Trial):**
-All node state lives in just **two files** inside `/var/lib/pqpay/`:
+**Zero-Loss Sovereign Node Migration:**
+All validator identity and ledger state lives inside `/var/lib/pqpay/`:
 1. `node.key` (32-byte post-quantum master seed, mode `0600`)
-2. `state.json` (atomic persisted Merkle outputs, nullifiers, runtime state)
+2. `checkpoint.qtp` / `kv` / `staking_kv` / `directory_kv` (verified state snapshot & DiskKV stores)
 
-Stop `pqpayd`, copy `/var/lib/pqpay/{node.key,state.json}` + `/etc/pqpay/pqpayd.env` to the new host (e.g., Always Free OCI PAYG `VM.Standard.A1.Flex`, GCP `e2-micro`, or Hetzner `CAX11`), start `pqpayd`, and update the `seed*.quantapay.org` DNS `A` record.
+Stop `pqpayd`, copy `/var/lib/pqpay/node.key` + `/etc/pqpay/pqpayd.env` (or join fresh via P2P verified snapshot fast-sync with `node.key` preserved) to the new host, start `pqpayd`, and update the `seed*.quantapay.org` `DNS Only` `A` record.
 
 ---
 
