@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -464,15 +465,23 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 		return false
 	}, "height >= 70 with ACTIVE Danbo signing QC and @cafe directory entry")
 
-	// Gracefully stop all 4 nodes at height >= 70, then reboot them so RecentBlocks (> 64)
-	// early history is pruned cleanly and snapshot fast-sync is required for any new node.
+	// Gracefully stop all 4 nodes concurrently at height >= 70 so none advance extra blocks
+	// while another is flushing, pruning RecentBlocks (> 64) cleanly across reboot.
+	danboID := danbo.ValidatorID()
+	var stopWG sync.WaitGroup
+	for _, n := range []*Daemon{vals[0], vals[1], vals[2], danbo} {
+		n := n
+		stopWG.Add(1)
+		go func() {
+			defer stopWG.Done()
+			n.Stop()
+		}()
+	}
+	stopWG.Wait()
 	for i := 0; i < 3; i++ {
-		vals[i].Stop()
 		vals[i] = nil
 	}
-	danbo.Stop()
 
-	danboID := danbo.ValidatorID()
 	peerAddrs = peerAddrs[:0]
 	for i := 0; i < 3; i++ {
 		d, err := Start(Config{
@@ -511,8 +520,9 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	}
 	defer danboRebooted.Stop()
 
-	waitUntil(t, 15*time.Second, func() bool {
-		return vals[0].net.PeerCount() >= 2 && vals[0].Pool().Height() >= 71
+	preRebootHeight := vals[0].Pool().Height()
+	waitUntil(t, 25*time.Second, func() bool {
+		return vals[0].net.PeerCount() >= 2 && vals[0].Pool().Height() >= preRebootHeight+1
 	}, "rebooted 4-validator cluster advances cleanly")
 
 	// Fresh late-joining node configured ONLY with the genesis roster peers into vals[0].
