@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -20,6 +20,9 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
     .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 18px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .card-head h2 { margin: 0; }
+    .badge { font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.08); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
     .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px; }
     .val { font-size: 20px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
     .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
@@ -127,30 +130,37 @@
     </div>
   </div>
 
-  <div class="grid" style="margin-top:16px">
-    <div class="card">
-      <h2>Permissionless Validator Staking Set <span class="badge" id="val-epoch-badge" style="float:right">Epoch —</span></h2>
-      <div style="overflow-x:auto">
-        <table>
-          <thead><tr><th>Moniker</th><th>Validator ID (ML-DSA-65)</th><th>Bonded Stake</th><th>Status</th><th>Slashes</th></tr></thead>
-          <tbody id="val-body"></tbody>
-        </table>
-      </div>
+  <div class="card" style="margin-top:16px">
+    <div class="card-head">
+      <h2>Permissionless Validator Staking Set</h2>
+      <span class="badge" id="val-epoch-badge">Epoch —</span>
     </div>
-
-    <div class="card">
-      <h2>Post-Quantum Timelocked Social Recovery Vaults <span class="badge" id="vault-count-badge" style="float:right">0 vaults</span></h2>
-      <div style="overflow-x:auto">
-        <table>
-          <thead><tr><th>Label</th><th>Vault ID</th><th>Policy</th><th>Status</th></tr></thead>
-          <tbody id="vault-body"></tbody>
-        </table>
-      </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Moniker</th><th>Validator ID (ML-DSA-65)</th><th>Bonded Stake</th><th>Status</th><th>Slashes</th></tr></thead>
+        <tbody id="val-body"></tbody>
+      </table>
     </div>
   </div>
 
   <div class="card" style="margin-top:16px">
-    <h2>Unstoppable Cross-Chain HTLC Atomic Swaps (QTP ⇄ ETH / LUSD / DAI / USDC / USDT / BTC · OpSHA256) <span class="badge" id="swap-count-badge" style="float:right">0 swaps</span></h2>
+    <div class="card-head">
+      <h2>Post-Quantum Timelocked Social Recovery Vaults</h2>
+      <span class="badge" id="vault-count-badge">0 vaults</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Label</th><th>Vault ID</th><th>Policy</th><th>Status</th></tr></thead>
+        <tbody id="vault-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <div class="card-head">
+      <h2>Unstoppable Cross-Chain HTLC Atomic Swaps (QTP ⇄ ETH / LUSD / DAI / USDC / USDT / BTC · OpSHA256)</h2>
+      <span class="badge" id="swap-count-badge">0 swaps</span>
+    </div>
     <div style="overflow-x:auto">
       <table>
         <thead><tr><th>Swap ID</th><th>Pair</th><th>EVM Chain</th><th>SHA-256 HashLock</th><th>Refund #</th><th>Status</th><th>Revealed Preimage</th></tr></thead>
@@ -239,10 +249,12 @@ async function refresh() {
       </div>`;
     }).join('');
 
-    document.getElementById('val-epoch-badge').textContent = `Next Epoch #${vals.next_epoch_height || '-'} (Min ${vals.min_stake_qtp || '100 QTP'})`;
+    document.getElementById('val-epoch-badge').textContent = `Active: ${st.active_validators || 0} · Next Epoch #${vals.next_epoch_height || '-'} · Min ${vals.min_stake_qtp || '100 QTP'}`;
     document.getElementById('val-body').innerHTML = (vals.validators || []).map(v => {
-      const col = v.status === 'ACTIVE' ? 'var(--green)' : (v.status === 'SLASHED' ? 'var(--red)' : 'var(--amber)');
-      return `<tr><td>${v.moniker || '-'}${v.genesis ? ' <span style="color:var(--muted)">(gen)</span>' : ''}</td><td>${(v.validator_id || '').slice(0, 14)}...</td><td>${v.stake_qtp}</td><td style="color:${col}">${v.status}</td><td>${v.slashed_count || 0}</td></tr>`;
+      const doneUnbond = v.status === 'UNBONDING' && v.unbond_complete_height && st.height >= v.unbond_complete_height;
+      const statusLabel = doneUnbond ? 'UNBONDED' : v.status;
+      const col = v.status === 'ACTIVE' ? 'var(--green)' : (v.status === 'SLASHED' ? 'var(--red)' : (doneUnbond ? 'var(--muted)' : 'var(--amber)'));
+      return `<tr><td>${v.moniker || '-'}${v.genesis ? ' <span style="color:var(--muted)">(gen)</span>' : ''}</td><td>${(v.validator_id || '').slice(0, 14)}...</td><td style="white-space:nowrap">${v.stake_qtp}</td><td style="color:${col};white-space:nowrap">${statusLabel}</td><td>${v.slashed_count || 0}</td></tr>`;
     }).join('') || '<tr><td colspan="5" style="color:var(--muted)">No bonded validators registered</td></tr>';
 
     document.getElementById('vault-count-badge').textContent = `${vts.count || 0} vaults`;

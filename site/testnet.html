@@ -333,9 +333,9 @@ pqpay wallet recover --file=restored.json "qtpshare1-..." "qtpshare1-..."</code>
       </div>
       <div class="grid-2">
         <div class="card">
-          <h3><span class="tc-id">TC-2.1</span> Short Pointers &amp; ML-DSA-87 <code>@handles</code></h3>
-          <p>Register and resolve human-readable handles and 69-char SHA3-verified <code>qtp1s...</code> pointers.</p>
-<pre><code>pqpay directory pointer --key=my-wallet.json
+          <h3><span class="tc-id">TC-2.1</span> Email-Style Addresses (<code>pay@domain.com</code>), <code>@handles</code> &amp; Pointers</h3>
+          <p>Receive private payments just like an email address (<strong>free, 0 L1 bloat</strong> via <code>/.well-known/quantapay.json</code> or DNS TXT), or register an on-chain <code>@handle</code> / 69-char <code>qtp1s...</code> pointer instead of sharing a 3,000+ char <code>qtpzk1...</code> address.</p>
+<pre><code>pqpay directory domain-init --key=my-wallet.json --id=pay@yourdomain.com
 pqpay directory register --key=my-wallet.json --handle=@alice \
   --label="Alice" --rpc=https://explorer.quantapay.org
 pqpay directory resolve --query=@alice --rpc=https://explorer.quantapay.org</code></pre>
