@@ -67,13 +67,18 @@ Designed for general testers and wallet users. Requires only a modern browser.
 
 Build `pqpay` from source or download the verified `v0.23.2-testnet` CLI binary to test Layer-1 application primitives against `https://explorer.quantapay.org`:
 
-### TC-2.1 `@handle` & 69-Character `qtp1s...` Directory Pointers
+### TC-2.1 Email-Style Addresses (`pay@yourdomain.com`), `@handles` & Short Pointers
+Instead of sharing a 3,000+ character post-quantum `qtpzk1...` stealth address, recipients can accept private payments just like an email address (`pay@yourdomain.com` — **free, zero L1 bloat** via signed `/.well-known/quantapay.json` or DNS TXT), via an on-chain `@handle`, or via a deterministic 69-char `qtp1s...` short pointer:
 ```bash
+# 1) Email-style self-hosted payment address (FREE, 0 L1 bloat):
+pqpay directory domain-init --key=my-wallet.json --id=pay@yourdomain.com
+
+# 2) On-chain @handle & 69-char SHA3-verified qtp1s... pointer:
 pqpay directory pointer --key=my-wallet.json
 pqpay directory register --key=my-wallet.json --handle=@alice --label="Testnet Alice" --rpc=https://explorer.quantapay.org
 pqpay directory resolve --query=@alice --rpc=https://explorer.quantapay.org
 ```
-Confirm SHA3-verified `qtp1s...` pointer and `@handle` resolution work deterministically.
+Confirm `pay@yourdomain.com` generation (HTTPS `.well-known` + DNS TXT format), `@handle`, and `qtp1s...` pointer resolution work seamlessly.
 
 ### TC-2.2 Stateless Invoices & Read-Only Viewing Key Scan Server
 ```bash
