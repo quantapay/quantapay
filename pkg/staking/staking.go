@@ -317,6 +317,83 @@ func Restore(pol Policy, genesisIDs []pqcrypto.Hash, snap *Snapshot) *Registry {
 	return r
 }
 
+// ReplaceFromSnapshot atomically replaces validator, delegation, and used-bond state
+// from a verified snapshot while preserving any attached DiskStore in-place.
+func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) error {
+	if snap == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if snap.Policy.MinStakeAtomic > 0 {
+		pol := snap.Policy
+		if pol.MaxActivationsPerEpoch <= 0 {
+			pol.MaxActivationsPerEpoch = r.policy.MaxActivationsPerEpoch
+		}
+		if pol.MaxDelegationMultiplier == 0 {
+			pol.MaxDelegationMultiplier = r.policy.MaxDelegationMultiplier
+		}
+		if pol.SaturationCapBps == 0 {
+			pol.SaturationCapBps = r.policy.SaturationCapBps
+		}
+		if pol.MinValidatorsForSaturation == 0 {
+			pol.MinValidatorsForSaturation = r.policy.MinValidatorsForSaturation
+		}
+		r.policy = pol
+	}
+
+	nextVals := make(map[pqcrypto.Hash]*ValidatorRecord, len(snap.Validators))
+	for _, rec := range snap.Validators {
+		if rec == nil || rec.ValidatorID.IsZero() {
+			continue
+		}
+		cp := *rec
+		if cp.CommissionBps == 0 {
+			cp.CommissionBps = DefaultCommissionBps
+		}
+		cp.refreshFormatted()
+		nextVals[cp.ValidatorID] = &cp
+	}
+	r.validators = nextVals
+
+	if r.disk != nil {
+		if err := r.disk.ReplaceAll(snap.Delegations, snap.UsedBonds); err != nil {
+			return err
+		}
+		r.delegations = make(map[pqcrypto.Hash]*DelegationRecord)
+		r.usedBonds = make(map[pqcrypto.Hash]bool)
+		totals, counts := r.disk.ValidatorTotals()
+		for _, v := range r.validators {
+			v.DelegatedStakeAtomic = totals[v.ValidatorID]
+			v.DelegatorCount = counts[v.ValidatorID]
+			v.refreshFormatted()
+		}
+		return nil
+	}
+
+	nextUsed := make(map[pqcrypto.Hash]bool, len(snap.UsedBonds))
+	for _, h := range snap.UsedBonds {
+		if !h.IsZero() {
+			nextUsed[h] = true
+		}
+	}
+	r.usedBonds = nextUsed
+
+	nextDels := make(map[pqcrypto.Hash]*DelegationRecord, len(snap.Delegations))
+	for _, d := range snap.Delegations {
+		if d == nil || d.ID.IsZero() {
+			continue
+		}
+		cp := *d
+		cp.refreshFormatted()
+		nextDels[cp.ID] = &cp
+	}
+	r.delegations = nextDels
+	r.recomputeValidatorDelegationTotalsLocked()
+	return nil
+}
+
 // Snapshot returns a deterministic deep copy of the registry.
 func (r *Registry) Snapshot() *Snapshot {
 	r.mu.RLock()

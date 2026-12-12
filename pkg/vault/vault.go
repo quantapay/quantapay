@@ -121,6 +121,23 @@ func Restore(snap *Snapshot) *Registry {
 	return r
 }
 
+// ReplaceFromSnapshot atomically replaces vault records from a verified remote snapshot.
+func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
+	if snap == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make(map[pqcrypto.Hash]*Vault, len(snap.Vaults))
+	for _, v := range snap.Vaults {
+		if v != nil {
+			cp := cloneVault(v)
+			next[cp.ID] = cp
+		}
+	}
+	r.vaults = next
+}
+
 // Snapshot exports a deterministic copy of all vaults for crash-safe persistence.
 func (r *Registry) Snapshot() *Snapshot {
 	r.mu.RLock()

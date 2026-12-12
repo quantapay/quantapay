@@ -160,6 +160,42 @@ func Restore(snap *Snapshot) *Registry {
 	return r
 }
 
+// ReplaceFromSnapshot atomically replaces swaps, offers, and fills from a verified remote snapshot.
+func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
+	if snap == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	nextSwaps := make(map[pqcrypto.Hash]*Swap, len(snap.Swaps))
+	for _, s := range snap.Swaps {
+		if s != nil && !s.ID.IsZero() {
+			cp := *s
+			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
+			nextSwaps[cp.ID] = &cp
+		}
+	}
+	nextOffers := make(map[pqcrypto.Hash]*SwapOffer, len(snap.Offers))
+	for _, o := range snap.Offers {
+		if o != nil && !o.ID.IsZero() {
+			cp := *o
+			cp.refreshFormatted()
+			nextOffers[cp.ID] = &cp
+		}
+	}
+	nextFills := make(map[pqcrypto.Hash]*SwapOrderFill, len(snap.Fills))
+	for _, f := range snap.Fills {
+		if f != nil && !f.ID.IsZero() {
+			cp := *f
+			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
+			nextFills[cp.ID] = &cp
+		}
+	}
+	r.swaps = nextSwaps
+	r.offers = nextOffers
+	r.fills = nextFills
+}
+
 // Snapshot exports a deterministic copy of all swaps, offers, and fills.
 func (r *Registry) Snapshot() *Snapshot {
 	r.mu.RLock()

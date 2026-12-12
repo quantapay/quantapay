@@ -6,6 +6,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,6 +15,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"pqpay/pkg/directory"
@@ -105,10 +107,12 @@ type Daemon struct {
 	bftWakeCh      chan struct{}
 	starkVerifySem chan struct{}
 	proposalTrees  map[uint64]*stark.PoseidonTree
-	started       time.Time
-	stopOnce      sync.Once
-	cancel        context.CancelFunc
-	wg            sync.WaitGroup
+	started        time.Time
+	stopOnce       sync.Once
+	ctx            context.Context
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	bftLoopStarted atomic.Bool
 }
 
 // Start initializes storage, restores persisted chain state (if any), starts PQ TLS 1.3 P2P,
@@ -501,6 +505,7 @@ func Start(cfg Config) (*Daemon, error) {
 		starkVerifySem: make(chan struct{}, verifyWorkers),
 		proposalTrees:  make(map[uint64]*stark.PoseidonTree),
 		started:        time.Now(),
+		ctx:            ctx,
 		cancel:         cancel,
 	}
 
@@ -521,7 +526,7 @@ func Start(cfg Config) (*Daemon, error) {
 			d.handleRemoteSyncBatch(blocks, hasMore)
 		},
 		OnZKSyncSnapshotReq: func() *zkpool.PoolSnapshot {
-			return d.pool.Snapshot()
+			return d.buildFullPoolSnapshot()
 		},
 		OnZKSyncSnapshot: func(snap *zkpool.PoolSnapshot) {
 			d.handleRemoteSnapshot(snap)
@@ -580,10 +585,7 @@ func Start(cfg Config) (*Daemon, error) {
 	if d.bft.enabled() {
 		log.Printf("[pqpayd] Multi-Validator BFT ACTIVE | roster=%d validators | quorum=%d | selfInRoster=%v",
 			len(d.bft.roster), d.bft.quorum, d.bft.selfInRoster)
-		if d.bft.selfInRoster {
-			d.wg.Add(1)
-			go d.bftLoop(ctx)
-		}
+		d.ensureBFTLoopRunning()
 	} else if cfg.Validator {
 		d.wg.Add(1)
 		go d.validatorLoop(ctx)
@@ -908,6 +910,7 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 		}
 		if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
 			d.bft.UpdateWeightedRoster(activeWeights)
+			d.ensureBFTLoopRunning()
 			log.Printf("[pqpayd] STAKING EPOCH BOUNDARY at height #%d -> stake-weighted BFT roster updated to %d active validators (totalStake=%s)",
 				b.Height, len(activeWeights), monetary.FormatQTP(d.staking.TotalActiveStake()))
 		}
@@ -1005,6 +1008,7 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 			}
 			if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
 				d.bft.UpdateWeightedRoster(activeWeights)
+				d.ensureBFTLoopRunning()
 			}
 		}
 		appliedBlocks = append(appliedBlocks, b)
@@ -1029,26 +1033,137 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 	}
 }
 
+type poolAuxSnapshot struct {
+	Runtime       *pqruntime.RuntimeBundle `json:"runtime,omitempty"`
+	Vaults        *vault.Snapshot          `json:"vaults,omitempty"`
+	Staking       *staking.Snapshot        `json:"staking,omitempty"`
+	Swaps         *swap.Snapshot           `json:"swaps,omitempty"`
+	Directory     *directory.Snapshot      `json:"directory,omitempty"`
+	Oracle        *oracle.Snapshot         `json:"oracle,omitempty"`
+	Subscriptions *subscription.Snapshot   `json:"subscriptions,omitempty"`
+}
+
+func (d *Daemon) buildFullPoolSnapshot() *zkpool.PoolSnapshot {
+	d.persistMu.Lock()
+	defer d.persistMu.Unlock()
+	snap := d.pool.Snapshot()
+	if snap == nil {
+		return nil
+	}
+	aux := poolAuxSnapshot{
+		Runtime:       d.host.ActiveRuntime(),
+		Vaults:        d.vaults.Snapshot(),
+		Staking:       d.staking.Snapshot(),
+		Swaps:         d.swaps.Snapshot(),
+		Directory:     d.directory.Snapshot(),
+		Oracle:        d.oracle.Snapshot(),
+		Subscriptions: d.subscriptions.Snapshot(),
+	}
+	if raw, err := json.Marshal(&aux); err == nil {
+		snap.AuxStateJSON = raw
+	}
+	return snap
+}
+
+func (d *Daemon) ensureBFTLoopRunning() {
+	if d.ctx == nil || d.ctx.Err() != nil || d.bft == nil || !d.bft.enabled() {
+		return
+	}
+	d.bft.mu.Lock()
+	inRoster := d.bft.selfInRoster
+	d.bft.mu.Unlock()
+	if !inRoster {
+		return
+	}
+	if d.bftLoopStarted.CompareAndSwap(false, true) {
+		log.Printf("[pqpayd] Starting Multi-Validator BFT consensus loop (ValidatorID=%s)", d.bft.selfID.Hex())
+		d.wg.Add(1)
+		go d.bftLoop(d.ctx)
+	}
+}
+
 func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 	if snap == nil {
 		return
 	}
 	d.syncMu.Lock()
-	defer d.syncMu.Unlock()
 
 	if snap.Height <= d.pool.Height() {
+		d.syncMu.Unlock()
 		return
 	}
 	if err := d.pool.ReplaceFromSnapshot(snap); err != nil {
 		log.Printf("[pqpayd] Rejected remote state snapshot #%d: %v", snap.Height, err)
+		d.syncMu.Unlock()
 		return
 	}
+	if len(snap.AuxStateJSON) > 0 {
+		var aux poolAuxSnapshot
+		if err := json.Unmarshal(snap.AuxStateJSON, &aux); err != nil {
+			log.Printf("[pqpayd] WARN: failed to decode snapshot aux_state_json at #%d: %v", snap.Height, err)
+		} else {
+			if aux.Staking != nil && d.staking != nil {
+				if err := d.staking.ReplaceFromSnapshot(aux.Staking); err != nil {
+					log.Printf("[pqpayd] WARN: failed to apply snapshot staking state #%d: %v", snap.Height, err)
+				}
+			}
+			if aux.Directory != nil && d.directory != nil {
+				if err := d.directory.ReplaceFromSnapshot(aux.Directory); err != nil {
+					log.Printf("[pqpayd] WARN: failed to apply snapshot directory state #%d: %v", snap.Height, err)
+				}
+			}
+			if aux.Oracle != nil && d.oracle != nil {
+				d.oracle.ReplaceFromSnapshot(aux.Oracle)
+				if d.feeMarket != nil {
+					d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
+				}
+			}
+			if aux.Subscriptions != nil && d.subscriptions != nil {
+				d.subscriptions.ReplaceFromSnapshot(aux.Subscriptions)
+			}
+			if aux.Swaps != nil && d.swaps != nil {
+				d.swaps.ReplaceFromSnapshot(aux.Swaps)
+			}
+			if aux.Vaults != nil && d.vaults != nil {
+				d.vaults.ReplaceFromSnapshot(aux.Vaults)
+			}
+			if aux.Runtime != nil {
+				mr := aux.Runtime.Clone()
+				if mr.Crypto.ActiveSTARKVersion < 4 {
+					mr.Crypto.ActiveSTARKVersion = 4
+				}
+				if mr.Policy.RewardBatchEpochBlocks == 0 && d.cfg.Policy.RewardBatchEpochBlocks > 1 {
+					mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks
+					mr.Policy.RewardBatchActivationHeight = d.cfg.Policy.RewardBatchActivationHeight
+				}
+				d.pool.SetPolicy(mr.Policy)
+			}
+			if d.staking != nil {
+				if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 {
+					if d.bft.enabled() || (!d.cfg.Validator && len(activeWeights) > 1) {
+						d.bft.UpdateWeightedRoster(activeWeights)
+						d.ensureBFTLoopRunning()
+					}
+				}
+			}
+		}
+	} else {
+		log.Printf("[pqpayd] WARN: peer sent legacy pool-only snapshot #%d without aux_state_json (staking/directory state unchanged)", snap.Height)
+	}
 	d.saveCheckpointLocked()
+	newHeight := d.pool.Height()
 	d.bft.mu.Lock()
-	d.bft.resetForHeightLocked(d.pool.Height())
+	d.bft.resetForHeightLocked(newHeight)
+	activeVals := len(d.bft.roster)
 	d.bft.mu.Unlock()
-	log.Printf("[pqpayd] Fast-synced verified state snapshot -> Height #%d | outputs=%d | root=%s",
-		d.pool.Height(), len(snap.Outputs), d.pool.Root().Short())
+	rootShort := d.pool.Root().Short()
+	d.syncMu.Unlock()
+
+	log.Printf("[pqpayd] Fast-synced verified state snapshot -> Height #%d | outputs=%d | active_vals=%d | root=%s",
+		newHeight, len(snap.Outputs), activeVals, rootShort)
+	if d.net != nil {
+		go func(h uint64) { _ = d.net.RequestZKSync(h) }(newHeight)
+	}
 }
 
 // SubmitRawZKTransaction validates a client-proved (cold wallet) Goldilocks zk-STARK

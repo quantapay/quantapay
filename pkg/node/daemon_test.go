@@ -1,14 +1,20 @@
 package node
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
+	"pqpay/pkg/consensus"
+	"pqpay/pkg/directory"
 	"pqpay/pkg/governance"
 	"pqpay/pkg/monetary"
+	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
+	"pqpay/pkg/storage"
 	"pqpay/pkg/zkpool"
 )
 
@@ -328,4 +334,222 @@ func TestStateSnapshotFastSyncAfterPrunedHistory(t *testing.T) {
 		t.Fatalf("Node 2 failed live follow-up block #71: h2=%d r1=%s r2=%s",
 			n2.Pool().Height(), n1Rebooted.Pool().Root().Short(), n2.Pool().Root().Short())
 	}
+}
+
+func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
+	founder, _ := zkpool.GenerateZKWallet()
+	founderAddr := founder.Address().Encode()
+
+	genDirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	roster := make([]string, 3)
+	for i, dir := range genDirs {
+		st, err := storage.Open(dir)
+		if err != nil {
+			t.Fatalf("storage.Open %d: %v", i, err)
+		}
+		id, _, err := st.LoadOrCreateIdentity()
+		if err != nil {
+			t.Fatalf("LoadOrCreateIdentity %d: %v", i, err)
+		}
+		roster[i] = consensus.ValidatorID(id).Hex()
+		_ = st.Close()
+	}
+
+	stakePol := staking.Policy{
+		MinStakeAtomic:    100 * monetary.AtomicUnitsPerCoin,
+		EpochBlocks:       4,
+		UnbondDelayBlocks: 8,
+	}
+	blkInt := 120 * time.Millisecond
+	fastDelay := 60 * time.Millisecond
+
+	vals := make([]*Daemon, 3)
+	peerAddrs := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		d, err := Start(Config{
+			DataDir:        genDirs[i],
+			P2PListen:      "127.0.0.1:0",
+			RPCListen:      "127.0.0.1:0",
+			Peers:          peerAddrs,
+			Validators:     roster,
+			BlockInterval:  blkInt,
+			FastBlockDelay: fastDelay,
+			FounderAddr:    founderAddr,
+			Policy:         monetary.DevnetFullEconomicsPolicy(),
+			StakingPolicy:  stakePol,
+		})
+		if err != nil {
+			t.Fatalf("start genesis validator %d: %v", i, err)
+		}
+		vals[i] = d
+		peerAddrs = append(peerAddrs, d.P2PAddr())
+	}
+	defer func() {
+		for _, v := range vals {
+			if v != nil {
+				v.Stop()
+			}
+		}
+	}()
+
+	// Start non-genesis validator ("Danbo") with only the genesis roster configured.
+	danboDir := t.TempDir()
+	danbo, err := Start(Config{
+		DataDir:        danboDir,
+		P2PListen:      "127.0.0.1:0",
+		RPCListen:      "127.0.0.1:0",
+		Peers:          []string{vals[0].P2PAddr()},
+		Validators:     roster,
+		BlockInterval:  blkInt,
+		FastBlockDelay: fastDelay,
+		FounderAddr:    founderAddr,
+		Policy:         monetary.DevnetFullEconomicsPolicy(),
+		StakingPolicy:  stakePol,
+	})
+	if err != nil {
+		t.Fatalf("start danbo: %v", err)
+	}
+	defer danbo.Stop()
+
+	waitUntil(t, 10*time.Second, func() bool {
+		return danbo.Pool().Height() >= 2 && danbo.net.PeerCount() >= 1
+	}, "danbo initial sync")
+
+	// Register Danbo on-chain + register a @cafe directory handle on vals[0].
+	regReq, err := staking.SignRegister(danbo.identity, "Danbo", danbo.P2PAddr(), danbo.Wallet().Address().Encode(), 500*monetary.AtomicUnitsPerCoin)
+	if err != nil {
+		t.Fatalf("SignRegister danbo: %v", err)
+	}
+	rb, _ := json.Marshal(regReq)
+	resp, err := http.Post("http://"+danbo.RPCAddr()+"/api/validators/register", "application/json", bytes.NewReader(rb))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("register danbo: err=%v status=%v", err, resp)
+	}
+	_ = resp.Body.Close()
+
+	merchantID, _ := pqcrypto.GenerateIdentity()
+	merchantAddr := zkpool.NewZKWallet(merchantID).Address().Encode()
+	dirReq, err := directory.SignRegisterRequest(merchantID, merchantAddr, "@cafe", "QuantaPay Cafe")
+	if err != nil {
+		t.Fatalf("SignRegisterRequest @cafe: %v", err)
+	}
+	db, _ := json.Marshal(dirReq)
+	dResp, err := http.Post("http://"+vals[0].RPCAddr()+"/api/directory/register", "application/json", bytes.NewReader(db))
+	if err != nil || dResp.StatusCode != http.StatusOK {
+		t.Fatalf("register @cafe: err=%v status=%v", err, dResp)
+	}
+	_ = dResp.Body.Close()
+
+	// Wait until height > 68 (past 64 RecentBlocks pruning threshold), Danbo is ACTIVE + signing QC, and @cafe is indexed.
+	waitUntil(t, 25*time.Second, func() bool {
+		if vals[0].Pool().Height() < 70 {
+			return false
+		}
+		if _, ok := vals[0].directory.Resolve("@cafe"); !ok {
+			return false
+		}
+		w := vals[0].staking.ActiveWeights()
+		if w[danbo.ValidatorID()] == 0 {
+			return false
+		}
+		// Ensure ensureBFTLoopRunning started Danbo's BFT loop and Danbo appeared in a recent block QC!
+		blocks := vals[0].Pool().BlocksSince(60)
+		for _, b := range blocks {
+			for _, v := range b.QuorumCert {
+				if v != nil && v.VoterID == danbo.ValidatorID() {
+					return true
+				}
+			}
+		}
+		return false
+	}, "height >= 70 with ACTIVE Danbo signing QC and @cafe directory entry")
+
+	// Gracefully stop all 4 nodes at height >= 70, then reboot them so RecentBlocks (> 64)
+	// early history is pruned cleanly and snapshot fast-sync is required for any new node.
+	for i := 0; i < 3; i++ {
+		vals[i].Stop()
+		vals[i] = nil
+	}
+	danbo.Stop()
+
+	danboID := danbo.ValidatorID()
+	peerAddrs = peerAddrs[:0]
+	for i := 0; i < 3; i++ {
+		d, err := Start(Config{
+			DataDir:        genDirs[i],
+			P2PListen:      "127.0.0.1:0",
+			RPCListen:      "127.0.0.1:0",
+			Peers:          peerAddrs,
+			Validators:     roster,
+			BlockInterval:  blkInt,
+			FastBlockDelay: fastDelay,
+			FounderAddr:    founderAddr,
+			Policy:         monetary.DevnetFullEconomicsPolicy(),
+			StakingPolicy:  stakePol,
+		})
+		if err != nil {
+			t.Fatalf("reboot genesis validator %d: %v", i, err)
+		}
+		vals[i] = d
+		peerAddrs = append(peerAddrs, d.P2PAddr())
+	}
+
+	danboRebooted, err := Start(Config{
+		DataDir:        danboDir,
+		P2PListen:      "127.0.0.1:0",
+		RPCListen:      "127.0.0.1:0",
+		Peers:          peerAddrs,
+		Validators:     roster,
+		BlockInterval:  blkInt,
+		FastBlockDelay: fastDelay,
+		FounderAddr:    founderAddr,
+		Policy:         monetary.DevnetFullEconomicsPolicy(),
+		StakingPolicy:  stakePol,
+	})
+	if err != nil {
+		t.Fatalf("reboot danbo: %v", err)
+	}
+	defer danboRebooted.Stop()
+
+	waitUntil(t, 15*time.Second, func() bool {
+		return vals[0].net.PeerCount() >= 2 && vals[0].Pool().Height() >= 71
+	}, "rebooted 4-validator cluster advances cleanly")
+
+	// Fresh late-joining node configured ONLY with the genesis roster peers into vals[0].
+	joiner, err := Start(Config{
+		DataDir:        t.TempDir(),
+		P2PListen:      "127.0.0.1:0",
+		Peers:          []string{vals[0].P2PAddr()},
+		Validators:     roster,
+		BlockInterval:  blkInt,
+		FastBlockDelay: fastDelay,
+		FounderAddr:    founderAddr,
+		Policy:         monetary.DevnetFullEconomicsPolicy(),
+		StakingPolicy:  stakePol,
+	})
+	if err != nil {
+		t.Fatalf("start joiner: %v", err)
+	}
+	defer joiner.Stop()
+
+	// Joiner MUST fast-sync full state (Pool + Staking + Directory + BFT weighted roster) and follow live Danbo-signed blocks!
+	waitUntil(t, 20*time.Second, func() bool {
+		if joiner.Pool().Height() < 72 {
+			return false
+		}
+		if joiner.staking.ActiveWeights()[danboID] == 0 {
+			return false
+		}
+		bftW, _, _ := joiner.bft.snapshotWeights()
+		if bftW[danboID] == 0 {
+			return false
+		}
+		rec, ok := joiner.directory.Resolve("@cafe")
+		return ok && rec != nil && rec.Address == merchantAddr
+	}, "joiner fast-synced AuxState (Danbo active + BFT roster + @cafe)")
+
+	hAfterSync := joiner.Pool().Height()
+	waitUntil(t, 15*time.Second, func() bool {
+		return joiner.Pool().Height() >= hAfterSync+4
+	}, "joiner follows live blocks signed by non-genesis validator after snapshot fast-sync")
 }
