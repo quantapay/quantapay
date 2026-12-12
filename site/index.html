@@ -253,7 +253,7 @@
       <a href="#swaps" class="hide-md">Swaps</a>
       <a href="#tokenomics" class="hide-md">Tokenomics</a>
       <a href="#governance" class="hide-md">Governance</a>
-      <a href="#run-node" class="hide-sm">Testnet</a>
+      <a href="/testnet.html" class="hide-sm">Testnet Guide</a>
       <a href="/whitepaper.html" class="hide-sm">Whitepaper</a>
       <a href="/wallet-guide.html" class="hide-sm">Guide</a>
       <a href="https://wallet.quantapay.org" target="_blank" rel="noopener">Wallet ↗</a>
@@ -268,7 +268,7 @@
     <div class="container">
       <div class="badge-live">
         <span class="pulse"></span>
-        <span id="live-banner">4-Validator Multi-Cloud + Tor BFT Testnet Live · 128-Bit STARK v4</span>
+        <span id="live-banner">4-Validator Multi-Region + Tor BFT Testnet Live · 128-Bit STARK v4</span>
       </div>
       <h1><span class="grad-text">Post-Quantum, Zero-Knowledge</span><br/>Digital Cash Built for the Next Century</h1>
       <p class="hero-sub">
@@ -276,6 +276,7 @@
       </p>
       <div class="hero-cta">
         <a href="https://wallet.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Open Web Wallet ↗</a>
+        <a href="/testnet.html" class="btn btn-secondary">Testnet Guide &amp; Tasks</a>
         <a href="/wallet-guide.html" class="btn btn-secondary">Wallet Setup Guide</a>
         <a href="https://explorer.quantapay.org" class="btn btn-secondary" target="_blank" rel="noopener">Live Explorer ↗</a>
         <a href="/whitepaper.html" class="btn btn-secondary">Whitepaper v1.4</a>
@@ -293,7 +294,7 @@
           <div class="tel-s" id="t-vault">Fee Smoothing Vault: —</div>
         </div>
         <div class="tel-cell">
-          <div class="tel-k">Multi-Cloud BFT Mesh</div>
+          <div class="tel-k">Multi-Region BFT Mesh</div>
           <div class="tel-v" id="t-peers" style="color:var(--emerald);">—</div>
           <div class="tel-s" id="t-tls">PQ TLS 1.3 · ML-DSA-65 2/3 QC</div>
         </div>
@@ -588,7 +589,7 @@
   <section id="run-node">
     <div class="container">
       <div class="sec-eyebrow">Live Public Testnet</div>
-      <h2>4-Validator Multi-Cloud + Tor BFT · 3-Minute Safe Zero-Touch Join</h2>
+      <h2>4-Validator Multi-Region + Tor BFT · 3-Minute Safe Zero-Touch Join</h2>
       <p class="sec-lead">
         New nodes join over hybrid post-quantum TLS 1.3 (<span class="mono">X25519MLKEM768</span>) or zero-inbound-port Tor v3 <span class="mono">.onion</span> (<span class="mono">--tor</span>), verify the 2/3 <span class="mono">ML-DSA-65</span> QuorumCert tip block, rebuild the Poseidon root via fast-sync, and stay updated via <span class="mono">pqpay-visor</span>.
       </p>
@@ -621,6 +622,7 @@
           </div>
           <p style="font-size:13px;color:var(--muted);margin:0;">
             + Live Tor-only 4th Validator (zero inbound ports) &amp; Independent Sentry · Status API: <a href="https://explorer.quantapay.org/api/status" target="_blank" rel="noopener" class="mono">explorer.quantapay.org/api/status</a>
+            <br/><a href="/testnet.html">Open Full Public Testnet Guide &amp; Track 1–4 Test Cases →</a>
           </p>
         </div>
 
@@ -691,7 +693,7 @@ async function loadTelemetry() {
     const algos = (st.active_pq_algorithms || []).map(a => a.name.split(' ')[0]).join(', ');
     if (algos) document.getElementById('t-algos').textContent = algos + ' + Goldilocks STARK';
     document.getElementById('live-banner').textContent =
-      vals + '-Validator Multi-Cloud BFT Live · Block #' + Number(st.height).toLocaleString() + ' · ' + (st.pq_tls_curve || 'X25519MLKEM768');
+      vals + '-Validator Multi-Region BFT Live · Block #' + Number(st.height).toLocaleString() + ' · ' + (st.pq_tls_curve || 'X25519MLKEM768');
   } catch (e) {
     document.getElementById('t-height').textContent = 'Live @ Explorer';
     document.getElementById('t-minted').textContent = '21,000,000 QTP Cap';
