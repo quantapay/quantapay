@@ -250,11 +250,9 @@ async function refresh() {
     }).join('');
 
     document.getElementById('val-epoch-badge').textContent = `Active: ${st.active_validators || 0} · Next Epoch #${vals.next_epoch_height || '-'} · Min ${vals.min_stake_qtp || '100 QTP'}`;
-    document.getElementById('val-body').innerHTML = (vals.validators || []).map(v => {
-      const doneUnbond = v.status === 'UNBONDING' && v.unbond_complete_height && st.height >= v.unbond_complete_height;
-      const statusLabel = doneUnbond ? 'UNBONDED' : v.status;
-      const col = v.status === 'ACTIVE' ? 'var(--green)' : (v.status === 'SLASHED' ? 'var(--red)' : (doneUnbond ? 'var(--muted)' : 'var(--amber)'));
-      return `<tr><td>${v.moniker || '-'}${v.genesis ? ' <span style="color:var(--muted)">(gen)</span>' : ''}</td><td>${(v.validator_id || '').slice(0, 14)}...</td><td style="white-space:nowrap">${v.stake_qtp}</td><td style="color:${col};white-space:nowrap">${statusLabel}</td><td>${v.slashed_count || 0}</td></tr>`;
+    document.getElementById('val-body').innerHTML = (vals.validators || []).filter(v => !(v.status === 'UNBONDING' && v.unbond_complete_height && st.height >= v.unbond_complete_height)).map(v => {
+      const col = v.status === 'ACTIVE' ? 'var(--green)' : (v.status === 'SLASHED' ? 'var(--red)' : 'var(--amber)');
+      return `<tr><td>${v.moniker || '-'}${v.genesis ? ' <span style="color:var(--muted)">(gen)</span>' : ''}</td><td>${(v.validator_id || '').slice(0, 14)}...</td><td style="white-space:nowrap">${v.stake_qtp}</td><td style="color:${col};white-space:nowrap">${v.status}</td><td>${v.slashed_count || 0}</td></tr>`;
     }).join('') || '<tr><td colspan="5" style="color:var(--muted)">No bonded validators registered</td></tr>';
 
     document.getElementById('vault-count-badge').textContent = `${vts.count || 0} vaults`;
