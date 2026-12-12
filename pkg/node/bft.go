@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +18,21 @@ import (
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/zkpool"
 )
+
+type bftPersistState struct {
+	LastSignedHeight uint64               `json:"last_signed_height"`
+	LastSignedRound  uint64               `json:"last_signed_round"`
+	LastSignedPhase  uint8                `json:"last_signed_phase"`
+	LastSignedDigest pqcrypto.Hash        `json:"last_signed_digest"`
+	LockedHeight     uint64               `json:"locked_height,omitempty"`
+	LockedRound      uint64               `json:"locked_round,omitempty"`
+	LockedDigest     pqcrypto.Hash        `json:"locked_digest,omitempty"`
+	LockedBlock      *zkpool.ZKBlock      `json:"locked_block,omitempty"`
+	LockedPolkaQC    *zkpool.ZKQuorumCert `json:"locked_polka_qc,omitempty"`
+	CommittedHeight  uint64               `json:"committed_height,omitempty"`
+	CommittedRound   uint64               `json:"committed_round,omitempty"`
+	LastCommitVote   *zkpool.ZKVote       `json:"last_commit_vote,omitempty"`
+}
 
 type heightRoundKey struct {
 	height uint64
@@ -62,6 +79,13 @@ type bftState struct {
 	commitsByDigest  map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
 	polkaQCByDigest  map[pqcrypto.Hash]*zkpool.ZKQuorumCert // Phase 10.1 HotStuff O(N) aggregated PolkaQCs
 	equivocations    uint64
+	statePath        string
+	lastSignedHeight uint64
+	lastSignedRound  uint64
+	lastSignedPhase  uint8
+	lastSignedDigest pqcrypto.Hash
+	lastCommitVote   *zkpool.ZKVote
+	restartedLock    bool
 }
 
 func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, error) {
@@ -238,6 +262,10 @@ func (b *bftState) stakeOfVotesLocked(votes map[pqcrypto.Hash]*zkpool.ZKVote) ui
 func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 	b.trackedHeight = committedHeight
 	b.heightEnteredAt = time.Now()
+	b.restartedLock = false
+	if b.lastCommitVote != nil && b.lastCommitVote.Height <= committedHeight {
+		b.lastCommitVote = nil
+	}
 	for k := range b.proposed {
 		if k.height <= committedHeight {
 			delete(b.proposed, k)
@@ -294,6 +322,199 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 			break
 		}
 	}
+}
+
+// AttachStateFile binds a crash-safe JSON high-watermark/lock file (<DataDir>/bft_state.json)
+// and restores any pending lock/commit state above restoredHeight to prevent post-restart equivocation.
+func (b *bftState) AttachStateFile(path string, restoredHeight uint64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.statePath = path
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var st bftPersistState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return fmt.Errorf("decode bft state %s: %w", path, err)
+	}
+	b.lastSignedHeight = st.LastSignedHeight
+	b.lastSignedRound = st.LastSignedRound
+	b.lastSignedPhase = st.LastSignedPhase
+	b.lastSignedDigest = st.LastSignedDigest
+	if st.LockedHeight > restoredHeight && !st.LockedDigest.IsZero() {
+		b.lockedDigest[st.LockedHeight] = st.LockedDigest
+		b.lockedRound[st.LockedHeight] = st.LockedRound
+		b.restartedLock = true
+		if st.LockedBlock != nil && st.LockedBlock.Height == st.LockedHeight && st.LockedBlock.HeaderDigest() == st.LockedDigest {
+			b.lockedBlock[st.LockedHeight] = st.LockedBlock
+			b.candidates[st.LockedDigest] = st.LockedBlock
+		}
+		if st.LockedPolkaQC != nil && st.LockedPolkaQC.Height == st.LockedHeight && st.LockedPolkaQC.BlockDigest == st.LockedDigest {
+			b.polkaQCByDigest[st.LockedDigest] = st.LockedPolkaQC
+		}
+	}
+	if st.CommittedHeight > restoredHeight {
+		b.committedRound[st.CommittedHeight] = st.CommittedRound
+	}
+	if st.LastCommitVote != nil && st.LastCommitVote.Height > restoredHeight {
+		b.lastCommitVote = st.LastCommitVote
+		if b.commitsByDigest[st.LastCommitVote.BlockDigest] == nil {
+			b.commitsByDigest[st.LastCommitVote.BlockDigest] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
+		}
+		b.commitsByDigest[st.LastCommitVote.BlockDigest][st.LastCommitVote.VoterID] = st.LastCommitVote
+		vk := voterRoundPhaseKey{
+			height: st.LastCommitVote.Height,
+			round:  st.LastCommitVote.Round,
+			phase:  st.LastCommitVote.Phase,
+			voter:  st.LastCommitVote.VoterID,
+		}
+		b.voterSightings[vk] = st.LastCommitVote.BlockDigest
+	}
+	return nil
+}
+
+// FlushState atomically writes current BFT safety state to disk during clean shutdown.
+func (b *bftState) FlushState() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_ = b.persistStateLocked()
+}
+
+func (b *bftState) persistStateLocked() error {
+	if b.statePath == "" {
+		return nil
+	}
+	st := bftPersistState{
+		LastSignedHeight: b.lastSignedHeight,
+		LastSignedRound:  b.lastSignedRound,
+		LastSignedPhase:  b.lastSignedPhase,
+		LastSignedDigest: b.lastSignedDigest,
+	}
+	if b.lastCommitVote != nil && b.lastCommitVote.Height > b.trackedHeight {
+		st.LastCommitVote = b.lastCommitVote
+	}
+	var bestLockH uint64
+	for h, dig := range b.lockedDigest {
+		if h > b.trackedHeight && h >= bestLockH {
+			bestLockH = h
+			st.LockedHeight = h
+			st.LockedRound = b.lockedRound[h]
+			st.LockedDigest = dig
+			st.LockedBlock = b.lockedBlock[h]
+			st.LockedPolkaQC = b.polkaQCByDigest[dig]
+		}
+	}
+	var bestCommitH uint64
+	for h, r := range b.committedRound {
+		if h > b.trackedHeight && h >= bestCommitH {
+			bestCommitH = h
+			st.CommittedHeight = h
+			st.CommittedRound = r
+		}
+	}
+	raw, err := json.Marshal(&st)
+	if err != nil {
+		return err
+	}
+	tmp := b.statePath + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, b.statePath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func votePhaseRank(phase uint8) uint8 {
+	switch phase {
+	case zkpool.VotePhasePrevote:
+		return 1
+	case zkpool.VotePhaseCommit:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// canSignLocked enforces monotonic BFT vote safety across restarts.
+// It permits exact replay of the last persisted Commit vote for liveness when digest matches.
+func (b *bftState) canSignLocked(height, round uint64, phase uint8, digest pqcrypto.Hash) (bool, *zkpool.ZKVote) {
+	if height < b.lastSignedHeight {
+		return false, nil
+	}
+	if height == b.lastSignedHeight {
+		if round < b.lastSignedRound {
+			return false, nil
+		}
+		if round == b.lastSignedRound {
+			newRank := votePhaseRank(phase)
+			lastRank := votePhaseRank(b.lastSignedPhase)
+			if newRank < lastRank {
+				return false, nil
+			}
+			if newRank == lastRank {
+				if digest == b.lastSignedDigest &&
+					phase == zkpool.VotePhaseCommit &&
+					b.lastCommitVote != nil &&
+					b.lastCommitVote.Height == height &&
+					b.lastCommitVote.Round == round {
+					return true, b.lastCommitVote
+				}
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// signVoteLocked signs an ML-DSA-65 vote only after verifying high-watermark safety and
+// persists the updated BFT safety state atomically before returning the signature.
+func (b *bftState) signVoteLocked(id *pqcrypto.Identity, height, round uint64, phase uint8, digest pqcrypto.Hash) (*zkpool.ZKVote, error) {
+	allowed, replay := b.canSignLocked(height, round, phase, digest)
+	if !allowed {
+		return nil, nil
+	}
+	if replay != nil {
+		return replay, nil
+	}
+	v, err := zkpool.SignZKPhaseVote(id, height, round, phase, digest)
+	if err != nil {
+		return nil, err
+	}
+	prevH, prevR, prevP, prevD, prevCV := b.lastSignedHeight, b.lastSignedRound, b.lastSignedPhase, b.lastSignedDigest, b.lastCommitVote
+	b.lastSignedHeight = height
+	b.lastSignedRound = round
+	b.lastSignedPhase = phase
+	b.lastSignedDigest = digest
+	if phase == zkpool.VotePhaseCommit {
+		b.lastCommitVote = v
+	}
+	if err := b.persistStateLocked(); err != nil {
+		b.lastSignedHeight, b.lastSignedRound, b.lastSignedPhase, b.lastSignedDigest, b.lastCommitVote = prevH, prevR, prevP, prevD, prevCV
+		return nil, err
+	}
+	return v, nil
 }
 
 func (d *Daemon) bftLoop(ctx context.Context) {
@@ -362,34 +583,41 @@ func (d *Daemon) bftTick() {
 	leader := d.bft.leaderFor(nextHeight, round)
 	key := heightRoundKey{height: nextHeight, round: round}
 
-	// If locked on a Polka block from an EARLIER round (lockedBlk.Round < round, e.g. previous
-	// leader crashed right after forming a Polka), re-gossip the locked block + compact PolkaQC +
-	// our commit so peers converge during view change without spamming normal Round-0 blocks.
-	if lockedBlk := d.bft.lockedBlock[nextHeight]; lockedBlk != nil && lockedBlk.Round < round && !d.bft.proposed[key] {
-		d.bft.proposed[key] = true
-		ld := lockedBlk.HeaderDigest()
-		polkaQC := d.bft.polkaQCByDigest[ld]
-		if polkaQC == nil && len(d.bft.prevotesByDigest[ld]) > 0 {
-			pv := make([]*zkpool.ZKVote, 0, len(d.bft.prevotesByDigest[ld]))
-			for _, v := range d.bft.prevotesByDigest[ld] {
-				pv = append(pv, v)
+	// If locked on a Polka block (either from an earlier round, or recovered across restart),
+	// NEVER propose a conflicting candidate at nextHeight; re-gossip the locked block + PolkaQC + commit.
+	if lockedBlk := d.bft.lockedBlock[nextHeight]; lockedBlk != nil {
+		if (lockedBlk.Round < round || (lockedBlk.Round == round && d.bft.restartedLock)) && !d.bft.proposed[key] {
+			d.bft.proposed[key] = true
+			ld := lockedBlk.HeaderDigest()
+			polkaQC := d.bft.polkaQCByDigest[ld]
+			if polkaQC == nil && len(d.bft.prevotesByDigest[ld]) > 0 {
+				pv := make([]*zkpool.ZKVote, 0, len(d.bft.prevotesByDigest[ld]))
+				for _, v := range d.bft.prevotesByDigest[ld] {
+					pv = append(pv, v)
+				}
+				polkaQC = zkpool.BuildZKQuorumCert(lockedBlk.Height, lockedBlk.Round, zkpool.VotePhasePrevote, ld, pv)
+				d.bft.polkaQCByDigest[ld] = polkaQC
 			}
-			polkaQC = zkpool.BuildZKQuorumCert(lockedBlk.Height, lockedBlk.Round, zkpool.VotePhasePrevote, ld, pv)
-			d.bft.polkaQCByDigest[ld] = polkaQC
-		}
-		commitVotes := make([]*zkpool.ZKVote, 0, len(d.bft.commitsByDigest[ld]))
-		for _, v := range d.bft.commitsByDigest[ld] {
-			commitVotes = append(commitVotes, v)
+			commitVotes := make([]*zkpool.ZKVote, 0, len(d.bft.commitsByDigest[ld]))
+			for _, v := range d.bft.commitsByDigest[ld] {
+				commitVotes = append(commitVotes, v)
+			}
+			d.bft.mu.Unlock()
+
+			_ = d.net.BroadcastZKProposal(lockedBlk)
+			if polkaQC != nil {
+				d.broadcastLinearQC(polkaQC, true)
+			}
+			for _, v := range commitVotes {
+				_ = d.net.BroadcastZKVote(v)
+			}
+			return
 		}
 		d.bft.mu.Unlock()
-
-		_ = d.net.BroadcastZKProposal(lockedBlk)
-		if polkaQC != nil {
-			d.broadcastLinearQC(polkaQC, true)
-		}
-		for _, v := range commitVotes {
-			_ = d.net.BroadcastZKVote(v)
-		}
+		return
+	}
+	if _, hasLock := d.bft.lockedDigest[nextHeight]; hasLock {
+		d.bft.mu.Unlock()
 		return
 	}
 
@@ -411,29 +639,37 @@ func (d *Daemon) bftTick() {
 		return
 	}
 	hd := cand.HeaderDigest()
-	log.Printf("[pqpayd] BFT proposing Block #%d (round=%d, leader=%s, txs=%d, root=%s)",
-		cand.Height, cand.Round, d.bft.selfID.Short(), len(cand.Txs), cand.NewRoot.Short())
 
-	prevote, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhasePrevote, hd)
-	if err != nil {
-		log.Printf("[pqpayd] BFT self-prevote error: %v", err)
-		return
-	}
-
+	var prevote *zkpool.ZKVote
 	var polkaQC *zkpool.ZKQuorumCert
 	var myCommit *zkpool.ZKVote
 	var finalized *zkpool.ZKBlock
 	var roundLeader pqcrypto.Hash
 	d.bft.mu.Lock()
-	d.bft.candidates[hd] = cand
 	if locked, hasLock := d.bft.lockedDigest[cand.Height]; !hasLock || locked == hd {
 		if _, already := d.bft.prevotedRound[key]; !already {
+			var serr error
+			prevote, serr = d.bft.signVoteLocked(d.identity, cand.Height, cand.Round, zkpool.VotePhasePrevote, hd)
+			if serr != nil || prevote == nil {
+				d.bft.mu.Unlock()
+				if serr != nil {
+					log.Printf("[pqpayd] BFT self-prevote error: %v", serr)
+				}
+				return
+			}
 			d.bft.prevotedRound[key] = hd
+			d.bft.candidates[hd] = cand
 			d.recordVoteLocked(prevote)
 		}
+	} else {
+		d.bft.mu.Unlock()
+		return
 	}
 	polkaQC, myCommit, finalized, roundLeader = d.advanceConsensusLocked(hd)
 	d.bft.mu.Unlock()
+
+	log.Printf("[pqpayd] BFT proposing Block #%d (round=%d, leader=%s, txs=%d, root=%s)",
+		cand.Height, cand.Round, d.bft.selfID.Short(), len(cand.Txs), cand.NewRoot.Short())
 
 	_ = d.net.BroadcastZKProposal(cand)
 	// Phase 10.1 HotStuff O(N): leader keeps its own self-prevote locally (it will bundle it inside
@@ -535,7 +771,7 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 		locked, hasLock := d.bft.lockedDigest[b.Height]
 		if !hasLock || locked == hd {
 			if _, ok := d.bft.prevotedRound[key]; !ok {
-				if v, err := zkpool.SignZKPhaseVote(d.identity, b.Height, b.Round, zkpool.VotePhasePrevote, hd); err == nil {
+				if v, err := d.bft.signVoteLocked(d.identity, b.Height, b.Round, zkpool.VotePhasePrevote, hd); err == nil && v != nil {
 					d.bft.prevotedRound[key] = hd
 					d.recordVoteLocked(v)
 					myPrevote = v
@@ -703,11 +939,21 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (emitPolkaQC *zkpo
 			d.bft.lockedRound[cand.Height] = cand.Round
 			d.bft.lockedBlock[cand.Height] = cand
 			if d.bft.selfInRoster {
-				if cv, err := zkpool.SignZKPhaseVote(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil {
+				if allowed, _ := d.bft.canSignLocked(cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); allowed {
 					d.bft.committedRound[cand.Height] = cand.Round
-					d.recordVoteLocked(cv)
-					myCommit = cv
+					if cv, err := d.bft.signVoteLocked(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil && cv != nil {
+						d.recordVoteLocked(cv)
+						myCommit = cv
+					} else if err != nil {
+						if committed {
+							d.bft.committedRound[cand.Height] = prevRound
+						} else {
+							delete(d.bft.committedRound, cand.Height)
+						}
+					}
 				}
+			} else {
+				_ = d.bft.persistStateLocked()
 			}
 		}
 	}

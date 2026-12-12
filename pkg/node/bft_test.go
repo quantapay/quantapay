@@ -435,3 +435,127 @@ func TestEventDrivenFastPathBFTAndCompactBlocks(t *testing.T) {
 	t.Logf("Event-driven Fast-Path BFT confirmed 128-bit zk-STARK payment in %v (idle=%v) | compact_sent=%d | binary_recv=%d",
 		latency.Round(time.Millisecond), idleInterval, totalCompactSent, totalBinaryRecv)
 }
+
+func TestBFTPersistentStatePreventsRestartDoubleSign(t *testing.T) {
+	id1, _ := pqcrypto.GenerateIdentity()
+	id2, _ := pqcrypto.GenerateIdentity()
+	id3, _ := pqcrypto.GenerateIdentity()
+	valIDs := []string{
+		consensus.ValidatorID(id1).Hex(),
+		consensus.ValidatorID(id2).Hex(),
+		consensus.ValidatorID(id3).Hex(),
+	}
+	dir := t.TempDir()
+
+	d, err := Start(Config{
+		DataDir:       dir,
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    valIDs,
+		BlockInterval: 10 * time.Second,
+		Policy:        monetary.DevnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start d: %v", err)
+	}
+	d.identity = id2
+	d.bft.mu.Lock()
+	d.bft.selfID = consensus.ValidatorID(id2)
+	d.bft.selfInRoster = true
+	d.bft.mu.Unlock()
+
+	w1 := zkpool.NewZKWallet(id1)
+	w3 := zkpool.NewZKWallet(id3)
+	cand0, err := d.pool.BuildCandidateBlock(id1, w1.Address(), nil, 0)
+	if err != nil {
+		d.Stop()
+		t.Fatalf("build cand0: %v", err)
+	}
+	hd0 := cand0.HeaderDigest()
+
+	pv1r0, _ := zkpool.SignZKPhaseVote(id1, cand0.Height, 0, zkpool.VotePhasePrevote, hd0)
+	pv2r0, _ := zkpool.SignZKPhaseVote(id2, cand0.Height, 0, zkpool.VotePhasePrevote, hd0)
+	d.bft.mu.Lock()
+	d.bft.candidates[hd0] = cand0
+	d.recordVoteLocked(pv1r0)
+	d.recordVoteLocked(pv2r0)
+	_, c0, fin0, _ := d.advanceConsensusLocked(hd0)
+	d.bft.mu.Unlock()
+	if c0 == nil || fin0 != nil {
+		d.Stop()
+		t.Fatalf("expected commit at r=0 without finalizing: c0=%v fin0=%v", c0 != nil, fin0 != nil)
+	}
+	// Stop BEFORE block #1 is finalized on disk -> simulates simultaneous node reboot across block boundary.
+	d.Stop()
+
+	dReboot, err := Start(Config{
+		DataDir:       dir,
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    valIDs,
+		BlockInterval: 10 * time.Second,
+		Policy:        monetary.DevnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("restart dReboot: %v", err)
+	}
+	defer dReboot.Stop()
+	dReboot.identity = id2
+	dReboot.bft.mu.Lock()
+	dReboot.bft.selfID = consensus.ValidatorID(id2)
+	dReboot.bft.selfInRoster = true
+
+	if dReboot.bft.lockedDigest[1] != hd0 || dReboot.bft.lockedBlock[1] == nil || dReboot.bft.committedRound[1] != 0 {
+		dReboot.bft.mu.Unlock()
+		t.Fatalf("failed to restore BFT lock/commit state across restart: lock=%s blk=%v commR=%d",
+			dReboot.bft.lockedDigest[1].Short(), dReboot.bft.lockedBlock[1] != nil, dReboot.bft.committedRound[1])
+	}
+
+	candAlt, err := dReboot.pool.BuildCandidateBlock(id3, w3.Address(), nil, 0)
+	if err != nil {
+		dReboot.bft.mu.Unlock()
+		t.Fatalf("build candAlt: %v", err)
+	}
+	hdAlt := candAlt.HeaderDigest()
+	if hdAlt == hd0 {
+		dReboot.bft.mu.Unlock()
+		t.Fatalf("expected distinct conflicting digest")
+	}
+	if v, err := dReboot.bft.signVoteLocked(id2, 1, 0, zkpool.VotePhasePrevote, hdAlt); err != nil || v != nil {
+		dReboot.bft.mu.Unlock()
+		t.Fatalf("SECURITY FAILURE: double-prevoted at (h=1,r=0) after restart (v=%v err=%v)", v != nil, err)
+	}
+	if v, err := dReboot.bft.signVoteLocked(id2, 1, 0, zkpool.VotePhaseCommit, hdAlt); err != nil || v != nil {
+		dReboot.bft.mu.Unlock()
+		t.Fatalf("SECURITY FAILURE: double-committed at (h=1,r=0) after restart (v=%v err=%v)", v != nil, err)
+	}
+	dReboot.bft.mu.Unlock()
+
+	// Higher-round Polka (r=2) for cand2 MUST still cleanly unlock and finalize!
+	cand2, err := dReboot.pool.BuildCandidateBlock(id3, w3.Address(), nil, 2)
+	if err != nil {
+		t.Fatalf("build cand2: %v", err)
+	}
+	hd2 := cand2.HeaderDigest()
+	pv1r2, _ := zkpool.SignZKPhaseVote(id1, cand2.Height, 2, zkpool.VotePhasePrevote, hd2)
+	pv3r2, _ := zkpool.SignZKPhaseVote(id3, cand2.Height, 2, zkpool.VotePhasePrevote, hd2)
+	cm3r2, _ := zkpool.SignZKPhaseVote(id3, cand2.Height, 2, zkpool.VotePhaseCommit, hd2)
+	dReboot.bft.mu.Lock()
+	dReboot.bft.candidates[hd2] = cand2
+	dReboot.recordVoteLocked(pv1r2)
+	dReboot.recordVoteLocked(pv3r2)
+	dReboot.recordVoteLocked(cm3r2)
+	_, c2, fin2, _ := dReboot.advanceConsensusLocked(hd2)
+	weights := make(map[pqcrypto.Hash]uint64, len(dReboot.bft.weights))
+	for k, v := range dReboot.bft.weights {
+		weights[k] = v
+	}
+	dReboot.bft.mu.Unlock()
+
+	if c2 == nil || fin2 == nil {
+		t.Fatalf("expected higher-round Polka unlock at r=2 after restart: c2=%v fin2=%v", c2 != nil, fin2 != nil)
+	}
+	if err := zkpool.VerifyWeightedQuorumCert(fin2, weights); err != nil {
+		t.Fatalf("finalized block failed VerifyWeightedQuorumCert: %v", err)
+	}
+}

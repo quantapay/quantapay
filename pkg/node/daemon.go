@@ -462,6 +462,12 @@ func Start(cfg Config) (*Daemon, error) {
 	// chains with millions of outputs—must bring P2P/RPC/BFT online immediately. Local node
 	// wallet scanning runs lazily on-demand in SendPrivatePayment, CastPrivateVote, and /api/wallet.
 	bft.trackedHeight = pool.Height()
+	if err := bft.AttachStateFile(filepath.Join(cfg.DataDir, "bft_state.json"), pool.Height()); err != nil {
+		_ = stakeReg.CloseDiskStore()
+		_ = dirReg.CloseDiskStore()
+		_ = pool.CloseDiskStore()
+		return nil, fmt.Errorf("attach bft state file: %w", err)
+	}
 	if activeWeights := stakeReg.ActiveWeights(); len(activeWeights) > 0 {
 		// Auto-activate multi-validator BFT from persisted on-chain staking set even if
 		// PQPAY_VALIDATORS was omitted on a joining validator restart (e.g. Danbo).
@@ -1380,6 +1386,9 @@ func (d *Daemon) Stop() {
 		}
 		if d.net != nil {
 			_ = d.net.Close()
+		}
+		if d.bft != nil {
+			d.bft.FlushState()
 		}
 		d.saveCheckpointLocked()
 		if d.staking != nil {

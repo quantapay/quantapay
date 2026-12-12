@@ -54,7 +54,7 @@ jobs:
           ls -lh /tmp/quantapay-wallet.wasm
 
       - name: Run full race-checked test suite
-        run: go test -race -count=1 ./...
+        run: GOMAXPROCS=2 go test -p 2 -race -count=1 ./...
 
   build-matrix:
     name: Static Cross-Build (${{ matrix.goarch }})
