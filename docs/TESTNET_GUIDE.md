@@ -1,0 +1,192 @@
+# QuantaPay (`QTP`) Public Research Testnet Guide & Test Cases
+
+**Active Release:** `v0.23.2-testnet` · **Chain ID:** `quantapay-testnet-1` · **Consensus:** HotStuff Linear O(N) ML-DSA-65 BFT (4 Sovereign Validators · 3/4 QC)
+
+> **Important Notice:** QuantaPay is an open research testnet. Testnet `QTP` tokens carry **zero monetary value**, are not offered for sale, and ledger state may be reset prior to mainnet launch. Never reuse mainnet or real-money passphrases or seeds.
+
+---
+
+## Live Public Endpoints & Seeds
+
+| Resource | URL / Endpoint | Purpose |
+| :--- | :--- | :--- |
+| Website & Docs | `https://quantapay.org` | Overview, Technical Whitepaper, Blueprint, Wallet & Testnet Guides |
+| Web Wallet (WASM) | `https://wallet.quantapay.org` | Zero-custody client-side Goldilocks zk-STARK v4 wallet + Swap Orderbook UI |
+| Live Explorer & RPC | `https://explorer.quantapay.org` | Block explorer, live telemetry (`/api/status`), validators (`/api/validators`), and faucet |
+| Seed 1 (Northern Europe · Sweden) | `seed1.quantapay.org:9000` | Rotating BFT Validator · PQ TLS 1.3 (`X25519MLKEM768`) |
+| Seed 2 (Eastern Europe · Romania) | `seed2.quantapay.org:9000` | Rotating BFT Validator · PQ TLS 1.3 (`X25519MLKEM768`) |
+| Seed 3 (Southeast Asia · Singapore) | `seed3.quantapay.org:9000` | Cross-Region Rotating BFT Validator · PQ TLS 1.3 (`X25519MLKEM768`) |
+| Seed 4 (Tor Hidden Service) | `.onion` (`PQPAY_TOR_ALL=true`) | Zero-inbound-port 4th BFT Validator |
+
+---
+
+## Track 1 — Zero-Custody Wallet & Privacy UX (2–5 min)
+
+Designed for general testers and wallet users. Requires only a modern browser.
+
+### TC-1.1 Create & Unlock Zero-Custody WASM Wallet
+1. Open [https://wallet.quantapay.org](https://wallet.quantapay.org) and confirm the status indicator reaches **`PQ-WASM Ready`**.
+2. Create a new wallet (optionally protected by AES-256-GCM with 310,000 PBKDF2 iterations + 15-minute auto-lock, or leave passphrase blank for RAM-only ephemeral testing).
+3. Copy your `qtpzk1...` stealth address and 24-word mnemonic phrase.
+
+### TC-1.2 Faucet Claim & Local Shielded Note Sync
+1. Claim testnet funds via the Web Wallet faucet button or CLI:
+   ```bash
+   pqpay faucet --address=qtpzk1... --rpc=https://explorer.quantapay.org
+   ```
+   *(Testnet faucet grants `10 QTP` per request with a 1-hour cooldown.)*
+2. Click **Sync Shielded Notes** in the Web Wallet (or run `pqpay wallet balance --file=my-wallet.json --rpc=https://explorer.quantapay.org`).
+3. Confirm the local `ML-KEM-1024` + 1-byte `ViewTag` scan decrypts the incoming `10 QTP` note and updates your shielded balance.
+
+### TC-1.3 Private Shielded Transfer (Browser WASM zk-STARK v4) & Selective Receipt
+1. Create a second wallet (or use a peer's `qtpzk1...` address).
+2. Send a private shielded transaction (e.g., `1.5 QTP` + encrypted memo). Confirm the Goldilocks zk-STARK v4 proof generates client-side in WebAssembly (~1s) and finalizes on-chain in ~3s.
+3. Verify that Explorer public blocks show only Poseidon commitments and nullifiers (zero plaintext sender, receiver, or amount).
+4. Export and verify a selective payment receipt:
+   ```bash
+   pqpay proof verify --proof=qtppayproof1... --to=qtpzk1... --rpc=https://explorer.quantapay.org
+   ```
+
+### TC-1.4 Quantum-Safe `2-of-3` GF(256) Shamir Backup & Recovery
+1. Open **Un-losable Recovery (Shamir)** → **Generate Quantum-Safe Recovery Shares** (`2-of-3`) → click **Self-Test Recovery Math**.
+2. Confirm cross-compatibility between browser and CLI:
+   ```bash
+   pqpay wallet split --file=my-wallet.json --threshold=2 --shares=3
+   pqpay wallet recover --file=restored.json "qtpshare1-..." "qtpshare1-..."
+   pqpay wallet address --file=restored.json
+   ```
+3. Verify any 2 shares restore the exact same `qtpzk1...` address, while 1 share reveals 0 bits.
+
+### TC-1.5 Air-Gapped Offline HTML Wallet
+1. Download `quantapay-wallet-offline.html` and `SHA256SUMS.txt` from [GitHub Releases (`v0.23.2-testnet`)](https://github.com/quantapay/quantapay/releases/tag/v0.23.2-testnet).
+2. Verify SHA-256 checksum locally, disconnect network/Wi-Fi, open the HTML file locally, and verify keygen, Shamir split/recover, and note inspection work 100% offline.
+
+---
+
+## Track 2 — Commerce, Recovery Vaults, Subscriptions & Atomic Swaps (5–10 min)
+
+Build `pqpay` from source or download the verified `v0.23.2-testnet` CLI binary to test Layer-1 application primitives against `https://explorer.quantapay.org`:
+
+### TC-2.1 `@handle` & 69-Character `qtp1s...` Directory Pointers
+```bash
+pqpay directory pointer --key=my-wallet.json
+pqpay directory register --key=my-wallet.json --handle=@alice --label="Testnet Alice" --rpc=https://explorer.quantapay.org
+pqpay directory resolve --query=@alice --rpc=https://explorer.quantapay.org
+```
+Confirm SHA3-verified `qtp1s...` pointer and `@handle` resolution work deterministically.
+
+### TC-2.2 Stateless Invoices & Read-Only Viewing Key Scan Server
+```bash
+pqpay wallet viewkey --file=my-wallet.json
+pqpay invoice create --to=qtpzk1... --amount=2.5 --memo="order-101"
+pqpay scan-server --rpc=https://explorer.quantapay.org --listen=127.0.0.1:8090 --view-key=qtpvk1...
+```
+Confirm `pqpay scan-server` syncs incoming shielded outputs using only the read-only `qtpvk1...` viewing key (zero spend keys on server).
+
+### TC-2.3 Timelocked `M-of-N` Social Recovery Vault & Owner Veto
+```bash
+pqpay vault create --file=owner.json --label="Cold-Vault" --guardians=<pk1>,<pk2>,<pk3> --threshold=2 --delay=6 --rpc=https://explorer.quantapay.org
+pqpay vault approve --file=guardian1.json --vault=<id> --new-owner-pk=<hex> --new-owner-addr=qtpzk1... --rpc=https://explorer.quantapay.org
+pqpay vault cancel --file=owner.json --vault=<id> --initiated-height=<h> --rpc=https://explorer.quantapay.org
+```
+Test both happy-path threshold execution after `--delay` blocks and the Owner Veto path (`cancel`) halting a recovery attempt before timelock expiry.
+
+### TC-2.4 Native Zero-Custody L1 Subscriptions
+```bash
+pqpay sub list --rpc=https://explorer.quantapay.org
+```
+Test creating, pulling, topping up, and 1-click canceling an L1 subscription (`pqpay sub create|pull|topup|cancel`), verifying zero-debt grace periods when balance is insufficient.
+
+### TC-2.5 Cross-Chain HTLC Atomic Swaps & Signed P2P Orderbook
+```bash
+pqpay swap secret
+pqpay swap offers --rpc=https://explorer.quantapay.org
+pqpay swap list --rpc=https://explorer.quantapay.org
+```
+Test posting/taking ML-DSA-87 signed offers on `wallet.quantapay.org` or CLI (`pqpay swap post|take|create|claim|refund`) and verify Monero 2-of-2 split-key (`xmr-keygen` / `xmr-address` / `xmr-combine`) and Bitcoin/Zcash P2WSH/P2SH script generation.
+
+---
+
+## Track 3 — Node & Validator Operators (10–15 min)
+
+Requirements: Linux `amd64` or `arm64`, ~2 GB RAM recommended (or `GOMEMLIMIT=1050MiB GOGC=50` on compact 1.5 GB VMs), TCP `9000` outbound (and inbound `9000` for public peers, or `--tor` for Tor-only zero-inbound validators).
+
+### TC-3.1 Verify Release Checksums (Zero `curl | bash`)
+Download `pqpay-linux-amd64` (or `arm64`), `pqpayd-linux-amd64`, `pqpay-visor-linux-amd64`, and `SHA256SUMS.txt` from [v0.23.2-testnet](https://github.com/quantapay/quantapay/releases/tag/v0.23.2-testnet):
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+### TC-3.2 Safe Zero-Touch Bootstrap (Sync-Only & Tor-Only Modes)
+```bash
+# Clearnet / standard node:
+sudo pqpay init-validator --network testnet --moniker my-validator --reward-addr qtpzk1... --apply
+
+# OR Tor-only hidden validator (zero inbound ports, requires local Tor SOCKS5 127.0.0.1:9050):
+sudo pqpay init-validator --network testnet --moniker my-tor-val --reward-addr qtpzk1... --tor --apply
+```
+Note: If running a Tor-only validator (`PQPAY_TOR_ALL=true`), configure `SocksPort 127.0.0.1:9050 IsolateDestAddr IsolateDestPort` in `/etc/tor/torrc` so P2P streams do not share a single stalled circuit.
+
+### TC-3.3 Verify P2P Full-State Snapshot Fast-Sync & Security Posture
+```bash
+pqpay init-validator --check --rpc http://127.0.0.1:8080
+curl -s http://127.0.0.1:8080/api/status | grep -E '"(height|node_version|state_root|active_validators)"'
+```
+Confirm `Overall Healthy: true`, `node_version` matches `v0.23.2-testnet`, and `height` + `state_root` match [https://explorer.quantapay.org/api/status](https://explorer.quantapay.org/api/status).
+
+### TC-3.4 Permissionless On-Chain Staking Lifecycle
+Once synced and funded with >= `100 QTP` (testnet bond minimum):
+```bash
+pqpay validator list --rpc=https://explorer.quantapay.org
+pqpay validator register --key=/var/lib/pqpay/node.key --moniker=my-validator --stake=100 --reward=qtpzk1... --rpc=https://explorer.quantapay.org
+# Later, to exit cleanly before stopping your node:
+pqpay validator unbond --key=/var/lib/pqpay/node.key --rpc=https://explorer.quantapay.org
+```
+Confirm validator transition (`PENDING` -> `ACTIVE` at epoch boundary -> `UNBONDING` on exit) without interrupting network liveness.
+
+---
+
+## Track 4 — Cryptographers & Red-Team Security Testing (15–30 min)
+
+Independent verification and adversarial testing are strongly encouraged. See [SECURITY_AUDIT_SCOPE.md](../audit/SECURITY_AUDIT_SCOPE.md) for full threat model details.
+
+### TC-4.1 Independent Pure-Python STARK v4 & 21M Supply Audit
+```bash
+git clone https://github.com/quantapay/quantapay.git && cd quantapay
+make audit-verify
+```
+Verifies the Go Goldilocks zk-STARK v4 proofs and 21,000,000 QTP monetary invariants using the independent pure-Python verifier (`audit/verifier_py/verify_stark.py`, Barycentric Lagrange / zero shared code with Go) plus the Go `-race` test suite.
+
+### TC-4.2 Reproducible Build Parity
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o pqpayd-local ./cmd/pqpayd
+sha256sum pqpayd-local
+```
+Compare your locally built binary's SHA-256 against `SHA256SUMS.txt` on the GitHub Release.
+
+### TC-4.3 Local Benchmarks & Adversarial Devnet
+```bash
+GOMAXPROCS=2 go test -race -count=1 ./...
+go run ./cmd/pqpay zkbench --txs=8
+go run ./cmd/pqpay gov
+go run ./cmd/pqpay devnet --validators=5 --txs=15
+```
+
+### Explicit Red-Team Attack Targets
+| Target Area | What to Attempt to Break |
+| :--- | :--- |
+| **Shielded Conservation & Replay** | Double-spending a nullifier, overflowing uint64 amounts, or spending uncommitted notes |
+| **Goldilocks STARK v4 / `BlockAggAIR` / `VoteAIR`** | Submitting forged/truncated FRI proofs, low-query proofs, or out-of-field witnesses |
+| **Constitutional & Epoch Monetary Locks** | Exceeding `21,000,000 QTP` cap, tampering with validator/founder epoch payout amounts, or passing inflation governance proposals |
+| **BFT Consensus & P2P DoS Guard** | Double-voting (`SlashEquivocation` 50% slash), forged `PQ TLS 1.3` / `ML-DSA-87` handshakes, snapshot corruption, or P2P flood attacks |
+| **Web Wallet CSP & Client Isolation** | Bypassing strict `Content-Security-Policy` headers on `wallet.quantapay.org` or leaking spend keys over RPC |
+
+---
+
+## Where to Report Results & Findings
+
+| Category | Channel | Notes |
+| :--- | :--- | :--- |
+| **Critical Security / Consensus / Crypto Bugs** | **[GitHub Private Security Advisory](https://github.com/quantapay/quantapay/security/advisories/new)** | **Do not open public issues** for exploitable bugs; see [SECURITY.md](../SECURITY.md). |
+| **Reproducible Software Bugs / UI Issues** | **[GitHub Issues](https://github.com/quantapay/quantapay/issues)** | Include release version, commit/OS, reproduction steps, and `/api/status` height. |
+| **Test Reports, Validator Setup & Ideas** | **[GitHub Discussions](https://github.com/quantapay/quantapay/discussions)** | Share which Track/Test Cases passed, WASM proving times, or sync feedback. |
