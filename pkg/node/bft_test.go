@@ -559,3 +559,76 @@ func TestBFTPersistentStatePreventsRestartDoubleSign(t *testing.T) {
 		t.Fatalf("finalized block failed VerifyWeightedQuorumCert: %v", err)
 	}
 }
+
+func TestBFTNoDeadlockWhenHigherRoundPrevotePrecedesLowerRoundPolka(t *testing.T) {
+	id1, _ := pqcrypto.GenerateIdentity()
+	id2, _ := pqcrypto.GenerateIdentity()
+	id3, _ := pqcrypto.GenerateIdentity()
+	valIDs := []string{
+		consensus.ValidatorID(id1).Hex(),
+		consensus.ValidatorID(id2).Hex(),
+		consensus.ValidatorID(id3).Hex(),
+	}
+	d, err := Start(Config{
+		DataDir:       t.TempDir(),
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    valIDs,
+		BlockInterval: 10 * time.Second,
+		Policy:        monetary.DevnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start d: %v", err)
+	}
+	defer d.Stop()
+	d.identity = id2
+	d.bft.mu.Lock()
+	d.bft.selfID = consensus.ValidatorID(id2)
+	d.bft.selfInRoster = true
+	d.bft.mu.Unlock()
+
+	w1 := zkpool.NewZKWallet(id1)
+	w3 := zkpool.NewZKWallet(id3)
+	cand0, err := d.pool.BuildCandidateBlock(id1, w1.Address(), nil, 0)
+	if err != nil {
+		t.Fatalf("build cand0: %v", err)
+	}
+	cand2, err := d.pool.BuildCandidateBlock(id3, w3.Address(), nil, 2)
+	if err != nil {
+		t.Fatalf("build cand2: %v", err)
+	}
+	hd0 := cand0.HeaderDigest()
+	hd2 := cand2.HeaderDigest()
+
+	// 1. Overlapping view-change: d signs Prevote(h=1, r=2, hd2) BEFORE Polka(h=1, r=0, hd0) arrives.
+	d.bft.mu.Lock()
+	pv2r2, err := d.bft.signVoteLocked(id2, 1, 2, zkpool.VotePhasePrevote, hd2)
+	if err != nil || pv2r2 == nil {
+		d.bft.mu.Unlock()
+		t.Fatalf("sign Prevote(r=2): pv=%v err=%v", pv2r2 != nil, err)
+	}
+	d.bft.mu.Unlock()
+
+	// 2. Polka(h=1, r=0, hd0) + Commit(id1, r=0, hd0) arrive. d MUST still Commit(r=0, hd0) and finalize cand0!
+	pv1r0, _ := zkpool.SignZKPhaseVote(id1, cand0.Height, 0, zkpool.VotePhasePrevote, hd0)
+	pv2r0, _ := zkpool.SignZKPhaseVote(id2, cand0.Height, 0, zkpool.VotePhasePrevote, hd0)
+	cm1r0, _ := zkpool.SignZKPhaseVote(id1, cand0.Height, 0, zkpool.VotePhaseCommit, hd0)
+	d.bft.mu.Lock()
+	d.bft.candidates[hd0] = cand0
+	d.recordVoteLocked(pv1r0)
+	d.recordVoteLocked(pv2r0)
+	d.recordVoteLocked(cm1r0)
+	_, c0, fin0, _ := d.advanceConsensusLocked(hd0)
+	weights := make(map[pqcrypto.Hash]uint64, len(d.bft.weights))
+	for k, v := range d.bft.weights {
+		weights[k] = v
+	}
+	d.bft.mu.Unlock()
+
+	if c0 == nil || fin0 == nil {
+		t.Fatalf("DEADLOCK: higher-round Prevote blocked Commit on valid Polka(r=0): c0=%v fin0=%v", c0 != nil, fin0 != nil)
+	}
+	if err := zkpool.VerifyWeightedQuorumCert(fin0, weights); err != nil {
+		t.Fatalf("finalized block failed VerifyWeightedQuorumCert: %v", err)
+	}
+}

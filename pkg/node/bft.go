@@ -19,19 +19,30 @@ import (
 	"pqpay/pkg/zkpool"
 )
 
+type heightRoundPhaseKey struct {
+	height uint64
+	round  uint64
+	phase  uint8
+}
+
+type bftSignedVoteRecord struct {
+	Height uint64        `json:"height"`
+	Round  uint64        `json:"round"`
+	Phase  uint8         `json:"phase"`
+	Digest pqcrypto.Hash `json:"digest"`
+}
+
 type bftPersistState struct {
-	LastSignedHeight uint64               `json:"last_signed_height"`
-	LastSignedRound  uint64               `json:"last_signed_round"`
-	LastSignedPhase  uint8                `json:"last_signed_phase"`
-	LastSignedDigest pqcrypto.Hash        `json:"last_signed_digest"`
-	LockedHeight     uint64               `json:"locked_height,omitempty"`
-	LockedRound      uint64               `json:"locked_round,omitempty"`
-	LockedDigest     pqcrypto.Hash        `json:"locked_digest,omitempty"`
-	LockedBlock      *zkpool.ZKBlock      `json:"locked_block,omitempty"`
-	LockedPolkaQC    *zkpool.ZKQuorumCert `json:"locked_polka_qc,omitempty"`
-	CommittedHeight  uint64               `json:"committed_height,omitempty"`
-	CommittedRound   uint64               `json:"committed_round,omitempty"`
-	LastCommitVote   *zkpool.ZKVote       `json:"last_commit_vote,omitempty"`
+	FinalizedHeight uint64                `json:"finalized_height"`
+	SignedVotes     []bftSignedVoteRecord `json:"signed_votes,omitempty"`
+	LockedHeight    uint64                `json:"locked_height,omitempty"`
+	LockedRound     uint64                `json:"locked_round,omitempty"`
+	LockedDigest    pqcrypto.Hash         `json:"locked_digest,omitempty"`
+	LockedBlock     *zkpool.ZKBlock       `json:"locked_block,omitempty"`
+	LockedPolkaQC   *zkpool.ZKQuorumCert  `json:"locked_polka_qc,omitempty"`
+	CommittedHeight uint64                `json:"committed_height,omitempty"`
+	CommittedRound  uint64                `json:"committed_round,omitempty"`
+	LastCommitVote  *zkpool.ZKVote        `json:"last_commit_vote,omitempty"`
 }
 
 type heightRoundKey struct {
@@ -77,15 +88,13 @@ type bftState struct {
 	candidates       map[pqcrypto.Hash]*zkpool.ZKBlock
 	prevotesByDigest map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
 	commitsByDigest  map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote
-	polkaQCByDigest  map[pqcrypto.Hash]*zkpool.ZKQuorumCert // Phase 10.1 HotStuff O(N) aggregated PolkaQCs
-	equivocations    uint64
-	statePath        string
-	lastSignedHeight uint64
-	lastSignedRound  uint64
-	lastSignedPhase  uint8
-	lastSignedDigest pqcrypto.Hash
-	lastCommitVote   *zkpool.ZKVote
-	restartedLock    bool
+	polkaQCByDigest map[pqcrypto.Hash]*zkpool.ZKQuorumCert // Phase 10.1 HotStuff O(N) aggregated PolkaQCs
+	equivocations   uint64
+	statePath       string
+	finalizedFloor  uint64
+	signedVotes     map[heightRoundPhaseKey]pqcrypto.Hash
+	lastCommitVote  *zkpool.ZKVote
+	restartedLock   bool
 }
 
 func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, error) {
@@ -106,6 +115,7 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 		prevotesByDigest: make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
 		commitsByDigest:  make(map[pqcrypto.Hash]map[pqcrypto.Hash]*zkpool.ZKVote),
 		polkaQCByDigest:  make(map[pqcrypto.Hash]*zkpool.ZKQuorumCert),
+		signedVotes:      make(map[heightRoundPhaseKey]pqcrypto.Hash),
 	}
 	for _, s := range raw {
 		trimmed := strings.TrimSpace(strings.ToLower(s))
@@ -261,10 +271,18 @@ func (b *bftState) stakeOfVotesLocked(votes map[pqcrypto.Hash]*zkpool.ZKVote) ui
 
 func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 	b.trackedHeight = committedHeight
+	if committedHeight > b.finalizedFloor {
+		b.finalizedFloor = committedHeight
+	}
 	b.heightEnteredAt = time.Now()
 	b.restartedLock = false
 	if b.lastCommitVote != nil && b.lastCommitVote.Height <= committedHeight {
 		b.lastCommitVote = nil
+	}
+	for k := range b.signedVotes {
+		if k.height <= committedHeight {
+			delete(b.signedVotes, k)
+		}
 	}
 	for k := range b.proposed {
 		if k.height <= committedHeight {
@@ -341,10 +359,17 @@ func (b *bftState) AttachStateFile(path string, restoredHeight uint64) error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("decode bft state %s: %w", path, err)
 	}
-	b.lastSignedHeight = st.LastSignedHeight
-	b.lastSignedRound = st.LastSignedRound
-	b.lastSignedPhase = st.LastSignedPhase
-	b.lastSignedDigest = st.LastSignedDigest
+	if st.FinalizedHeight > b.finalizedFloor {
+		b.finalizedFloor = st.FinalizedHeight
+	}
+	if restoredHeight > b.finalizedFloor {
+		b.finalizedFloor = restoredHeight
+	}
+	for _, sv := range st.SignedVotes {
+		if sv.Height > restoredHeight {
+			b.signedVotes[heightRoundPhaseKey{height: sv.Height, round: sv.Round, phase: sv.Phase}] = sv.Digest
+		}
+	}
 	if st.LockedHeight > restoredHeight && !st.LockedDigest.IsZero() {
 		b.lockedDigest[st.LockedHeight] = st.LockedDigest
 		b.lockedRound[st.LockedHeight] = st.LockedRound
@@ -388,11 +413,33 @@ func (b *bftState) persistStateLocked() error {
 	if b.statePath == "" {
 		return nil
 	}
+	floor := b.trackedHeight
+	if b.finalizedFloor > floor {
+		floor = b.finalizedFloor
+	}
+	var signed []bftSignedVoteRecord
+	for k, dig := range b.signedVotes {
+		if k.height > b.trackedHeight {
+			signed = append(signed, bftSignedVoteRecord{
+				Height: k.height,
+				Round:  k.round,
+				Phase:  k.phase,
+				Digest: dig,
+			})
+		}
+	}
+	sort.Slice(signed, func(i, j int) bool {
+		if signed[i].Height != signed[j].Height {
+			return signed[i].Height < signed[j].Height
+		}
+		if signed[i].Round != signed[j].Round {
+			return signed[i].Round < signed[j].Round
+		}
+		return signed[i].Phase < signed[j].Phase
+	})
 	st := bftPersistState{
-		LastSignedHeight: b.lastSignedHeight,
-		LastSignedRound:  b.lastSignedRound,
-		LastSignedPhase:  b.lastSignedPhase,
-		LastSignedDigest: b.lastSignedDigest,
+		FinalizedHeight: floor,
+		SignedVotes:     signed,
 	}
 	if b.lastCommitVote != nil && b.lastCommitVote.Height > b.trackedHeight {
 		st.LastCommitVote = b.lastCommitVote
@@ -446,49 +493,51 @@ func (b *bftState) persistStateLocked() error {
 	return nil
 }
 
-func votePhaseRank(phase uint8) uint8 {
-	switch phase {
-	case zkpool.VotePhasePrevote:
-		return 1
-	case zkpool.VotePhaseCommit:
-		return 2
-	default:
-		return 0
-	}
-}
-
-// canSignLocked enforces monotonic BFT vote safety across restarts.
+// canSignLocked enforces per-(height, round, phase) anti-equivocation safety across restarts
+// and Polka lock/commit rules without deadlocking when overlapping rounds occur after reboot.
 // It permits exact replay of the last persisted Commit vote for liveness when digest matches.
 func (b *bftState) canSignLocked(height, round uint64, phase uint8, digest pqcrypto.Hash) (bool, *zkpool.ZKVote) {
-	if height < b.lastSignedHeight {
+	if height <= b.trackedHeight || height <= b.finalizedFloor {
 		return false, nil
 	}
-	if height == b.lastSignedHeight {
-		if round < b.lastSignedRound {
+	k := heightRoundPhaseKey{height: height, round: round, phase: phase}
+	if prev, exists := b.signedVotes[k]; exists {
+		if prev != digest {
 			return false, nil
 		}
-		if round == b.lastSignedRound {
-			newRank := votePhaseRank(phase)
-			lastRank := votePhaseRank(b.lastSignedPhase)
-			if newRank < lastRank {
+		if phase == zkpool.VotePhaseCommit &&
+			b.lastCommitVote != nil &&
+			b.lastCommitVote.Height == height &&
+			b.lastCommitVote.Round == round &&
+			b.lastCommitVote.BlockDigest == digest {
+			return true, b.lastCommitVote
+		}
+		return false, nil
+	}
+	if phase == zkpool.VotePhasePrevote {
+		if locked, hasLock := b.lockedDigest[height]; hasLock && locked != digest {
+			return false, nil
+		}
+		if commR, hasComm := b.committedRound[height]; hasComm && round <= commR {
+			return false, nil
+		}
+	}
+	if phase == zkpool.VotePhaseCommit {
+		if commR, hasComm := b.committedRound[height]; hasComm {
+			if round < commR {
 				return false, nil
 			}
-			if newRank == lastRank {
-				if digest == b.lastSignedDigest &&
-					phase == zkpool.VotePhaseCommit &&
-					b.lastCommitVote != nil &&
-					b.lastCommitVote.Height == height &&
-					b.lastCommitVote.Round == round {
-					return true, b.lastCommitVote
+			if round == commR {
+				if locked, hasLock := b.lockedDigest[height]; hasLock && locked != digest {
+					return false, nil
 				}
-				return false, nil
 			}
 		}
 	}
 	return true, nil
 }
 
-// signVoteLocked signs an ML-DSA-65 vote only after verifying high-watermark safety and
+// signVoteLocked signs an ML-DSA-65 vote only after verifying per-(height, round, phase) safety and
 // persists the updated BFT safety state atomically before returning the signature.
 func (b *bftState) signVoteLocked(id *pqcrypto.Identity, height, round uint64, phase uint8, digest pqcrypto.Hash) (*zkpool.ZKVote, error) {
 	allowed, replay := b.canSignLocked(height, round, phase, digest)
@@ -502,16 +551,20 @@ func (b *bftState) signVoteLocked(id *pqcrypto.Identity, height, round uint64, p
 	if err != nil {
 		return nil, err
 	}
-	prevH, prevR, prevP, prevD, prevCV := b.lastSignedHeight, b.lastSignedRound, b.lastSignedPhase, b.lastSignedDigest, b.lastCommitVote
-	b.lastSignedHeight = height
-	b.lastSignedRound = round
-	b.lastSignedPhase = phase
-	b.lastSignedDigest = digest
+	k := heightRoundPhaseKey{height: height, round: round, phase: phase}
+	prevDig, hadKey := b.signedVotes[k]
+	prevCV := b.lastCommitVote
+	b.signedVotes[k] = digest
 	if phase == zkpool.VotePhaseCommit {
 		b.lastCommitVote = v
 	}
 	if err := b.persistStateLocked(); err != nil {
-		b.lastSignedHeight, b.lastSignedRound, b.lastSignedPhase, b.lastSignedDigest, b.lastCommitVote = prevH, prevR, prevP, prevD, prevCV
+		if hadKey {
+			b.signedVotes[k] = prevDig
+		} else {
+			delete(b.signedVotes, k)
+		}
+		b.lastCommitVote = prevCV
 		return nil, err
 	}
 	return v, nil
@@ -935,16 +988,28 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (emitPolkaQC *zkpo
 		}
 		prevRound, committed := d.bft.committedRound[cand.Height]
 		if !committed || cand.Round > prevRound {
-			d.bft.lockedDigest[cand.Height] = digest
-			d.bft.lockedRound[cand.Height] = cand.Round
-			d.bft.lockedBlock[cand.Height] = cand
 			if d.bft.selfInRoster {
 				if allowed, _ := d.bft.canSignLocked(cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); allowed {
+					prevLD, hadLD := d.bft.lockedDigest[cand.Height]
+					prevLR := d.bft.lockedRound[cand.Height]
+					prevLB := d.bft.lockedBlock[cand.Height]
+					d.bft.lockedDigest[cand.Height] = digest
+					d.bft.lockedRound[cand.Height] = cand.Round
+					d.bft.lockedBlock[cand.Height] = cand
 					d.bft.committedRound[cand.Height] = cand.Round
 					if cv, err := d.bft.signVoteLocked(d.identity, cand.Height, cand.Round, zkpool.VotePhaseCommit, digest); err == nil && cv != nil {
 						d.recordVoteLocked(cv)
 						myCommit = cv
-					} else if err != nil {
+					} else {
+						if hadLD {
+							d.bft.lockedDigest[cand.Height] = prevLD
+							d.bft.lockedRound[cand.Height] = prevLR
+							d.bft.lockedBlock[cand.Height] = prevLB
+						} else {
+							delete(d.bft.lockedDigest, cand.Height)
+							delete(d.bft.lockedRound, cand.Height)
+							delete(d.bft.lockedBlock, cand.Height)
+						}
 						if committed {
 							d.bft.committedRound[cand.Height] = prevRound
 						} else {
@@ -953,6 +1018,9 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash) (emitPolkaQC *zkpo
 					}
 				}
 			} else {
+				d.bft.lockedDigest[cand.Height] = digest
+				d.bft.lockedRound[cand.Height] = cand.Round
+				d.bft.lockedBlock[cand.Height] = cand
 				_ = d.bft.persistStateLocked()
 			}
 		}
