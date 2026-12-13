@@ -1,0 +1,90 @@
+# QuantaPay Merchant Auto-Hedge POS & Peer-to-Peer Maker Guide
+
+Zero-custody 3-second retail payments for merchants, paired with 24/7 peer-to-peer cross-chain liquidity makers (`USDC`, `EURC`, `USDT`, `LUSD`, `DAI`, `XMR`, `BTC`, `ZEC`, `ETH`).
+
+---
+
+## Part 1: Merchants — 3-Second Checkout & Auto-Hedge Split POS
+
+QuantaPay POS gives brick-and-mortar and online merchants **3-second BFT finality with zero chargeback risk** and zero central processor fees, while protecting against price volatility via non-custodial HTLC atomic settlement.
+
+### 1.1 Quick Setup (Zero Server Required)
+1. Open `https://wallet.quantapay.org` (or install it as a Mobile PWA via **Install App**).
+2. Create or unlock your encrypted local vault (`AES-256-GCM`), open **Overview**, and optionally register:
+   - An on-chain **69-char Short Pointer (`qtp1s...`)** / **`@handle`**, OR
+   - A free **Email-Style Address (`pay@yourdomain.com`)** hosted under `/.well-known/quantapay.json` or DNS TXT (`pqpay directory domain-init`).
+3. Open **Merchant POS** (`POS` tab).
+
+### 1.2 Exact-Out Invoicing & Auto-Hedge Split Ratio
+1. Choose your preferred settlement stablecoin (`USDC`, EU MiCA `EURC`, `USDT`, `LUSD`, or `DAI`) and enter your fiat price (`USD / EUR`).
+2. Click **Exact-Out 60s Quote** to lock a ceiling-rounded `QTP` charge amount with zero short-change risk.
+3. Choose your **Auto-Hedge Split Policy** (`0% Keep QTP`, `50/50`, `80% Hedge / 20% Keep QTP` default, or `100% Stable`):
+   - **Auto-reserve enabled**: As soon as the customer's zk-STARK payment achieves 3s BFT finality, the POS automatically reserves the hedge portion against the best live `BUY_QTP` peer-to-peer maker (encrypted swap secret stored locally in your vault).
+   - **Manual 1-click settle**: Or click **Settle X QTP (80%) to USDC ->** right after checkout.
+4. At shift close, click **Export Shift CSV** in **Shift POS Sales History** to download a clean CSV (`time, order_ref, received_qtp, hedge_pct, hedge_qtp, keep_qtp, hedge_asset, hedge_status, block_height, finality`) for bookkeeping, and pair it with `pqpay wallet tax-export` using your read-only `qtpvk1...` viewing key.
+
+---
+
+## Part 2: Independent P2P Liquidity Makers (`pqpay swap maker`)
+
+Anyone with a wallet and liquidity can earn bid/ask spreads 24/7 by running `pqpay swap maker` from a home machine or VPS — with zero centralized exchange API keys and zero custodial pooling.
+
+### 2.1 One-Command Two-Sided Auto-Renewing Maker
+```bash
+# Quote BOTH SELL_QTP (+0.50% ask) and BUY_QTP (-0.50% bid) around $1.00 USDC,
+# auto-renewing offers 60 blocks before expiry and canceling cleanly on Ctrl-C:
+pqpay swap maker \
+  --file=maker.json \
+  --side=BOTH \
+  --asset=USDC \
+  --price=1.00 \
+  --spread-bps=50 \
+  --renew-margin=60 \
+  --min=10 \
+  --max=500 \
+  --available=5000 \
+  --counter-addr=0xYourReceivingEVMAddress \
+  --label="Community-USDC-Maker" \
+  --rpc=https://explorer.quantapay.org
+```
+
+- **Oracle-Anchored Quoting (`--price=oracle`)**: On networks with an active BFT 2/3 TWAP USD price, pass `--price=oracle --spread-bps=50` to re-center both ask and bid spreads automatically on every renewal cycle.
+- **One-Shot Smoke Test (`--once`)**: Pass `--once` to post and check one poll cycle cleanly before running continuously.
+- **Tor Privacy**: Route RPC traffic through a local Tor SOCKS5 proxy via `HTTP_PROXY=socks5h://127.0.0.1:9050 HTTPS_PROXY=socks5h://127.0.0.1:9050 pqpay swap maker ...`.
+
+### 2.2 How Each Side Executes (Zero Custody)
+1. **`SELL_QTP` Fills (On-Ramp Buyers)**: When a buyer reserves your `SELL_QTP` offer, `pqpay swap maker` automatically constructs, signs (`ML-DSA-87`), locks the shielded QTP HTLC escrow (`POST /api/swaps/create`), and links the `SwapID` back onto the orderbook fill. After you verify the buyer's counter-chain lock, claiming with their revealed preimage settles both legs atomically.
+2. **`BUY_QTP` Fills (POS Auto-Hedgers / Sellers)**: When a merchant or seller reserves your `BUY_QTP` bid, the bot prints the incoming fill (`INCOMING BUY_QTP POS/Taker Fill <id>`) with the counterparty address, amount, and SHA-256 `HashLock` so you lock the stablecoin leg (`QuantaPayEphemeralEscrow` `CREATE2` proxy / XMR split-key / BTC P2WSH) while the seller locks QTP.
+
+### 2.3 Minimal `systemd` Service Template
+```ini
+[Unit]
+Description=QuantaPay Zero-Custody P2P Swap Maker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qtp
+Group=qtp
+WorkingDirectory=/home/qtp
+ExecStart=/usr/local/bin/pqpay swap maker \
+  --file=/home/qtp/maker.json \
+  --side=BOTH \
+  --asset=USDC \
+  --price=1.00 \
+  --spread-bps=50 \
+  --renew-margin=60 \
+  --min=10 \
+  --max=500 \
+  --available=2500 \
+  --counter-addr=0xYourAddress \
+  --rpc=https://explorer.quantapay.org
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
+```

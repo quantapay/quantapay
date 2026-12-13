@@ -820,7 +820,7 @@
             <div class="grid-2">
               <div class="form-row">
                 <label class="field-label">Charge Amount (QTP)</label>
-                <input id="pos-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 10" />
+                <input id="pos-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 10" data-input="updatePOSHedgePreview()" />
                 <div class="inline-row" style="margin-top:8px;">
                   <button class="btn btn-secondary btn-sm" data-click="setPOSPresetAmount(1)">1 QTP</button>
                   <button class="btn btn-secondary btn-sm" data-click="setPOSPresetAmount(5)">5 QTP</button>
@@ -847,7 +847,7 @@
                 </div>
                 <div class="form-row" style="margin-bottom:0;">
                   <label class="field-label">Target Settlement Stablecoin</label>
-                  <select id="pos-stable-asset" style="width:100%; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+                  <select id="pos-stable-asset" data-change="updatePOSHedgePreview()" style="width:100%; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
                     <option value="USDC">USDC (Base L2 / Ethereum HTLC)</option>
                     <option value="EURC">EURC (Circle Euro · EU MiCA · Base)</option>
                     <option value="USDT">USDT (Base / Arbitrum / Ethereum)</option>
@@ -858,6 +858,23 @@
                 <button class="btn btn-primary btn-sm" type="button" data-click="fetchPOSStableQuote()">↻ Exact-Out 60s Quote</button>
               </div>
               <div id="pos-stable-quote-msg" class="muted mono" style="font-size:12px; margin-top:8px;">Quote guarantees Exact-Out delivery (ceiling-rounded QTP, 60s TTL, &gt;1.5% spread warning, refunds fixed in invoice asset).</div>
+              <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                  <div class="inline-row" style="gap:6px; flex-wrap:wrap;">
+                    <span class="muted" style="font-size:12px; font-weight:600;">Auto-Hedge Split:</span>
+                    <button type="button" class="btn btn-secondary btn-sm" data-click="setPOSHedgePct(0)">0% Keep QTP</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-click="setPOSHedgePct(50)">50/50</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-click="setPOSHedgePct(80)">80% Hedge</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-click="setPOSHedgePct(100)">100% Stable</button>
+                  </div>
+                  <span id="pos-hedge-summary" class="pill pill-cyan">80% Stablecoin Hedge / 20% Keep QTP</span>
+                </div>
+                <label style="display:flex; align-items:center; gap:7px; font-size:12px; color:var(--muted); margin-top:8px; cursor:pointer;">
+                  <input id="pos-auto-hedge-toggle" type="checkbox" style="width:auto;" data-change="togglePOSAutoHedge()" />
+                  <span>Auto-reserve P2P HTLC hedge quote automatically on 3s BFT finality (zero custody)</span>
+                </label>
+                <div id="pos-hedge-split-preview" class="muted mono" style="font-size:11.5px; margin-top:6px;">Enter a charge amount to preview the hedge vs. shielded vault split.</div>
+              </div>
             </div>
             <div id="pos-error" class="banner banner-err hidden"></div>
             <button class="btn btn-emerald" data-click="startPOSCheckout()">⚡ Launch POS Checkout</button>
@@ -905,7 +922,7 @@
               <div id="pos-confirmed-details" class="banner banner-ok" style="text-align:left; font-size:13px;"></div>
               <div class="inline-row" style="justify-content:center; margin-top:8px;">
                 <button class="btn btn-emerald" data-click="resetPOSCheckout()">+ Start New Sale</button>
-                <button class="btn btn-primary" data-click="launchStablecoinSettlementFromPOS()">💵 Settle to Stablecoin (Zero-Custody HTLC) →</button>
+                <button id="btn-pos-settle-stable" class="btn btn-primary" type="button" data-click="launchStablecoinSettlementFromPOS()">💵 Settle to Stablecoin (Zero-Custody HTLC) →</button>
               </div>
             </div>
           </div>
@@ -1083,8 +1100,12 @@
         <div class="card">
           <div class="card-header">
             <h3>Shift POS Sales History</h3>
-            <span id="pos-shift-total" class="pill pill-emerald">0 sales · 0.0 QTP</span>
+            <div class="inline-row" style="gap:8px;">
+              <span id="pos-shift-total" class="pill pill-emerald">0 sales · 0.0 QTP</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="exportPOSShiftCSV()">Export Shift CSV</button>
+            </div>
           </div>
+          <div id="pos-shift-hedge-summary" class="muted mono" style="font-size:12px; margin-bottom:10px;">Shift totals: 0.0 QTP · Auto-Hedge allocation: 0.0 QTP · Retained QTP: 0.0 QTP</div>
           <div style="overflow-x:auto;">
             <table>
               <thead>
@@ -1296,6 +1317,35 @@
             </div>
             <span class="pill pill-emerald">Zero-Bridge P2P RFQ</span>
           </div>
+
+          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; margin-bottom:12px;">
+            <div style="background:var(--bg-elev); border:1px solid var(--border); border-radius:9px; padding:8px 11px; font-size:12px;">
+              <strong style="color:var(--cyan);">1. Reserve Live Quote</strong><br/>
+              <span class="muted">Select pair, check live maker depth, and encrypt your secret locally.</span>
+            </div>
+            <div style="background:var(--bg-elev); border:1px solid var(--border); border-radius:9px; padding:8px 11px; font-size:12px;">
+              <strong style="color:var(--emerald);">2. Atomic HTLC Settlement</strong><br/>
+              <span class="muted">Direct peer-to-peer swap (zero wrapped tokens, zero CEX custody, zero KYC).</span>
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <div class="inline-row" style="gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" data-click="selectQuickSwapAsset('USDC')">USDC</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="selectQuickSwapAsset('EURC')">EURC</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="selectQuickSwapAsset('XMR')">XMR</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="selectQuickSwapAsset('BTC')">BTC</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="selectQuickSwapAsset('ETH')">ETH</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="selectQuickSwapAsset('LUSD')">LUSD</button>
+            </div>
+            <div class="inline-row" style="gap:6px; flex-wrap:wrap;">
+              <button type="button" class="qs-pct-btn" data-click="setQuickSwapAmount(10)">10 QTP</button>
+              <button type="button" class="qs-pct-btn" data-click="setQuickSwapAmount(25)">25 QTP</button>
+              <button type="button" class="qs-pct-btn" data-click="setQuickSwapAmount(100)">100 QTP</button>
+              <button type="button" class="qs-pct-btn" data-click="setQuickSwapAmount(500)">500 QTP</button>
+            </div>
+          </div>
+          <div id="qs-liquidity-summary" class="muted mono" style="font-size:12px; margin-bottom:10px;">Scanning open P2P makers…</div>
 
           <div class="qs-wrap">
             <div class="qs-leg">

@@ -77,6 +77,17 @@ const state = {
   posActive: null,
   posTimer: null,
   posSoundEnabled: localStorage.getItem('quantapay_pos_sound_v1') !== 'off',
+  posHedgePct: (function () {
+    try {
+      const raw = localStorage.getItem('quantapay_pos_hedge_pct_v1');
+      if (raw !== null && raw !== '') {
+        const n = parseInt(raw, 10);
+        if (Number.isFinite(n) && n >= 0 && n <= 100) return n;
+      }
+    } catch (_) {}
+    return 80;
+  })(),
+  posAutoHedge: localStorage.getItem('quantapay_pos_auto_hedge_v1') === 'on',
   posSales: [],
   syncInFlight: false,
   syncCancelToken: 0,
@@ -519,6 +530,7 @@ async function bootWASM() {
   initPWASupport();
   updateVaultDelayPreview();
   updateHighValueGuardLabel();
+  initPOSHedgeUI();
 
   document.getElementById('view-loading').classList.add('hidden');
   renderWelcomeScreen();
@@ -2264,6 +2276,37 @@ function findBestSwapOffer(userSide, asset, qtpAmt) {
   return { best: valid[0] || null, matchingAssetOffers };
 }
 
+function selectQuickSwapAsset(asset) {
+  const el = document.getElementById('qs-asset');
+  if (el) el.value = asset;
+  updateQuickSwapQuote();
+}
+
+function setQuickSwapAmount(qtp) {
+  const el = document.getElementById('qs-amount-qtp');
+  if (el) el.value = String(qtp);
+  updateQuickSwapQuote();
+}
+
+function openMakerPostForCurrentPair() {
+  const asset = (document.getElementById('qs-asset')?.value || 'USDC').trim();
+  const neededMakerSide = state.quickSwapSide === 'SELL_QTP' ? 'BUY_QTP' : 'SELL_QTP';
+  setSwapUiMode('advanced');
+  const sideEl = document.getElementById('ob-post-side');
+  const assetEl = document.getElementById('ob-post-asset');
+  if (sideEl) sideEl.value = neededMakerSide;
+  if (assetEl) assetEl.value = asset;
+  sideEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  showToast(`Ready to post a ${neededMakerSide} quote for ${asset}!`);
+}
+
+function copyMakerBotCommand(asset, side) {
+  const samplePrices = { USDC: '1.00', EURC: '0.92', USDT: '1.00', LUSD: '1.00', DAI: '1.00', XMR: '0.0025', ETH: '0.0003', BTC: '0.00001', ZEC: '0.02' };
+  const p = samplePrices[asset] || '1.00';
+  const cmd = `pqpay swap maker --file=maker.json --side=${side || 'BOTH'} --asset=${asset} --price=${p} --spread-bps=50 --min=10 --max=500 --available=2000 --rpc=https://explorer.quantapay.org`;
+  copyText(cmd, '24/7 Auto-Maker CLI command copied!');
+}
+
 function updateQuickSwapQuote() {
   const assetEl = document.getElementById('qs-asset');
   const amtEl = document.getElementById('qs-amount-qtp');
@@ -2274,11 +2317,22 @@ function updateQuickSwapQuote() {
   const btn = document.getElementById('btn-quick-swap');
   const pctWrap = document.getElementById('qs-quick-pcts');
   const balHint = document.getElementById('qs-bal-hint');
+  const liqSummaryEl = document.getElementById('qs-liquidity-summary');
   if (!assetEl || !amtEl || !quoteBox || !btn) return;
 
   const asset = assetEl.value;
   const qtpAmt = parseFloat(amtEl.value) || 0;
   const isSell = state.quickSwapSide === 'SELL_QTP';
+  const neededMakerSide = isSell ? 'BUY_QTP' : 'SELL_QTP';
+
+  if (liqSummaryEl) {
+    const allOpen = (state.swapOffersCache || []).filter(o => o.status === 'OPEN');
+    const pairOffers = allOpen.filter(o => o.counter_asset === asset && o.side === neededMakerSide);
+    const pairAvailAtomic = pairOffers.reduce((acc, o) => acc + (Number(o.available_qtp_atomic) || 0), 0);
+    liqSummaryEl.textContent = pairOffers.length > 0
+      ? `Live ${asset} depth (${neededMakerSide}): ${pairOffers.length} maker(s) · ${formatQTP(pairAvailAtomic)} available · Total open network offers: ${allOpen.length}`
+      : `Live ${asset} depth (${neededMakerSide}): 0 matching makers (${allOpen.length} total open offers across network)`;
+  }
 
   if (payLabelEl) {
     payLabelEl.textContent = isSell
@@ -2297,11 +2351,17 @@ function updateQuickSwapQuote() {
   if (!best) {
     if (estEl) estEl.textContent = `— ${asset}`;
     btn.disabled = true;
+    const safeAsset = escapeHtml(asset);
     if (matchingAssetOffers.length > 0) {
       const sample = matchingAssetOffers[0];
-      quoteBox.innerHTML = `<div style="color:var(--amber);"><strong>${matchingAssetOffers.length}</strong> ${escapeHtml(asset)} Maker(s) online, but ${qtpAmt || 0} QTP is outside their fill range (${escapeHtml(sample.min_qtp)} – ${escapeHtml(sample.max_qtp)}, avail ${escapeHtml(sample.available_qtp)}). Adjust amount or inspect the Orderbook.</div>`;
+      quoteBox.innerHTML = `<div style="color:var(--amber);"><strong>${matchingAssetOffers.length}</strong> ${safeAsset} Maker(s) online, but ${qtpAmt || 0} QTP is outside their fill range (${escapeHtml(sample.min_qtp)} – ${escapeHtml(sample.max_qtp)}, avail ${escapeHtml(sample.available_qtp)}). Adjust amount or inspect the Orderbook.</div>`;
     } else {
-      quoteBox.innerHTML = `<div class="muted">No live Makers currently quoting <strong>${isSell ? 'BUY_QTP' : 'SELL_QTP'}</strong> for <strong>${escapeHtml(asset)}</strong>. Switch asset, flip direction, or post an offer in <strong>Orderbook &amp; Advanced Tools</strong>.</div>`;
+      quoteBox.innerHTML = `
+        <div class="muted" style="margin-bottom:8px;">No live Makers currently quoting <strong>${neededMakerSide}</strong> for <strong>${safeAsset}</strong>. Switch asset, flip direction, or become a Maker to earn spread:</div>
+        <div class="inline-row" style="gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" data-click="openMakerPostForCurrentPair()">Become First ${safeAsset} Maker (Earn Spread)</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-click="copyMakerBotCommand('${safeAsset}', 'BOTH')">Copy 24/7 Maker Bot CLI</button>
+        </div>`;
     }
     btn.textContent = `No Live ${asset} Quote Available`;
     return;
@@ -2894,6 +2954,76 @@ function togglePOSSound() {
 
 function setPOSPresetAmount(qtp) {
   document.getElementById('pos-amount').value = String(qtp);
+  updatePOSHedgePreview();
+}
+
+function initPOSHedgeUI() {
+  const chk = document.getElementById('pos-auto-hedge-toggle');
+  if (chk) chk.checked = Boolean(state.posAutoHedge);
+  updatePOSHedgePreview();
+}
+
+function setPOSHedgePct(pct) {
+  const n = Math.max(0, Math.min(100, parseInt(pct, 10) || 0));
+  state.posHedgePct = n;
+  try { localStorage.setItem('quantapay_pos_hedge_pct_v1', String(n)); } catch (_) {}
+  updatePOSHedgePreview();
+  showToast(`POS Auto-Hedge split set to ${n}% stablecoin / ${100 - n}% keep QTP`);
+}
+
+function togglePOSAutoHedge() {
+  const chk = document.getElementById('pos-auto-hedge-toggle');
+  state.posAutoHedge = Boolean(chk && chk.checked);
+  try { localStorage.setItem('quantapay_pos_auto_hedge_v1', state.posAutoHedge ? 'on' : 'off'); } catch (_) {}
+  showToast(state.posAutoHedge ? 'Auto-reserve P2P HTLC hedge on POS finality: ON' : 'Auto-reserve P2P HTLC hedge: OFF (manual 1-click button)');
+}
+
+function updatePOSHedgePreview() {
+  const sumEl = document.getElementById('pos-hedge-summary');
+  const prevEl = document.getElementById('pos-hedge-split-preview');
+  const hedgePct = Math.max(0, Math.min(100, Number(state.posHedgePct || 0)));
+  const keepPct = 100 - hedgePct;
+  const asset = (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
+  if (sumEl) sumEl.textContent = `${hedgePct}% ${asset} Hedge / ${keepPct}% Keep QTP`;
+  if (!prevEl) return;
+  const amtFloat = parseFloat(document.getElementById('pos-amount')?.value || '0');
+  if (!(amtFloat > 0)) {
+    prevEl.textContent = `Enter a charge amount to preview the ${hedgePct}% ${asset} hedge vs. ${keepPct}% QTP split.`;
+    return;
+  }
+  const totalAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
+  const hedgeAtomic = Math.round(totalAtomic * hedgePct / 100);
+  const keepAtomic = totalAtomic - hedgeAtomic;
+  prevEl.textContent = `Split Preview: Hedge ${formatQTP(hedgeAtomic)} -> ${asset} | Keep ${formatQTP(keepAtomic)} in Shielded Vault`;
+}
+
+async function autoReservePOSHedge(pos, hedgeAtomic, hedgeAsset, saleRecord) {
+  const detailsEl = document.getElementById('pos-confirmed-details');
+  try {
+    await refreshSwapOrderbook();
+    const hedgeQtp = hedgeAtomic / ATOMIC_PER_QTP;
+    const { best } = findBestSwapOffer('SELL_QTP', hedgeAsset, hedgeQtp);
+    if (!best) {
+      if (saleRecord) saleRecord.hedgeStatus = 'NO_LIVE_MAKER';
+      if (detailsEl) {
+        detailsEl.innerHTML += `<br/><span class="mono" style="font-size:12px; color:var(--amber);">Auto-Hedge note: No live BUY_QTP ${escapeHtml(hedgeAsset)} maker covers ${escapeHtml(formatQTP(hedgeAtomic))} right now — use Settle button below or run a maker bot.</span>`;
+      }
+      renderPOSSalesHistory();
+      return;
+    }
+    await doTakeSwapOffer(best.id, best.counter_asset, best.counter_chain, best.maker_pk_hash, best.price_per_qtp, best.side, hedgeQtp);
+    if (saleRecord) saleRecord.hedgeStatus = 'AUTO_RESERVED';
+    if (detailsEl) {
+      detailsEl.innerHTML += `<br/><span class="mono" style="font-size:12px; color:var(--emerald);">✓ Auto-Hedge Reserved: ${escapeHtml(formatQTP(hedgeAtomic))} -> ${escapeHtml(hedgeAsset)} via Maker ${escapeHtml(best.maker_label || best.id.slice(0, 10))}</span>`;
+    }
+    renderPOSSalesHistory();
+  } catch (e) {
+    if (saleRecord) saleRecord.hedgeStatus = 'MANUAL_REQUIRED';
+    if (detailsEl) {
+      detailsEl.innerHTML += `<br/><span class="mono" style="font-size:12px; color:var(--amber);">Auto-Hedge paused (${escapeHtml(e.message)}) — click Settle below.</span>`;
+    }
+    renderPOSSalesHistory();
+  }
 }
 
 function generatePOSOrderRef() {
@@ -3043,6 +3173,14 @@ function posHandleIncomingNotes(notes, meta) {
     clearInterval(state.posTimer);
     const totalSec = ((Date.now() - pos.startedAt) / 1000).toFixed(1);
     const finalitySec = pos.detectedAt ? `${((Date.now() - pos.detectedAt) / 1000).toFixed(1)}s BFT` : `${totalSec}s`;
+    const hedgePct = Math.max(0, Math.min(100, Number(state.posHedgePct || 0)));
+    const hedgeAsset = (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
+    const hedgeAtomic = Math.round(pos.confirmedAtomic * hedgePct / 100);
+    const keepAtomic = pos.confirmedAtomic - hedgeAtomic;
+    pos.hedgePct = hedgePct;
+    pos.hedgeAtomic = hedgeAtomic;
+    pos.keepAtomic = keepAtomic;
+    pos.hedgeAsset = hedgeAsset;
 
     document.getElementById('pos-state-badge').className = 'pill pill-emerald';
     document.getElementById('pos-state-badge').innerHTML = '<span class="dot"></span> ✓ PAID &amp; FINALIZED ON-CHAIN';
@@ -3056,30 +3194,52 @@ function posHandleIncomingNotes(notes, meta) {
       <span class="mono" style="font-size:12px;">
         Order: ${escapeHtml(pos.fullMemo)}<br/>
         Received: <strong style="color:var(--emerald);">${formatQTP(pos.confirmedAtomic)}</strong> (Expected: ${formatQTP(pos.expectedAtomic)})<br/>
+        Treasury Split Policy (${hedgePct}/${100 - hedgePct}): Hedge <strong>${formatQTP(hedgeAtomic)} → ${escapeHtml(hedgeAsset)}</strong> · Keep <strong>${formatQTP(keepAtomic)}</strong><br/>
         Block: #${Number(meta.height || state.lastHeight).toLocaleString()} · Notes: ${Array.from(pos.confirmedLeaves).map(l => '#' + l).join(', ')} · Finality: ${escapeHtml(finalitySec)}
       </span>
     `;
+    const settleBtn = document.getElementById('btn-pos-settle-stable');
+    if (settleBtn) {
+      settleBtn.textContent = hedgeAtomic > 0
+        ? `💵 Settle ${formatQTP(hedgeAtomic)} (${hedgePct}%) to ${hedgeAsset} →`
+        : `💵 Settle to ${hedgeAsset} (Zero-Custody HTLC) →`;
+    }
     document.getElementById('pos-confirmed-box').classList.remove('hidden');
 
-    state.posSales.unshift({
+    const saleRecord = {
       time: new Date().toLocaleTimeString(),
       orderRef: pos.fullMemo,
       amountAtomic: pos.confirmedAtomic,
+      hedgePct,
+      hedgeAtomic,
+      keepAtomic,
+      hedgeAsset,
+      hedgeStatus: hedgeAtomic > 0 ? (state.posAutoHedge ? 'RESERVING' : 'MANUAL') : 'KEEP_QTP',
       height: meta.height || state.lastHeight,
       finality: finalitySec,
-    });
+    };
+    state.posSales.unshift(saleRecord);
     renderPOSSalesHistory();
     playPOSChime();
+    if (state.posAutoHedge && hedgeAtomic > 0) {
+      autoReservePOSHedge(pos, hedgeAtomic, hedgeAsset, saleRecord);
+    }
   }
 }
 
 function renderPOSSalesHistory() {
   const tbody = document.getElementById('pos-history-tbody');
   const pill = document.getElementById('pos-shift-total');
+  const sumLine = document.getElementById('pos-shift-hedge-summary');
   if (!tbody || !pill) return;
   const sales = state.posSales || [];
   const sumAtomic = sales.reduce((acc, s) => acc + s.amountAtomic, 0);
+  const sumHedge = sales.reduce((acc, s) => acc + (s.hedgeAtomic || 0), 0);
+  const sumKeep = sumAtomic - sumHedge;
   pill.textContent = `${sales.length} sale${sales.length === 1 ? '' : 's'} · ${formatQTP(sumAtomic)}`;
+  if (sumLine) {
+    sumLine.textContent = `Shift totals: ${formatQTP(sumAtomic)} · Auto-Hedge allocation: ${formatQTP(sumHedge)} · Retained QTP: ${formatQTP(sumKeep)}`;
+  }
   if (sales.length === 0) {
     tbody.innerHTML = '<tr><td colspan="5" class="muted">No completed POS sales yet in this session.</td></tr>';
     return;
@@ -3088,11 +3248,51 @@ function renderPOSSalesHistory() {
     <tr>
       <td class="mono muted">${escapeHtml(s.time)}</td>
       <td>${escapeHtml(s.orderRef)}</td>
-      <td class="mono" style="color:var(--emerald);font-weight:600;">${formatQTP(s.amountAtomic)}</td>
+      <td class="mono" style="color:var(--emerald);font-weight:600;">${formatQTP(s.amountAtomic)} <span class="muted" style="font-size:11px;">(${s.hedgePct || 0}% ${escapeHtml(s.hedgeAsset || 'USDC')} · ${escapeHtml(s.hedgeStatus || 'MANUAL')})</span></td>
       <td class="mono">#${Number(s.height).toLocaleString()}</td>
       <td class="mono">${escapeHtml(s.finality)}</td>
     </tr>
   `).join('');
+}
+
+function csvEscapeCell(val) {
+  const s = String(val == null ? '' : val);
+  if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function exportPOSShiftCSV() {
+  const sales = state.posSales || [];
+  if (sales.length === 0) {
+    showToast('No completed POS sales in this shift to export yet.');
+    return;
+  }
+  const header = ['time', 'order_ref', 'received_qtp', 'hedge_pct', 'hedge_qtp', 'keep_qtp', 'hedge_asset', 'hedge_status', 'block_height', 'finality'];
+  const lines = [header.join(',')];
+  for (const s of sales) {
+    lines.push([
+      s.time,
+      s.orderRef,
+      (s.amountAtomic / ATOMIC_PER_QTP).toFixed(8),
+      String(s.hedgePct || 0),
+      ((s.hedgeAtomic || 0) / ATOMIC_PER_QTP).toFixed(8),
+      (((s.keepAtomic != null ? s.keepAtomic : s.amountAtomic) || 0) / ATOMIC_PER_QTP).toFixed(8),
+      s.hedgeAsset || 'USDC',
+      s.hedgeStatus || 'MANUAL',
+      String(s.height || 0),
+      s.finality || '',
+    ].map(csvEscapeCell).join(','));
+  }
+  const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `quantapay-pos-shift-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`Exported ${sales.length} POS sale(s) to CSV!`);
 }
 
 function cancelPOSCheckout(silent = false) {
@@ -3172,6 +3372,7 @@ async function fetchPOSStableQuote() {
     state.lastStableQuote = q;
     if (usdVal > 0 && q.qtp_amount_atomic > 0) {
       document.getElementById('pos-amount').value = (q.qtp_amount_atomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+      updatePOSHedgePreview();
     }
     if (msgEl) {
       const rateNum = q.effective_rate || q.effective_rate_usd;
@@ -3197,14 +3398,15 @@ async function fetchPOSStableQuote() {
 }
 
 function launchStablecoinSettlementFromPOS() {
-  const asset = (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
-  const settledAtomic = (state.posActive && state.posActive.confirmedAtomic) ? state.posActive.confirmedAtomic : 0;
+  const asset = (state.posActive && state.posActive.hedgeAsset) || (document.getElementById('pos-stable-asset')?.value || 'USDC').trim();
+  const confirmedAtomic = (state.posActive && state.posActive.confirmedAtomic) ? state.posActive.confirmedAtomic : 0;
+  const hedgeAtomic = (state.posActive && state.posActive.hedgeAtomic > 0) ? state.posActive.hedgeAtomic : confirmedAtomic;
   state.quickSwapSide = 'SELL_QTP';
   const qsAsset = document.getElementById('qs-asset');
   if (qsAsset) qsAsset.value = asset;
-  if (settledAtomic > 0) {
+  if (hedgeAtomic > 0) {
     const qsAmt = document.getElementById('qs-amount-qtp');
-    if (qsAmt) qsAmt.value = (settledAtomic / ATOMIC_PER_QTP).toFixed(4).replace(/\.?0+$/, '');
+    if (qsAmt) qsAmt.value = (hedgeAtomic / ATOMIC_PER_QTP).toFixed(4).replace(/\.?0+$/, '');
   }
   switchTab('swap');
   setSwapUiMode('quick');
@@ -3212,7 +3414,7 @@ function launchStablecoinSettlementFromPOS() {
   if (assetFilter) assetFilter.value = asset;
   updateQuickSwapQuote();
   refreshSwapTabAll();
-  const qtpStr = settledAtomic > 0 ? formatQTP(settledAtomic) : 'your POS balance';
+  const qtpStr = hedgeAtomic > 0 ? formatQTP(hedgeAtomic) : 'your POS balance';
   showToast(`💵 Ready to settle ${qtpStr} to zero-custody ${asset} via P2P HTLC!`);
 }
 
@@ -5792,6 +5994,7 @@ const UI_ACTIONS = {
       confirmHighValueSend,
       connectMetaMask,
       copyAllPaymentProofs,
+      copyMakerBotCommand,
       copyPOSPayLink,
       copyPOSURI,
       copyPaymentShareURL,
@@ -5838,6 +6041,7 @@ const UI_ACTIONS = {
       evmLockHTLC,
       evmLookupByHashLock,
       evmRefundHTLC,
+      exportPOSShiftCSV,
       fetchPOSStableQuote,
       fillMaxSend,
       fillOwnViewingKeyForAudit,
@@ -5852,6 +6056,7 @@ const UI_ACTIONS = {
       loadSwapIntoEvmPanel,
       lockWallet,
       oneClickCombineXMRSwap,
+      openMakerPostForCurrentPair,
       openPOSPayLink,
       openQRScanner,
       pickSavedContact,
@@ -5872,8 +6077,11 @@ const UI_ACTIONS = {
       saveCurrentRecipientAsContact,
       saveRPCUrl,
       saveScanServerConfig,
+      selectQuickSwapAsset,
       selectValidatorForDelegation,
+      setPOSHedgePct,
       setPOSPresetAmount,
+      setQuickSwapAmount,
       setQuickSwapPct,
       setSwapUiMode,
       showSetupModal,
@@ -5885,12 +6093,14 @@ const UI_ACTIONS = {
       toggleAutoConsolidate,
       toggleConsolidatePanel,
       toggleMnemonicVisibility,
+      togglePOSAutoHedge,
       togglePOSSound,
       toggleViewingKeyReveal,
       triggerQRImagePicker,
       unlockSavedVault,
       updateConsolidatePreview,
       updateEvmModeLabels,
+      updatePOSHedgePreview,
       updatePaymentURI,
       updateQuickSwapQuote,
       updateSendSplitPreview,
