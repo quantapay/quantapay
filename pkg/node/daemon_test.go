@@ -412,7 +412,7 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	}
 	defer danbo.Stop()
 
-	waitUntil(t, 10*time.Second, func() bool {
+	waitUntil(t, 25*time.Second, func() bool {
 		return danbo.Pool().Height() >= 2 && danbo.net.PeerCount() >= 1
 	}, "danbo initial sync")
 

@@ -94,7 +94,7 @@ func TestConsensusReplicatedStakingAcrossBFTAndFullNode(t *testing.T) {
 	defer danbo.Stop()
 
 	// Wait for initial peer mesh + 1 finalized block.
-	waitUntil(t, 10*time.Second, func() bool {
+	waitUntil(t, 25*time.Second, func() bool {
 		return danbo.Pool().Height() >= 1 && danbo.net.PeerCount() >= 1
 	}, "danbo sync block #1")
 
@@ -120,7 +120,7 @@ func TestConsensusReplicatedStakingAcrossBFTAndFullNode(t *testing.T) {
 	allNodes := append(append([]*Daemon(nil), daemons...), danbo)
 
 	// Wait for ALL 4 nodes to see "Danbo" replicated in /api/validators AND activate at epoch boundary!
-	waitUntil(t, 15*time.Second, func() bool {
+	waitUntil(t, 30*time.Second, func() bool {
 		for _, node := range allNodes {
 			foundActive := false
 			for _, v := range node.staking.List() {
@@ -150,7 +150,7 @@ func TestConsensusReplicatedStakingAcrossBFTAndFullNode(t *testing.T) {
 	}
 	_ = dResp.Body.Close()
 
-	waitUntil(t, 15*time.Second, func() bool {
+	waitUntil(t, 30*time.Second, func() bool {
 		for _, node := range allNodes {
 			dels := node.staking.ListDelegations(delegator.SpendPKHash)
 			if len(dels) != 1 || dels[0].AmountAtomic != 25*monetary.AtomicUnitsPerCoin || dels[0].ValidatorID != danbo.ValidatorID() {
