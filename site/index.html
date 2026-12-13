@@ -119,8 +119,19 @@
       -webkit-background-clip: text; -webkit-text-fill-color: transparent;
     }
     .hero-sub {
-      margin: 0 auto 30px; max-width: 710px;
+      margin: 0 auto 18px; max-width: 710px;
       font-size: clamp(16px, 2vw, 19px); color: var(--muted);
+    }
+    .hero-pills {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+      margin: 0 auto 28px; max-width: 820px;
+    }
+    .hero-pill {
+      font-family: var(--mono); font-size: 12px; color: var(--fg);
+      padding: 5px 12px; border-radius: 999px;
+      background: rgba(16, 25, 43, 0.78);
+      border: 1px solid var(--border-hi);
+      white-space: nowrap;
     }
     .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-bottom: 44px; }
 
@@ -272,8 +283,14 @@
       </div>
       <h1><span class="grad-text">Post-Quantum, Zero-Knowledge</span><br/>Digital Cash Built for the Next Century</h1>
       <p class="hero-sub">
-        QuantaPay (<strong>QTP</strong>) combines NIST-standardized lattice cryptography, 100% mandatory 128-bit Goldilocks zk-STARK v4 privacy (~82.6 KB · ~0.88 s browser WASM proving), HotStuff linear O(N) ML-DSA-65 BFT finality, censorship-resistant cross-chain atomic swaps (<strong>XMR / ZEC / ETH / LUSD / DAI / USDC / EURC / USDT / BTC</strong>), Merchant POS &amp; zero-custody L1 subscriptions, a hardcoded <strong>21,000,000 QTP</strong> 3s monetary cap with USD-targeted auto-fees, and forkless democratic governance — with zero trusted setup and zero external dependencies.
+        Private, post-quantum Layer-1 digital cash — <strong>~3-second finality</strong>, <strong>~$0.005 fees</strong>, and <strong>100% mandatory privacy</strong> from day one.
       </p>
+      <div class="hero-pills" aria-label="Core protocol highlights">
+        <span class="hero-pill">NIST Post-Quantum (ML-DSA / ML-KEM)</span>
+        <span class="hero-pill">128-bit zk-STARK (~1s WASM)</span>
+        <span class="hero-pill">Borderless Swaps (USDC · EURC · BTC · ETH · XMR)</span>
+        <span class="hero-pill">21M Hard Cap · Zero External Deps</span>
+      </div>
       <div class="hero-cta">
         <a href="https://wallet.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Open Web Wallet ↗</a>
         <a href="/testnet.html" class="btn btn-secondary">Testnet Guide &amp; Tasks</a>
