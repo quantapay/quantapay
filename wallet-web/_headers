@@ -4,6 +4,12 @@
 /index.html
   Cache-Control: no-cache, must-revalidate
 
+/sw.js
+  Cache-Control: no-cache, must-revalidate
+
+/manifest.webmanifest
+  Cache-Control: no-cache, must-revalidate
+
 /qr.js
   Access-Control-Allow-Origin: *
   Cross-Origin-Resource-Policy: cross-origin

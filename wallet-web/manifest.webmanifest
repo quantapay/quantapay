@@ -1,0 +1,31 @@
+{
+  "name": "QuantaPay Vault — Post-Quantum Wallet",
+  "short_name": "QuantaPay",
+  "description": "100% client-side Go-WebAssembly post-quantum zk-STARK wallet with Shamir recovery and timelocked vaults.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#070b14",
+  "background_color": "#070b14",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Send Private QTP",
+      "short_name": "Send",
+      "url": "./#tab=send"
+    },
+    {
+      "name": "Merchant POS",
+      "short_name": "POS",
+      "url": "./#tab=pos"
+    }
+  ]
+}

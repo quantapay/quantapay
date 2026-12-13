@@ -6,6 +6,12 @@
   <title>QuantaPay Vault — Non-Custodial Post-Quantum &amp; Shamir Web Wallet</title>
   <meta name="description" content="100% client-side Go-WebAssembly post-quantum wallet for QuantaPay (QTP) with in-browser Goldilocks zk-STARK proving, AES-256-GCM local vault encryption, 24-word mnemonic, and quantum-safe GF(256) Shamir Secret Sharing recovery." />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <meta name="theme-color" content="#070b14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="QuantaPay" />
+  <link rel="apple-touch-icon" href="./favicon.svg" />
   <style>
     :root {
       --bg: #070b14;
@@ -358,6 +364,7 @@
         <span id="wasm-status-pill" class="pill pill-amber"><span class="dot"></span> Loading PQ-WASM…</span>
         <span id="desktop-mode-pill" class="pill pill-emerald hidden"></span>
         <span id="mode-pill" class="pill hidden"></span>
+        <button id="btn-install-pwa" class="btn btn-emerald btn-sm hidden" type="button" data-click="promptInstallPWA()">Install App</button>
         <button id="btn-lock-top" class="btn btn-secondary btn-sm hidden" data-click="lockWallet()">Lock Vault</button>
         <a class="btn btn-secondary btn-sm" href="https://quantapay.org/wallet-guide.html" target="_blank" rel="noopener">Setup Guide</a>
         <a class="btn btn-secondary btn-sm" href="https://explorer.quantapay.org" target="_blank" rel="noopener">Explorer</a>
@@ -768,6 +775,11 @@
 
           <div class="banner banner-info" style="font-size:13px;">
             Network fee: <strong class="mono" id="send-fee-label">0.0001 QTP</strong> / tx (20% immediate validator tip / 80% Fee Smoothing Vault). Large amounts across many small notes automatically split into disjoint 128-bit zk-STARK transactions with selective <strong>Payment Proof (<span class="mono">qtppayproof1...</span>)</strong> receipts.
+          </div>
+
+          <div id="send-hv-guard-bar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; background:var(--bg-elev); border:1px solid var(--border); border-radius:9px; padding:8px 12px; margin-bottom:14px; font-size:12.5px;">
+            <span id="hv-guard-summary" class="muted">High-Value Cooldown Guard: ≥ 100 QTP (5s review before signing)</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-click="configureHighValueGuard()">Set Threshold</button>
           </div>
 
           <div id="send-progress-wrap" class="hidden" style="margin-bottom:14px;">
@@ -1765,16 +1777,26 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>Create Post-Quantum Timelocked Social Recovery Vault</h2>
-              <div class="muted">Backed by <span class="mono">ML-DSA-87</span> (NIST Level 5) signatures &amp; <span class="mono">pkg/contracts</span> deterministic VM bytecode. If you lose your device, <strong>M-of-N</strong> guardians can initiate recovery after a veto timelock—and your primary key can cancel rogue attempts immediately.</div>
+              <h2>Inheritance (Dead-Man's Switch) &amp; Cooldown Social Recovery Vaults</h2>
+              <div class="muted">Backed by <span class="mono">ML-DSA-87</span> (NIST Level 5) signatures &amp; <span class="mono">pkg/contracts</span> deterministic VM bytecode. Use a long timelock for family inheritance (Dead-Man's Switch) or a medium cooldown to protect savings—your primary key can veto any unauthorized recovery immediately.</div>
             </div>
             <span class="pill pill-violet">ML-DSA-87 · Contracts VM</span>
+          </div>
+
+          <div class="form-row" style="margin-bottom:14px;">
+            <label class="field-label">Quick Presets (Dead-Man's Switch / High-Value Cooldown)</label>
+            <div class="inline-row" style="flex-wrap:wrap; gap:8px;">
+              <button type="button" class="btn btn-secondary btn-sm" data-click="applyVaultPreset('inheritance_1y')">Family Inheritance · 1 Year</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="applyVaultPreset('inheritance_90d')">Family Inheritance · 90 Days</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="applyVaultPreset('cooldown_24h')">High-Value Cooldown · 24 Hours</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="applyVaultPreset('testnet_demo')">Testnet Demo · 6 Blocks</button>
+            </div>
           </div>
 
           <div class="grid-3">
             <div class="form-row">
               <label class="field-label">Vault Label</label>
-              <input id="vault-label" type="text" maxlength="64" placeholder="e.g. Main Savings Vault" value="My PQ Savings Vault" />
+              <input id="vault-label" type="text" maxlength="64" placeholder="e.g. Family Inheritance Vault" value="My PQ Savings Vault" />
             </div>
             <div class="form-row">
               <label class="field-label">Guardian Threshold (M)</label>
@@ -1782,8 +1804,13 @@
             </div>
             <div class="form-row">
               <label class="field-label">Owner Veto Timelock (Blocks)</label>
-              <input id="vault-delay" type="number" min="2" value="6" />
+              <input id="vault-delay" type="number" min="2" value="6" data-input="updateVaultDelayPreview()" />
+              <div id="vault-delay-human" class="muted" style="font-size:11.5px; margin-top:4px;">≈ 18 sec at 3s/block</div>
             </div>
+          </div>
+
+          <div class="banner banner-info" style="font-size:12.5px; margin-bottom:14px;">
+            <strong>How Dead-Man's Switch / Cooldown Works:</strong> Heirs or guardians can initiate recovery only if you are unreachable. While you remain active, one click on <strong>Owner Veto (Cancel Recovery)</strong> cancels any unauthorized recovery attempt immediately with your <span class="mono">ML-DSA-87</span> key.
           </div>
 
           <div class="form-row">
@@ -1908,10 +1935,39 @@
     <div style="width:100%; max-width:440px; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
         <strong style="font-size:15px;">📷 Scan QuantaPay QR Code</strong>
-        <button class="btn btn-secondary btn-sm" data-click="closeQRScanner()">Close</button>
+        <button class="btn btn-secondary btn-sm" type="button" data-click="closeQRScanner()">Close</button>
       </div>
       <video id="qr-scanner-video" autoplay playsinline muted style="width:100%; border-radius:12px; background:#000; max-height:300px; object-fit:cover;"></video>
-      <div id="qr-scanner-status" class="muted" style="font-size:12.5px; margin-top:10px; text-align:center;">Point your camera at any <span class="mono">quantapay:</span>, <span class="mono">qtp1s...</span>, or <span class="mono">qtpinv1...</span> QR code.</div>
+      <div id="qr-scanner-status" class="muted" style="font-size:12.5px; margin-top:10px; text-align:center;">Point your camera at any <span class="mono">pay@domain.com</span>, <span class="mono">@handle</span>, <span class="mono">quantapay:</span>, <span class="mono">qtp1s...</span>, or <span class="mono">qtpinv1...</span> QR code.</div>
+      <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:8px;">
+        <input id="qr-file-input" type="file" accept="image/*" class="hidden" data-change="decodeQRImageFile(this)" />
+        <button type="button" class="btn btn-secondary btn-sm" style="width:100%;" data-click="triggerQRImagePicker()">Upload QR Image</button>
+        <div class="inline-row" style="gap:6px;">
+          <input id="qr-manual-input" type="text" class="mono" placeholder="Or paste quantapay: URI, pay@domain.com, @handle, qtpinv1..." style="flex:1; font-size:12px;" data-enter="applyManualQRPayload" />
+          <button type="button" class="btn btn-primary btn-sm" data-click="applyManualQRPayload()">Apply</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- High-Value Transfer Cooldown Review Modal -->
+  <div id="high-value-confirm-modal" class="hidden no-print" style="position:fixed; inset:0; z-index:9999; background:rgba(4,8,20,0.84); backdrop-filter:blur(6px); display:flex; align-items:center; justify-content:center; padding:16px;">
+    <div style="width:100%; max-width:460px; background:var(--card); border:1px solid rgba(251,191,36,0.45); border-radius:16px; padding:20px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <strong style="font-size:16px; color:var(--amber);">High-Value Transfer Cooldown Review</strong>
+        <span class="pill pill-amber">Safety Guard</span>
+      </div>
+      <p class="muted" style="font-size:13px; margin-bottom:12px;">Double-check the recipient and amount before generating the irreversible zero-knowledge STARK transaction.</p>
+      <div style="background:var(--bg-elev); border:1px solid var(--border); border-radius:10px; padding:12px; font-size:12.5px; display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">
+        <div><span class="muted">Recipient:</span> <span id="hv-confirm-to" class="mono" style="word-break:break-all;"></span></div>
+        <div><span class="muted">Amount:</span> <strong id="hv-confirm-amt" class="mono" style="color:var(--emerald);"></strong></div>
+        <div><span class="muted">Encrypted Memo:</span> <span id="hv-confirm-memo" class="mono"></span></div>
+      </div>
+      <div id="hv-confirm-countdown" class="banner banner-warn" style="font-size:12.5px; margin-bottom:12px;">Reviewing transfer details (5s)…</div>
+      <div class="inline-row" style="justify-content:flex-end; gap:8px;">
+        <button type="button" class="btn btn-secondary btn-sm" data-click="cancelHighValueSend()">Cancel</button>
+        <button id="btn-hv-confirm" type="button" class="btn btn-emerald btn-sm" disabled data-click="confirmHighValueSend()">Confirm in 5s…</button>
+      </div>
     </div>
   </div>
 

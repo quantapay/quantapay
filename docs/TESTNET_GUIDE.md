@@ -1,6 +1,6 @@
 # QuantaPay (`QTP`) Public Research Testnet Guide & Test Cases
 
-**Active Release:** `v0.23.3-testnet` · **Chain ID:** `quantapay-testnet-1` · **Consensus:** HotStuff Linear O(N) ML-DSA-65 BFT (4 Sovereign Validators · 3/4 QC)
+**Active Release:** `v0.23.4-testnet` · **Chain ID:** `quantapay-testnet-1` · **Consensus:** HotStuff Linear O(N) ML-DSA-65 BFT (4 Sovereign Validators · 3/4 QC)
 
 > **Important Notice:** QuantaPay is an open research testnet. Testnet `QTP` tokens carry **zero monetary value**, are not offered for sale, and ledger state may be reset prior to mainnet launch. Never reuse mainnet or real-money passphrases or seeds.
 
@@ -58,14 +58,19 @@ Designed for general testers and wallet users. Requires only a modern browser.
 3. Verify any 2 shares restore the exact same `qtpzk1...` address, while 1 share reveals 0 bits.
 
 ### TC-1.5 Air-Gapped Offline HTML Wallet
-1. Download `quantapay-wallet-offline.html` and `SHA256SUMS.txt` from [GitHub Releases (`v0.23.3-testnet`)](https://github.com/quantapay/quantapay/releases/tag/v0.23.3-testnet).
+1. Download `quantapay-wallet-offline.html` and `SHA256SUMS.txt` from [GitHub Releases (`v0.23.4-testnet`)](https://github.com/quantapay/quantapay/releases/tag/v0.23.4-testnet).
 2. Verify SHA-256 checksum locally, disconnect network/Wi-Fi, open the HTML file locally, and verify keygen, Shamir split/recover, and note inspection work 100% offline.
+
+### TC-1.6 Installable Mobile PWA, QR Image Fallback & High-Value Send Guard
+1. Open [https://wallet.quantapay.org](https://wallet.quantapay.org) on desktop or mobile and click **Install App** (or *Add to Home Screen*) to install the zero-custody Progressive Web App (`manifest.webmanifest` + network-first `sw.js` app shell).
+2. Open **Send Private QTP** -> **Scan QR** and verify live camera scanning, **Upload QR Image** screenshot decoding, and quick-paste parsing for `pay@domain.com`, `@handle`, `quantapay:`, and `qtpinv1...` payloads.
+3. Confirm the local **High-Value Cooldown Guard** (default `>= 100 QTP`, configurable) prompts a 5-second safety review modal before generating an irreversible zk-STARK transaction.
 
 ---
 
 ## Track 2 — Commerce, Recovery Vaults, Subscriptions & Atomic Swaps (5–10 min)
 
-Build `pqpay` from source or download the verified `v0.23.3-testnet` CLI binary to test Layer-1 application primitives against `https://explorer.quantapay.org`:
+Build `pqpay` from source or download the verified `v0.23.4-testnet` CLI binary to test Layer-1 application primitives against `https://explorer.quantapay.org`:
 
 ### TC-2.1 Email-Style Addresses (`pay@yourdomain.com`), `@handles` & Short Pointers
 Instead of sharing a 3,000+ character post-quantum `qtpzk1...` stealth address, recipients can accept private payments just like an email address (`pay@yourdomain.com` — **free, zero L1 bloat** via signed `/.well-known/quantapay.json` or DNS TXT), via an on-chain `@handle`, or via a deterministic 69-char `qtp1s...` short pointer:
@@ -88,7 +93,8 @@ pqpay scan-server --rpc=https://explorer.quantapay.org --listen=127.0.0.1:8090 -
 ```
 Confirm `pqpay scan-server` syncs incoming shielded outputs using only the read-only `qtpvk1...` viewing key (zero spend keys on server).
 
-### TC-2.3 Timelocked `M-of-N` Social Recovery Vault & Owner Veto
+### TC-2.3 Timelocked `M-of-N` Social, Inheritance & Cooldown Vaults (`ML-DSA-87`)
+Test one-click **Family Inheritance (1 Year / 90 Days)** and **High-Value Cooldown (24 Hours)** presets with live timelock countdowns in the Web Wallet (`Social Vault` tab) or via CLI:
 ```bash
 pqpay vault create --file=owner.json --label="Cold-Vault" --guardians=<pk1>,<pk2>,<pk3> --threshold=2 --delay=6 --rpc=https://explorer.quantapay.org
 pqpay vault approve --file=guardian1.json --vault=<id> --new-owner-pk=<hex> --new-owner-addr=qtpzk1... --rpc=https://explorer.quantapay.org
@@ -110,6 +116,13 @@ pqpay swap list --rpc=https://explorer.quantapay.org
 ```
 Test posting/taking ML-DSA-87 signed offers on `wallet.quantapay.org` or CLI (`pqpay swap post|take|create|claim|refund`) and verify Monero 2-of-2 split-key (`xmr-keygen` / `xmr-address` / `xmr-combine`) and Bitcoin/Zcash P2WSH/P2SH script generation.
 
+### TC-2.6 Multi-Currency Selective Tax Compliance Export (`qtpvk1...`)
+Export RFC-4180 CSV cost-basis records (`USD, EUR, GBP, CHF, JPY`) using **only** a read-only viewing key (`zero spend key` on disk/memory):
+```bash
+pqpay wallet tax-export --view-key=qtpvk1... --currency=USD,EUR --rpc=https://explorer.quantapay.org --out=qtp-tax.csv
+```
+Verify each incoming note records block height, UTC receipt timestamp, net QTP amount, encrypted memo classification, and SHA-256 checksum.
+
 ---
 
 ## Track 3 — Node & Validator Operators (10–15 min)
@@ -117,7 +130,7 @@ Test posting/taking ML-DSA-87 signed offers on `wallet.quantapay.org` or CLI (`p
 Requirements: Linux `amd64` or `arm64`, ~2 GB RAM recommended (or `GOMEMLIMIT=1050MiB GOGC=50` on compact 1.5 GB VMs), TCP `9000` outbound (and inbound `9000` for public peers, or `--tor` for Tor-only zero-inbound validators).
 
 ### TC-3.1 Verify Release Checksums (Zero `curl | bash`)
-Download `pqpay-linux-amd64` (or `arm64`), `pqpayd-linux-amd64`, `pqpay-visor-linux-amd64`, and `SHA256SUMS.txt` from [v0.23.3-testnet](https://github.com/quantapay/quantapay/releases/tag/v0.23.3-testnet):
+Download `pqpay-linux-amd64` (or `arm64`), `pqpayd-linux-amd64`, `pqpay-visor-linux-amd64`, and `SHA256SUMS.txt` from [v0.23.4-testnet](https://github.com/quantapay/quantapay/releases/tag/v0.23.4-testnet):
 ```bash
 sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
@@ -137,7 +150,7 @@ Note: If running a Tor-only validator (`PQPAY_TOR_ALL=true`), configure `SocksPo
 pqpay init-validator --check --rpc http://127.0.0.1:8080
 curl -s http://127.0.0.1:8080/api/status | grep -E '"(height|node_version|state_root|active_validators)"'
 ```
-Confirm `Overall Healthy: true`, `node_version` matches `v0.23.3-testnet`, and `height` + `state_root` match [https://explorer.quantapay.org/api/status](https://explorer.quantapay.org/api/status).
+Confirm `Overall Healthy: true`, `node_version` matches `v0.23.4-testnet`, and `height` + `state_root` match [https://explorer.quantapay.org/api/status](https://explorer.quantapay.org/api/status).
 
 ### TC-3.4 Permissionless On-Chain Staking Lifecycle
 Once synced and funded with >= `100 QTP` (testnet bond minimum):

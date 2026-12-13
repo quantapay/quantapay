@@ -82,6 +82,18 @@ const state = {
   syncCancelToken: 0,
   generatedShares: [],
   importedVaultFileObj: null,
+  deferredInstallPrompt: null,
+  highValueThresholdQTP: (function () {
+    try {
+      const raw = localStorage.getItem('quantapay_hv_guard_qtp_v1');
+      if (raw !== null && raw !== '') {
+        const v = parseFloat(raw);
+        if (Number.isFinite(v) && v >= 0) return v;
+      }
+    } catch (_) {}
+    return 100;
+  })(),
+  hvConfirmTimer: null,
   inactivityTimer: null,
   swapSecret: null,
   lastQtpSwapId: '',
@@ -504,9 +516,51 @@ async function bootWASM() {
   document.getElementById('wasm-sha256').textContent = state.wasmSha256;
 
   await initDesktopIntegration();
+  initPWASupport();
+  updateVaultDelayPreview();
+  updateHighValueGuardLabel();
 
   document.getElementById('view-loading').classList.add('hidden');
   renderWelcomeScreen();
+}
+
+function initPWASupport() {
+  try {
+    if (
+      !state.offlineEmbedded &&
+      !state.desktopMode &&
+      (window.location.protocol === 'https:' ||
+        window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1') &&
+      'serviceWorker' in navigator
+    ) {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+      document.getElementById('btn-install-pwa')?.classList.remove('hidden');
+    });
+    window.addEventListener('appinstalled', () => {
+      state.deferredInstallPrompt = null;
+      document.getElementById('btn-install-pwa')?.classList.add('hidden');
+      showToast('QuantaPay Vault installed as an app!');
+    });
+  } catch (_) {}
+}
+
+async function promptInstallPWA() {
+  if (!state.deferredInstallPrompt) {
+    showToast('Use your browser menu -> Add to Home Screen / Install App.');
+    return;
+  }
+  const promptEvt = state.deferredInstallPrompt;
+  state.deferredInstallPrompt = null;
+  document.getElementById('btn-install-pwa')?.classList.add('hidden');
+  try {
+    await promptEvt.prompt();
+    await promptEvt.userChoice;
+  } catch (_) {}
 }
 
 async function initDesktopIntegration() {
@@ -1025,7 +1079,50 @@ async function claimTestnetFaucet() {
   }
 }
 
-// ---------- Phase 5B: Post-Quantum Timelocked Social Recovery Vaults ----------
+// ---------- Phase 5B: Post-Quantum Timelocked Social Recovery & Inheritance Vaults ----------
+function formatBlocksDuration(blocks) {
+  const b = Math.max(0, Number(blocks) || 0);
+  const secs = b * 3;
+  if (secs < 120) return `${secs} sec`;
+  if (secs < 7200) return `${(secs / 60).toFixed(1)} min`;
+  if (secs < 172800) return `${(secs / 3600).toFixed(1)} hr`;
+  const days = secs / 86400;
+  if (days >= 365) return `${days.toFixed(0)} days (${(days / 365).toFixed(2)} yr)`;
+  return `${days.toFixed(1)} days`;
+}
+
+function updateVaultDelayPreview() {
+  const el = document.getElementById('vault-delay-human');
+  const inp = document.getElementById('vault-delay');
+  if (!el || !inp) return;
+  const blocks = parseInt(inp.value, 10);
+  if (!Number.isFinite(blocks) || blocks < 2) {
+    el.textContent = 'Minimum 2 blocks (~6 sec at 3s/block)';
+    return;
+  }
+  el.textContent = `≈ ${formatBlocksDuration(blocks)} at 3s/block · Owner can veto any time before execution`;
+}
+
+function applyVaultPreset(kind) {
+  const labelEl = document.getElementById('vault-label');
+  const threshEl = document.getElementById('vault-threshold');
+  const delayEl = document.getElementById('vault-delay');
+  if (!labelEl || !threshEl || !delayEl) return;
+  const presets = {
+    inheritance_1y: { label: 'Family Inheritance Vault (1-Year Switch)', threshold: 2, delay: 10512000 },
+    inheritance_90d: { label: 'Family Inheritance Vault (90-Day Switch)', threshold: 2, delay: 2592000 },
+    cooldown_24h: { label: 'High-Value Cooldown Vault (24h Owner Veto)', threshold: 2, delay: 28800 },
+    testnet_demo: { label: 'My PQ Savings Vault (Testnet Demo)', threshold: 2, delay: 6 },
+  };
+  const cfg = presets[kind];
+  if (!cfg) return;
+  labelEl.value = cfg.label;
+  threshEl.value = String(cfg.threshold);
+  delayEl.value = String(cfg.delay);
+  updateVaultDelayPreview();
+  showToast(`Applied vault preset (${formatBlocksDuration(cfg.delay)} veto window)`);
+}
+
 async function doCreateSocialVault() {
   const errEl = document.getElementById('vault-create-err');
   const okEl = document.getElementById('vault-create-ok');
@@ -1080,10 +1177,16 @@ async function refreshSocialVaults() {
       if (pr) {
         const approvals = Object.keys(pr.approvals || {}).length;
         const unlocked = v.status === 'RECOVERY_PENDING' && curH >= pr.execute_after_height;
+        const remBlocks = pr.execute_after_height ? Math.max(0, pr.execute_after_height - curH) : 0;
+        const countdownNote = pr.execute_after_height
+          ? (unlocked
+              ? ` · <strong style="color:var(--emerald);">Timelock Unlocked (Ready to Execute)</strong>`
+              : ` · Timelock Unlock: <strong>#${pr.execute_after_height}</strong> (${remBlocks} blocks / ≈ ${formatBlocksDuration(remBlocks)} left · Owner Veto Window Active)`)
+          : '';
         prHtml = `
           <div class="banner banner-warn" style="margin-top:10px; margin-bottom:0;">
             <strong>Pending Recovery:</strong> New Owner <span class="mono">${escapeHtml(pr.new_owner_pk_hash.slice(0, 16))}…</span> · Approvals: <strong>${approvals}/${v.guardian_threshold}</strong>
-            ${pr.execute_after_height ? ` · Timelock Unlock: <strong>#${pr.execute_after_height}</strong> (Current: #${curH})` : ''}
+            ${countdownNote}
             <div class="inline-row" style="margin-top:8px;">
               ${isOwner ? `<button class="btn btn-danger btn-sm" data-click="doCancelVault('${v.id}', ${pr.initiated_height})">✋ Owner Veto (Cancel Recovery)</button>` : ''}
               ${unlocked ? `<button class="btn btn-emerald btn-sm" data-click="doExecuteVault('${v.id}')">⚡ Execute Recovery (Run Contracts VM)</button>` : ''}
@@ -1102,7 +1205,7 @@ async function refreshSocialVaults() {
               <strong>${escapeHtml(v.label)}</strong> ${roleBadge} ${statusBadge}
               <div class="muted mono" style="font-size:11.5px; margin-top:4px;">
                 Vault ID: ${escapeHtml(v.id)}<br/>
-                Owner PK: ${escapeHtml(v.owner_pk_hash.slice(0, 20))}… · Policy: ${v.guardian_threshold}-of-${(v.guardians || []).length} · Timelock: ${v.delay_blocks} blocks · Predicate: ${escapeHtml((v.predicate_hash || '').slice(0, 14))}…
+                Owner PK: ${escapeHtml(v.owner_pk_hash.slice(0, 20))}… · Policy: ${v.guardian_threshold}-of-${(v.guardians || []).length} · Timelock: ${v.delay_blocks} blocks (≈ ${formatBlocksDuration(v.delay_blocks)}) · Predicate: ${escapeHtml((v.predicate_hash || '').slice(0, 14))}…
               </div>
             </div>
           </div>
@@ -3402,11 +3505,11 @@ async function openQRScanner() {
   if (!modal || !video) return;
   modal.classList.remove('hidden');
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    status.textContent = 'Camera API unavailable in this browser context (HTTPS required). Paste the QR URI directly into the Recipient box.';
+    status.textContent = 'Live camera unavailable here. Upload a QR screenshot or paste the URI below.';
     return;
   }
   if (typeof window.BarcodeDetector === 'undefined') {
-    status.textContent = 'Native BarcodeDetector QR decoding is supported in Chrome / Edge / Android Chrome. On Safari/Firefox, scan with your phone camera app to open the QuantaPay Pay Link directly!';
+    status.textContent = 'Live camera QR decoding requires Chrome/Edge/Android BarcodeDetector. Paste the QR link below or open the QuantaPay Pay Link with your phone camera.';
     return;
   }
   try {
@@ -3448,6 +3551,55 @@ function closeQRScanner() {
   document.getElementById('qr-scanner-modal')?.classList.add('hidden');
 }
 
+function triggerQRImagePicker() {
+  document.getElementById('qr-file-input')?.click();
+}
+
+async function decodeQRImageFile(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const status = document.getElementById('qr-scanner-status');
+  try {
+    if (typeof window.BarcodeDetector === 'undefined' || typeof createImageBitmap !== 'function') {
+      if (status) status.textContent = 'Image QR decoding requires Chrome/Edge/Android BarcodeDetector. Paste the payment URI below instead.';
+      document.getElementById('qr-manual-input')?.focus();
+      return;
+    }
+    const bitmap = await createImageBitmap(file);
+    try {
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      const codes = await detector.detect(bitmap);
+      if (codes && codes.length > 0 && codes[0].rawValue) {
+        const raw = String(codes[0].rawValue).trim();
+        closeQRScanner();
+        handleScannedOrLinkedPaymentPayload(raw);
+        showToast('✓ QR code decoded from image!');
+        return;
+      }
+      if (status) status.textContent = 'No QR code detected in that image. Try cropping closer or paste the payment URI below.';
+    } finally {
+      if (typeof bitmap.close === 'function') bitmap.close();
+    }
+  } catch (e) {
+    if (status) status.textContent = 'Could not decode QR image: ' + e.message;
+  } finally {
+    input.value = '';
+  }
+}
+
+function applyManualQRPayload() {
+  const inp = document.getElementById('qr-manual-input');
+  const val = (inp ? inp.value : '').trim();
+  if (!val) {
+    showToast('Paste a quantapay: URI, pay@domain.com, @handle, or qtpinv1... code first.');
+    return;
+  }
+  if (inp) inp.value = '';
+  closeQRScanner();
+  handleScannedOrLinkedPaymentPayload(val);
+  showToast('✓ Payment payload applied!');
+}
+
 function applyInvoiceObjectToSend(inv, perPersonAtomic, expired, isCheckout, checkoutOrigin) {
   const banner = document.getElementById('send-invoice-banner');
   state.activeCheckout = isCheckout ? {
@@ -3486,8 +3638,11 @@ function applyInvoiceObjectToSend(inv, perPersonAtomic, expired, isCheckout, che
 }
 
 function handleScannedOrLinkedPaymentPayload(raw) {
-  const s = String(raw || '').trim();
+  let s = String(raw || '').trim();
   if (!s) return;
+  if (s.toLowerCase().startsWith('mailto:')) {
+    s = s.slice(7).split('?')[0].trim();
+  }
   if (s.includes('#invoice=') || s.startsWith('qtpinv1')) {
     try {
       const parsed = wasmCall('parseInvoice', s);
@@ -3588,6 +3743,10 @@ function applyPendingDeepLinkPayment() {
       document.getElementById('send-to').value = rawUri;
       switchTab('send');
       liveValidateRecipient();
+      return;
+    }
+    if (hash === '#tab=send' || hash === '#tab=pos' || hash === '#tab=vault' || hash === '#tab=swap' || hash === '#tab=recovery' || hash === '#tab=audit' || hash === '#tab=security') {
+      switchTab(hash.slice('#tab='.length));
     }
   } catch (_) {}
 }
@@ -4013,7 +4172,83 @@ async function fetchConsistentMerklePaths(base, notes) {
   throw new Error('Chain tip advanced while fetching Merkle paths; please retry send');
 }
 
-async function doSendPrivateTx() {
+function updateHighValueGuardLabel() {
+  const el = document.getElementById('hv-guard-summary');
+  if (!el) return;
+  if (state.highValueThresholdQTP > 0) {
+    el.textContent = `High-Value Cooldown Guard: ≥ ${state.highValueThresholdQTP} QTP (5s review before signing)`;
+  } else {
+    el.textContent = 'High-Value Cooldown Guard: OFF';
+  }
+}
+
+function configureHighValueGuard() {
+  const cur = String(state.highValueThresholdQTP);
+  const next = prompt('Require a 5-second safety review modal for sends at or above how many QTP? (Enter 0 to disable):', cur);
+  if (next === null) return;
+  const val = parseFloat(next.trim());
+  if (!Number.isFinite(val) || val < 0) {
+    showToast('Enter a non-negative QTP threshold (or 0 to disable).');
+    return;
+  }
+  state.highValueThresholdQTP = val;
+  try { localStorage.setItem('quantapay_hv_guard_qtp_v1', String(val)); } catch (_) {}
+  updateHighValueGuardLabel();
+  showToast(val > 0 ? `High-Value Cooldown Guard set to ≥ ${val} QTP` : 'High-Value Cooldown Guard disabled');
+}
+
+function cancelHighValueSend() {
+  if (state.hvConfirmTimer) {
+    clearInterval(state.hvConfirmTimer);
+    state.hvConfirmTimer = null;
+  }
+  document.getElementById('high-value-confirm-modal')?.classList.add('hidden');
+}
+
+function confirmHighValueSend() {
+  cancelHighValueSend();
+  doSendPrivateTx(true);
+}
+
+function openHighValueConfirmModal(toLabel, amtFloat, memo) {
+  cancelHighValueSend();
+  const modal = document.getElementById('high-value-confirm-modal');
+  const toEl = document.getElementById('hv-confirm-to');
+  const amtEl = document.getElementById('hv-confirm-amt');
+  const memoEl = document.getElementById('hv-confirm-memo');
+  const cdEl = document.getElementById('hv-confirm-countdown');
+  const btn = document.getElementById('btn-hv-confirm');
+  if (!modal || !btn || !cdEl) {
+    doSendPrivateTx(true);
+    return;
+  }
+  if (toEl) toEl.textContent = toLabel;
+  if (amtEl) amtEl.textContent = `${amtFloat} QTP`;
+  if (memoEl) memoEl.textContent = memo ? memo : '(none)';
+
+  let left = 5;
+  btn.disabled = true;
+  btn.textContent = `Confirm in ${left}s…`;
+  cdEl.textContent = `Reviewing transfer details (${left}s)…`;
+  modal.classList.remove('hidden');
+
+  state.hvConfirmTimer = setInterval(() => {
+    left--;
+    if (left > 0) {
+      btn.textContent = `Confirm in ${left}s…`;
+      cdEl.textContent = `Reviewing transfer details (${left}s)…`;
+    } else {
+      clearInterval(state.hvConfirmTimer);
+      state.hvConfirmTimer = null;
+      btn.disabled = false;
+      btn.textContent = 'Confirm & Sign zk-STARK';
+      cdEl.textContent = 'Cooldown complete — verify recipient and amount above, then confirm.';
+    }
+  }, 1000);
+}
+
+async function doSendPrivateTx(bypassHighValueGuard) {
+  const skipHvGuard = bypassHighValueGuard === true;
   const errEl = document.getElementById('send-error');
   const resEl = document.getElementById('send-result');
   const btn = document.getElementById('btn-send');
@@ -4033,6 +4268,7 @@ async function doSendPrivateTx() {
       to = document.getElementById('send-to').value.trim();
     }
     if (!to) throw new Error('Recipient (@handle, qtp1s..., or qtpzk1...) is required');
+    const displayRecipient = to;
     if (!to.startsWith('qtpzk1')) {
       if (state.resolvedRecipient && state.resolvedRecipient.query.toLowerCase() === to.toLowerCase() && state.resolvedRecipient.address) {
         to = state.resolvedRecipient.address;
@@ -4050,6 +4286,15 @@ async function doSendPrivateTx() {
       memo = rf.memo;
     }
     if (!(amtFloat > 0)) throw new Error('Amount must be greater than 0');
+
+    if (!skipHvGuard && state.highValueThresholdQTP > 0 && amtFloat >= state.highValueThresholdQTP) {
+      openHighValueConfirmModal(
+        displayRecipient === to ? to : `${displayRecipient} (${to.slice(0, 22)}…)`,
+        amtFloat,
+        memo
+      );
+      return;
+    }
 
     const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
     state.sendRunning = true;
@@ -5533,13 +5778,18 @@ function printRecoveryCards() {
 
 const UI_ACTIONS = {
       addShamirInputRow,
+      applyManualQRPayload,
       applyShamirPreset,
+      applyVaultPreset,
       autoFillEvmTokenContract,
       cancelConsolidation,
+      cancelHighValueSend,
       cancelPOSCheckout,
       cancelSendBatch,
       claimTestnetFaucet,
       closeQRScanner,
+      configureHighValueGuard,
+      confirmHighValueSend,
       connectMetaMask,
       copyAllPaymentProofs,
       copyPOSPayLink,
@@ -5547,6 +5797,7 @@ const UI_ACTIONS = {
       copyPaymentShareURL,
       copyPaymentURI,
       copyText,
+      decodeQRImageFile,
       disableScanServer,
       dismissBackupReminder,
       doAuditViewingKey,
@@ -5607,6 +5858,7 @@ const UI_ACTIONS = {
       printRecoveryCards,
       promptClaimQtpSwap,
       promptGuardianApprove,
+      promptInstallPWA,
       refreshCrossChainSwaps,
       refreshDelegatedStaking,
       refreshMyDirectoryStatus,
@@ -5635,6 +5887,7 @@ const UI_ACTIONS = {
       toggleMnemonicVisibility,
       togglePOSSound,
       toggleViewingKeyReveal,
+      triggerQRImagePicker,
       unlockSavedVault,
       updateConsolidatePreview,
       updateEvmModeLabels,
@@ -5642,6 +5895,7 @@ const UI_ACTIONS = {
       updateQuickSwapQuote,
       updateSendSplitPreview,
       updateSubFormHints,
+      updateVaultDelayPreview,
       verifyCrossSentryConsensus,
       verifyGeneratedSharesRoundTrip
 };

@@ -210,7 +210,7 @@
     <div class="container">
       <div class="badge-live">
         <span class="pulse"></span>
-        <span id="live-banner">Public Research Testnet · v0.23.3-testnet · 4-Validator BFT Live</span>
+        <span id="live-banner">Public Research Testnet · v0.23.4-testnet · 4-Validator BFT Live</span>
       </div>
       <h1><span class="grad-text">Public Testnet Guide</span> &amp; Test Cases</h1>
       <p class="hero-sub">
@@ -219,14 +219,14 @@
       <div class="hero-cta">
         <a href="https://wallet.quantapay.org" class="btn btn-primary" target="_blank" rel="noopener">Launch Web Wallet ↗</a>
         <a href="https://explorer.quantapay.org" class="btn btn-secondary" target="_blank" rel="noopener">Open Explorer ↗</a>
-        <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.3-testnet" class="btn btn-secondary" target="_blank" rel="noopener">Release v0.23.3 ↗</a>
+        <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.4-testnet" class="btn btn-secondary" target="_blank" rel="noopener">Release v0.23.4 ↗</a>
         <a href="https://github.com/quantapay/quantapay/discussions" class="btn btn-secondary" target="_blank" rel="noopener">Discussions ↗</a>
       </div>
 
       <div class="telemetry" aria-label="Live testnet telemetry">
         <div class="tel-cell">
           <div class="tel-k">Chain / Version</div>
-          <div class="tel-v" id="t-ver" style="color:var(--cyan);">v0.23.3-testnet</div>
+          <div class="tel-v" id="t-ver" style="color:var(--cyan);">v0.23.4-testnet</div>
           <div class="tel-s" id="t-chain">quantapay-testnet-1</div>
         </div>
         <div class="tel-cell">
@@ -315,10 +315,10 @@ pqpay wallet recover --file=restored.json "qtpshare1-..." "qtpshare1-..."</code>
         </div>
 
         <div class="card">
-          <h3><span class="tc-id">TC-1.4</span> Air-Gapped Single-File Offline HTML</h3>
+          <h3><span class="tc-id">TC-1.4</span> Mobile PWA, QR Image Fallback &amp; Offline HTML</h3>
           <ul>
-            <li>Download <code>quantapay-wallet-offline.html</code> and <code>SHA256SUMS.txt</code> from <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.3-testnet" target="_blank" rel="noopener">v0.23.3-testnet</a>.</li>
-            <li>Verify SHA-256 checksum, disconnect Wi-Fi/Ethernet, open the local file, and test offline keygen + Shamir split/recover.</li>
+            <li>Install <strong>QuantaPay Vault</strong> as a standalone mobile/desktop PWA (<code>manifest.webmanifest</code> + network-first <code>sw.js</code> app shell), test camera/image QR upload + 5s high-value cooldown guard, or download <code>quantapay-wallet-offline.html</code> from <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.4-testnet" target="_blank" rel="noopener">v0.23.4-testnet</a>.</li>
+            <li>Verify SHA-256 checksum, disconnect Wi-Fi/Ethernet, open the offline file, and test offline keygen + Shamir split/recover.</li>
           </ul>
         </div>
       </div>
@@ -351,8 +351,8 @@ pqpay scan-server --rpc=https://explorer.quantapay.org \
         </div>
 
         <div class="card">
-          <h3><span class="tc-id">TC-2.3</span> Timelocked Social Vaults &amp; Subscriptions</h3>
-          <p>Test <code>M-of-N</code> guardian recovery with owner veto cancel, plus zero-custody USD/qUSD L1 subscriptions.</p>
+          <h3><span class="tc-id">TC-2.3</span> Inheritance, Cooldown Vaults &amp; Subscriptions</h3>
+          <p>Test 1-click <strong>Family Inheritance (1 Year / 90 Days)</strong> &amp; <strong>Cooldown (24h)</strong> <code>M-of-N</code> vaults with owner veto cancel, plus zero-custody USD/qUSD L1 subscriptions.</p>
 <pre><code>pqpay vault create --file=owner.json --label="Vault" \
   --guardians=&lt;pk1&gt;,&lt;pk2&gt;,&lt;pk3&gt; --threshold=2 --delay=6 \
   --rpc=https://explorer.quantapay.org
@@ -365,6 +365,12 @@ pqpay sub list --rpc=https://explorer.quantapay.org</code></pre>
 <pre><code>pqpay swap secret
 pqpay swap offers --rpc=https://explorer.quantapay.org
 pqpay swap xmr-keygen</code></pre>
+        </div>
+
+        <div class="card" style="grid-column:1 / -1;">
+          <h3><span class="tc-id">TC-2.5</span> Multi-Currency Selective Tax Compliance Export (<code>qtpvk1...</code>)</h3>
+          <p>Export RFC-4180 CSV cost-basis records (<code>USD, EUR, GBP, CHF, JPY</code>) using only a read-only viewing key (zero spend keys required):</p>
+<pre><code>pqpay wallet tax-export --view-key=qtpvk1... --currency=USD,EUR --rpc=https://explorer.quantapay.org --out=qtp-tax.csv</code></pre>
         </div>
       </div>
     </div>
@@ -380,7 +386,7 @@ pqpay swap xmr-keygen</code></pre>
       <div class="grid-2">
         <div class="card">
           <h3><span class="tc-id">TC-3.1</span> Verify SHA-256 &amp; Safe Zero-Touch Bootstrap</h3>
-          <p>Download release binaries + <code>SHA256SUMS.txt</code> from <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.3-testnet" target="_blank" rel="noopener">v0.23.3-testnet</a> (zero <code>curl | bash</code>):</p>
+          <p>Download release binaries + <code>SHA256SUMS.txt</code> from <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.4-testnet" target="_blank" rel="noopener">v0.23.4-testnet</a> (zero <code>curl | bash</code>):</p>
 <pre><code>sha256sum -c SHA256SUMS.txt --ignore-missing
 sudo pqpay init-validator --network testnet --moniker my-val \
   --reward-addr qtpzk1... --apply
@@ -453,7 +459,7 @@ sha256sum pqpayd-local</code></pre>
         </div>
         <div class="card">
           <h3 style="color:var(--cyan);">Bugs &amp; UX Issues</h3>
-          <p>Include release tag (<code>v0.23.3-testnet</code>), OS/browser, reproduction steps, and <code>/api/status</code> height.</p>
+          <p>Include release tag (<code>v0.23.4-testnet</code>), OS/browser, reproduction steps, and <code>/api/status</code> height.</p>
           <a href="https://github.com/quantapay/quantapay/issues" target="_blank" rel="noopener">Open GitHub Issue ↗</a>
         </div>
         <div class="card">
@@ -491,7 +497,7 @@ async function loadTelemetry() {
     const r = await fetch('https://explorer.quantapay.org/api/status', { cache: 'no-store' });
     if (!r.ok) throw new Error('status ' + r.status);
     const st = await r.json();
-    document.getElementById('t-ver').textContent = st.node_version || 'v0.23.3-testnet';
+    document.getElementById('t-ver').textContent = st.node_version || 'v0.23.4-testnet';
     document.getElementById('t-chain').textContent = st.chain_id || 'quantapay-testnet-1';
     document.getElementById('t-height').textContent = '#' + Number(st.height).toLocaleString();
     document.getElementById('t-root').textContent = 'Poseidon Root: ' + (st.state_root || '').slice(0, 16) + '...';
@@ -502,7 +508,7 @@ async function loadTelemetry() {
     if (st.faucet_amount_qtp) document.getElementById('t-faucet').textContent = st.faucet_amount_qtp + ' QTP / 1h';
     if (st.pq_tls_curve) document.getElementById('t-tls').textContent = st.pq_tls_curve;
     document.getElementById('live-banner').textContent =
-      'Public Research Testnet · ' + (st.node_version || 'v0.23.3-testnet') + ' · Block #' + Number(st.height).toLocaleString();
+      'Public Research Testnet · ' + (st.node_version || 'v0.23.4-testnet') + ' · Block #' + Number(st.height).toLocaleString();
   } catch (e) {
     document.getElementById('t-height').textContent = 'Live @ Explorer';
   }
