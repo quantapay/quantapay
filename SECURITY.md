@@ -10,8 +10,7 @@ QuantaPay (`QTP`) is currently an open-source research testnet. Independent thir
 
 If you discover a security vulnerability — including zk-STARK soundness bugs, AIR constraint under-constraining, post-quantum signature/KEM misuse, BFT consensus/slashing bypasses, monetary supply-cap violations, ChainID/replay bugs, or P2P/RPC memory/CPU DoS vectors — please report it privately rather than opening a public issue:
 
-- **Preferred**: GitHub **Private Vulnerability Reporting** ("Security" tab -> "Report a vulnerability").
-- **Email**: `security@quantapay.org`
+- **Only Accepted Channel**: GitHub **Private Vulnerability Reporting** ([https://github.com/quantapay/quantapay/security/advisories/new](https://github.com/quantapay/quantapay/security/advisories/new) — "Security" tab -> "Report a vulnerability").
 
 Please include:
 1. A clear description of the affected package and concrete exploit impact.
@@ -50,8 +49,9 @@ To reward independent security researchers prior to Mainnet launch, QuantaPay op
 - **Rules of Engagement**:
   - **First Valid Report Wins**: Only the first reporter for a given root cause is eligible (duplicates are ineligible).
   - **Local Reproduction Required — No Live Attacks**: Do not run volumetric DDoS, faucet spam, or destructive infrastructure attacks against live public testnet nodes; reproduce DoS and consensus exploits locally via `go test` or `pqpay devnet`.
-  - **Private Disclosure**: Submit privately via GitHub **Private Vulnerability Reporting** (or `security@quantapay.org`) with a reproducible PoC or failing `go test -race` / Python test; premature public disclosure disqualifies eligibility.
-  - **Out of Scope**: Automated scanner noise without concrete exploit impact, theoretical issues without a PoC, third-party hosting/DNS/CDN issues, and known pre-Mainnet gaps already listed in [`audit/SECURITY_AUDIT_SCOPE.md`](audit/SECURITY_AUDIT_SCOPE.md).
+  - **Private Disclosure**: Submit privately via GitHub **Private Vulnerability Reporting** with a reproducible PoC or failing `go test -race` / Python test; premature public disclosure disqualifies eligibility.
+  - **Mandatory Reproducible PoC / Zero Tolerance for AI Spam**: Reports must pinpoint real file paths, symbols, and a working local reproduction (`go test`, Python PoC, or Foundry/Solidity test). Generic LLM-generated essays ("AI slop"), hallucinated functions/packages, theoretical claims without exploit impact, and automated scanner noise are strictly ineligible and will be closed immediately without payout.
+  - **Out of Scope**: Third-party hosting/DNS/CDN issues, volumetric DDoS against live testnet nodes, and known pre-Mainnet gaps already listed in [`audit/SECURITY_AUDIT_SCOPE.md`](audit/SECURITY_AUDIT_SCOPE.md).
 
 ---
 
