@@ -748,9 +748,20 @@
 
           <div id="send-invoice-banner" class="banner banner-info hidden" style="font-size:13px; margin-bottom:12px;"></div>
 
-          <div class="grid-2" style="align-items:end; margin-bottom:12px;">
-            <div class="form-row" style="margin-bottom:0;">
-              <label class="field-label">Delivery Asset (Native Shielded L1 or Cross-Chain Atomic HTLC)</label>
+          <div class="sub-grid-3" style="margin-bottom:12px;">
+            <div class="form-row">
+              <label class="field-label">I Pay With (My Funding Currency)</label>
+              <select id="send-pay-source" data-change="onSendAssetChange()">
+                <option value="QTP" selected>QTP — My Shielded Balance (~3s L1)</option>
+                <option value="USDC">USD (USDC) → Swap via QTP Rail</option>
+                <option value="EURC">EUR (EURC · EU MiCA) → Swap via QTP Rail</option>
+                <option value="ETH">ETH → Swap via QTP Rail</option>
+                <option value="BTC">BTC → Swap via QTP Rail</option>
+                <option value="XMR">XMR → Swap via QTP Rail</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Recipient Receives</label>
               <select id="send-delivery-asset" data-change="onSendAssetChange()">
                 <option value="QTP" selected>QTP — Native Private Shielded L1 (~3s BFT)</option>
                 <option value="USDC">USDC — Cross-Chain Zero-Custody Atomic HTLC</option>
@@ -763,15 +774,15 @@
                 <option value="ZEC">ZEC (Zcash P2SH) — Cross-Chain Atomic HTLC</option>
               </select>
             </div>
-            <div class="form-row" style="margin-bottom:0;">
-              <label class="field-label">Optional Fiat Value Converter (USD / EUR → QTP)</label>
+            <div class="form-row">
+              <label class="field-label">Fiat Converter (USD / EUR → QTP)</label>
               <div class="inline-row" style="gap:6px;">
                 <input id="send-fiat-amt" type="number" step="0.01" min="0" placeholder="e.g. 50.00" style="flex:1;" />
-                <select id="send-fiat-ccy" style="width:92px;">
+                <select id="send-fiat-ccy" style="width:78px;">
                   <option value="USDC" selected>USD</option>
                   <option value="EURC">EUR</option>
                 </select>
-                <button type="button" class="btn btn-secondary btn-sm" data-click="convertSendFiatToQTP()">↻ Fill QTP</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-click="convertSendFiatToQTP()">↻ Fill</button>
               </div>
             </div>
           </div>
@@ -1355,6 +1366,41 @@
             <button class="btn btn-secondary btn-sm" data-click="refreshSwapTabAll()">↻ Refresh</button>
           </div>
         </div>
+
+        <details class="card" style="padding:14px 18px; margin-bottom:14px;">
+          <summary style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-weight:600;">
+            <span>📒 My External Receiving Addresses (Auto-Fill · Zero External Private Keys Stored)</span>
+            <span id="ext-addr-summary" class="pill">0 saved locally</span>
+          </summary>
+          <div style="margin-top:12px;">
+            <div class="muted" style="font-size:12px; margin-bottom:10px;">
+              Save your own external receiving addresses locally in this browser for automatic fill in Quick Swap, POS Auto-Hedge, and Maker Offers. QuantaPay never mixes quantum-vulnerable ECDSA/Ed25519 private keys into your PQ Vault.
+            </div>
+            <div class="grid-2" style="gap:10px;">
+              <div class="form-row" style="margin-bottom:0;">
+                <label class="field-label">EVM Address (<span class="mono">0x...</span> for USDC / EURC / USDT / LUSD / DAI / ETH)</label>
+                <input id="ext-addr-evm" type="text" class="mono" placeholder="0x..." />
+              </div>
+              <div class="form-row" style="margin-bottom:0;">
+                <label class="field-label">Bitcoin Address (<span class="mono">bc1q...</span> / <span class="mono">1...</span> / <span class="mono">3...</span>)</label>
+                <input id="ext-addr-btc" type="text" class="mono" placeholder="bc1q..." />
+              </div>
+              <div class="form-row" style="margin-bottom:0;">
+                <label class="field-label">Monero Address (<span class="mono">4...</span> / <span class="mono">8...</span>)</label>
+                <input id="ext-addr-xmr" type="text" class="mono" placeholder="4... (Cake Wallet / GUI)" />
+              </div>
+              <div class="form-row" style="margin-bottom:0;">
+                <label class="field-label">Zcash Address (<span class="mono">t3...</span> / <span class="mono">t1...</span> / <span class="mono">u1...</span>)</label>
+                <input id="ext-addr-zec" type="text" class="mono" placeholder="t1... / u1..." />
+              </div>
+            </div>
+            <div class="inline-row" style="margin-top:10px; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-emerald btn-sm" data-click="saveExternalAddresses()">Save External Addresses</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="fillExternalEvmFromMetaMask()">🦊 Fill EVM from MetaMask</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-click="clearExternalAddresses()">Clear</button>
+            </div>
+          </div>
+        </details>
 
         <div id="swap-quick-card" class="card">
           <div class="card-header">

@@ -6,6 +6,7 @@ const RPC_POOL_STORAGE_KEY = 'quantapay_rpc_pool_v1';
 const SCAN_SERVER_URL_KEY = 'quantapay_scan_server_v1';
 const SCAN_SERVER_ADMIN_TOKEN_KEY = 'quantapay_scan_admin_token_v1';
 const CONTACTS_STORAGE_KEY = 'quantapay_contacts_v1';
+const EXT_ADDRS_STORAGE_KEY = 'quantapay_ext_addrs_v1';
 const DEFAULT_RPC = 'https://explorer.quantapay.org';
 const ATOMIC_PER_QTP = 100_000_000;
 const PBKDF2_ITERS = 310000;
@@ -97,6 +98,23 @@ const state = {
       }
     } catch (_) {}
     return 150;
+  })(),
+  externalAddrs: (function () {
+    try {
+      const raw = localStorage.getItem('quantapay_ext_addrs_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            evm: String(parsed.evm || ''),
+            btc: String(parsed.btc || ''),
+            xmr: String(parsed.xmr || ''),
+            zec: String(parsed.zec || ''),
+          };
+        }
+      }
+    } catch (_) {}
+    return { evm: '', btc: '', xmr: '', zec: '' };
   })(),
   posSales: [],
   syncInFlight: false,
@@ -541,6 +559,7 @@ async function bootWASM() {
   updateVaultDelayPreview();
   updateHighValueGuardLabel();
   initPOSHedgeUI();
+  initExternalAddressesUI();
 
   document.getElementById('view-loading').classList.add('hidden');
   renderWelcomeScreen();
@@ -2298,14 +2317,90 @@ function setQuickSwapAmount(qtp) {
   updateQuickSwapQuote();
 }
 
+function initExternalAddressesUI() {
+  const map = state.externalAddrs || { evm: '', btc: '', xmr: '', zec: '' };
+  const evmEl = document.getElementById('ext-addr-evm');
+  const btcEl = document.getElementById('ext-addr-btc');
+  const xmrEl = document.getElementById('ext-addr-xmr');
+  const zecEl = document.getElementById('ext-addr-zec');
+  if (evmEl) evmEl.value = map.evm || '';
+  if (btcEl) btcEl.value = map.btc || '';
+  if (xmrEl) xmrEl.value = map.xmr || '';
+  if (zecEl) zecEl.value = map.zec || '';
+
+  const count = ['evm', 'btc', 'xmr', 'zec'].filter(k => Boolean((map[k] || '').trim())).length;
+  const pill = document.getElementById('ext-addr-summary');
+  if (pill) {
+    pill.className = count > 0 ? 'pill pill-emerald' : 'pill';
+    pill.textContent = `${count} saved locally`;
+  }
+  const evmRcptEl = document.getElementById('evm-recipient');
+  if (evmRcptEl && !evmRcptEl.value.trim() && map.evm) {
+    evmRcptEl.value = map.evm;
+  }
+}
+
+function getExternalReceivingAddr(asset) {
+  const a = String(asset || '').trim().toUpperCase();
+  const map = state.externalAddrs || {};
+  if (a === 'BTC') return (map.btc || '').trim();
+  if (a === 'XMR') return (map.xmr || '').trim();
+  if (a === 'ZEC') return (map.zec || '').trim();
+  if (['ETH', 'USDC', 'EURC', 'USDT', 'LUSD', 'DAI'].includes(a)) return (map.evm || '').trim();
+  return '';
+}
+
+function saveExternalAddresses() {
+  state.externalAddrs = {
+    evm: (document.getElementById('ext-addr-evm')?.value || '').trim(),
+    btc: (document.getElementById('ext-addr-btc')?.value || '').trim(),
+    xmr: (document.getElementById('ext-addr-xmr')?.value || '').trim(),
+    zec: (document.getElementById('ext-addr-zec')?.value || '').trim(),
+  };
+  try { localStorage.setItem(EXT_ADDRS_STORAGE_KEY, JSON.stringify(state.externalAddrs)); } catch (_) {}
+  initExternalAddressesUI();
+  const postAsset = (document.getElementById('ob-post-asset')?.value || '').trim();
+  const postAddrEl = document.getElementById('ob-post-counter-addr');
+  if (postAddrEl && !postAddrEl.value.trim()) {
+    const fill = getExternalReceivingAddr(postAsset);
+    if (fill) postAddrEl.value = fill;
+  }
+  showToast('External receiving addresses saved locally!');
+}
+
+function clearExternalAddresses() {
+  state.externalAddrs = { evm: '', btc: '', xmr: '', zec: '' };
+  try { localStorage.removeItem(EXT_ADDRS_STORAGE_KEY); } catch (_) {}
+  initExternalAddressesUI();
+  showToast('Cleared saved external receiving addresses.');
+}
+
+async function fillExternalEvmFromMetaMask() {
+  try {
+    if (!window.ethereum) throw new Error('MetaMask / Rabby provider not found in this browser');
+    const accts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    if (!accts || !accts[0]) throw new Error('No EVM account selected');
+    const evmEl = document.getElementById('ext-addr-evm');
+    if (evmEl) evmEl.value = accts[0];
+    saveExternalAddresses();
+  } catch (e) {
+    showToast('MetaMask error: ' + e.message);
+  }
+}
+
 function openMakerPostForCurrentPair() {
   const asset = (document.getElementById('qs-asset')?.value || 'USDC').trim();
   const neededMakerSide = state.quickSwapSide === 'SELL_QTP' ? 'BUY_QTP' : 'SELL_QTP';
   setSwapUiMode('advanced');
   const sideEl = document.getElementById('ob-post-side');
   const assetEl = document.getElementById('ob-post-asset');
+  const addrEl = document.getElementById('ob-post-counter-addr');
   if (sideEl) sideEl.value = neededMakerSide;
   if (assetEl) assetEl.value = asset;
+  if (addrEl && !addrEl.value.trim()) {
+    const ext = getExternalReceivingAddr(asset);
+    if (ext) addrEl.value = ext;
+  }
   sideEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   showToast(`Ready to post a ${neededMakerSide} quote for ${asset}!`);
 }
@@ -4517,51 +4612,79 @@ function openHighValueConfirmModal(toLabel, amtFloat, memo) {
 
 function onSendAmountInput() {
   updateSendSplitPreview();
+  const paySource = (document.getElementById('send-pay-source')?.value || 'QTP').trim();
   const asset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
-  if (asset !== 'QTP') refreshSendCrossChainBanner();
+  if (paySource !== 'QTP' || asset !== 'QTP') refreshSendCrossChainBanner();
 }
 
 function refreshSendCrossChainBanner() {
   const panel = document.getElementById('send-crosschain-panel');
+  const paySource = (document.getElementById('send-pay-source')?.value || 'QTP').trim();
   const asset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
   if (!panel) return;
-  if (asset === 'QTP') {
+  if (paySource === 'QTP' && asset === 'QTP') {
     panel.classList.add('hidden');
     return;
   }
   const amtFloat = parseFloat(document.getElementById('send-amount')?.value || '0');
-  const { best, matchingAssetOffers } = findBestSwapOffer('SELL_QTP', asset, amtFloat > 0 ? amtFloat : 1);
-  if (best) {
-    const rate = parseFloat(best.price_per_qtp) || 0;
-    const dec = (asset === 'BTC' || asset === 'XMR' || asset === 'ETH' || asset === 'ZEC') ? 6 : 2;
-    const est = amtFloat > 0 ? (amtFloat * rate).toFixed(dec).replace(/\.?0+$/, '') : '—';
+  if (paySource !== 'QTP' && asset !== 'QTP') {
+    const inQ = findBestSwapOffer('BUY_QTP', paySource, amtFloat > 0 ? amtFloat : 1);
+    const outQ = findBestSwapOffer('SELL_QTP', asset, amtFloat > 0 ? amtFloat : 1);
+    const leg1Txt = inQ.best ? `1 QTP = ${escapeHtml(inQ.best.price_per_qtp)} ${escapeHtml(paySource)}` : `no live ${escapeHtml(paySource)} SELL_QTP maker`;
+    const leg2Txt = outQ.best ? `1 QTP = ${escapeHtml(outQ.best.price_per_qtp)} ${escapeHtml(asset)}` : `no live ${escapeHtml(asset)} BUY_QTP maker`;
     panel.innerHTML =
-      `<strong>Cross-Chain Atomic Delivery (QTP → ${escapeHtml(asset)}):</strong> ` +
-      (amtFloat > 0
-        ? `Send <strong>${escapeHtml(amtFloat)} QTP</strong> → Counterparty receives <strong>~${escapeHtml(est)} ${escapeHtml(asset)}</strong> `
-        : `Best Maker Rate: <strong>1 QTP = ${escapeHtml(best.price_per_qtp)} ${escapeHtml(asset)}</strong> `) +
-      `(Maker: <strong>${escapeHtml(best.maker_label || best.id.slice(0, 10))}</strong> · Zero Bridges / Zero Custody). Click below to lock atomically via Quick Swap!`;
+      `<strong>Borderless FX Route (${escapeHtml(paySource)} → ⚡ QTP ~3s Private Rail → ${escapeHtml(asset)}):</strong> ` +
+      `Pay with <strong>${escapeHtml(paySource)}</strong> (${leg1Txt}), settle privately over QuantaPay (~3s · ~$0.005 L1 fee), ` +
+      `and deliver <strong>${escapeHtml(asset)}</strong> (${leg2Txt}) via zero-custody P2P HTLC — zero CEX or 3–5% card FX markups.`;
+  } else if (paySource !== 'QTP') {
+    const inQ = findBestSwapOffer('BUY_QTP', paySource, amtFloat > 0 ? amtFloat : 1);
+    const rateTxt = inQ.best
+      ? `Best Maker Rate: <strong>1 QTP = ${escapeHtml(inQ.best.price_per_qtp)} ${escapeHtml(paySource)}</strong> (${escapeHtml(inQ.best.maker_label || inQ.best.id.slice(0, 10))})`
+      : `no live SELL_QTP ${escapeHtml(paySource)} maker right now`;
+    panel.innerHTML =
+      `<strong>Cross-Chain On-Ramp Pay (${escapeHtml(paySource)} → Private QTP):</strong> ${rateTxt}. ` +
+      `Step 1 acquires QTP atomically via Quick Swap; Step 2 sends privately (~3s BFT).`;
   } else {
-    const note = matchingAssetOffers.length > 0
-      ? `${matchingAssetOffers.length} BUY_QTP ${escapeHtml(asset)} maker(s) online (adjust amount to match fill limits)`
-      : `no live BUY_QTP ${escapeHtml(asset)} maker quoting right now`;
-    panel.innerHTML =
-      `<strong>Cross-Chain Atomic Delivery (QTP → ${escapeHtml(asset)}):</strong> ${note}. ` +
-      `Click the button below to jump to Quick Swap / Orderbook where you can execute an atomic HTLC swap or start a maker quote.`;
+    const { best, matchingAssetOffers } = findBestSwapOffer('SELL_QTP', asset, amtFloat > 0 ? amtFloat : 1);
+    if (best) {
+      const rate = parseFloat(best.price_per_qtp) || 0;
+      const dec = (asset === 'BTC' || asset === 'XMR' || asset === 'ETH' || asset === 'ZEC') ? 6 : 2;
+      const est = amtFloat > 0 ? (amtFloat * rate).toFixed(dec).replace(/\.?0+$/, '') : '—';
+      panel.innerHTML =
+        `<strong>Cross-Chain Atomic Delivery (QTP → ${escapeHtml(asset)}):</strong> ` +
+        (amtFloat > 0
+          ? `Send <strong>${escapeHtml(amtFloat)} QTP</strong> → Counterparty receives <strong>~${escapeHtml(est)} ${escapeHtml(asset)}</strong> `
+          : `Best Maker Rate: <strong>1 QTP = ${escapeHtml(best.price_per_qtp)} ${escapeHtml(asset)}</strong> `) +
+        `(Maker: <strong>${escapeHtml(best.maker_label || best.id.slice(0, 10))}</strong> · Zero Bridges / Zero Custody).`;
+    } else {
+      const note = matchingAssetOffers.length > 0
+        ? `${matchingAssetOffers.length} BUY_QTP ${escapeHtml(asset)} maker(s) online (adjust amount to match fill limits)`
+        : `no live BUY_QTP ${escapeHtml(asset)} maker quoting right now`;
+      panel.innerHTML =
+        `<strong>Cross-Chain Atomic Delivery (QTP → ${escapeHtml(asset)}):</strong> ${note}. ` +
+        `Click below to open Quick Swap / Orderbook where you can execute an atomic HTLC swap or post a maker quote.`;
+    }
   }
   panel.classList.remove('hidden');
 }
 
 function onSendAssetChange() {
+  const paySource = (document.getElementById('send-pay-source')?.value || 'QTP').trim();
   const asset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
   const btn = document.getElementById('btn-send');
-  if (asset === 'QTP') {
+  if (paySource === 'QTP' && asset === 'QTP') {
     document.getElementById('send-crosschain-panel')?.classList.add('hidden');
     if (btn && !state.sendRunning) btn.textContent = 'Prove 128-bit zk-STARK & Broadcast Privately';
     return;
   }
   if (btn && !state.sendRunning) {
-    btn.textContent = `⚡ Pay via Zero-Custody Atomic Swap (QTP → ${asset}) →`;
+    if (paySource !== 'QTP' && asset !== 'QTP') {
+      btn.textContent = `⚡ Start Borderless Flow: Step 1 Buy QTP with ${paySource} →`;
+    } else if (paySource !== 'QTP') {
+      btn.textContent = `⚡ Step 1: Buy QTP with ${paySource} (Zero-Custody Swap) →`;
+    } else {
+      btn.textContent = `⚡ Pay via Zero-Custody Atomic Swap (QTP → ${asset}) →`;
+    }
   }
   refreshSendCrossChainBanner();
   if (!state.swapOffersCache || state.swapOffersCache.length === 0) {
@@ -4595,21 +4718,26 @@ async function convertSendFiatToQTP() {
 }
 
 async function doSendPrivateTx(bypassHighValueGuard) {
+  const paySource = (document.getElementById('send-pay-source')?.value || 'QTP').trim();
   const deliveryAsset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
-  if (deliveryAsset !== 'QTP') {
+  if (paySource !== 'QTP' || deliveryAsset !== 'QTP') {
     const amtFloat = parseFloat(document.getElementById('send-amount')?.value || '0');
-    state.quickSwapSide = 'SELL_QTP';
+    const isBuyStep = paySource !== 'QTP';
+    const swapAsset = isBuyStep ? paySource : deliveryAsset;
+    state.quickSwapSide = isBuyStep ? 'BUY_QTP' : 'SELL_QTP';
     const qsAsset = document.getElementById('qs-asset');
-    if (qsAsset) qsAsset.value = deliveryAsset;
+    if (qsAsset) qsAsset.value = swapAsset;
     const qsAmt = document.getElementById('qs-amount-qtp');
     if (qsAmt) qsAmt.value = amtFloat > 0 ? String(amtFloat) : '25';
     switchTab('swap');
     setSwapUiMode('quick');
     const assetFilter = document.getElementById('ob-filter-asset');
-    if (assetFilter) assetFilter.value = deliveryAsset;
+    if (assetFilter) assetFilter.value = swapAsset;
     updateQuickSwapQuote();
     refreshSwapTabAll();
-    showToast(`Switched to Zero-Custody Atomic Swap (QTP → ${deliveryAsset})!`);
+    showToast(isBuyStep
+      ? `Step 1: Acquire QTP with ${paySource} via Zero-Custody Atomic Swap!`
+      : `Switched to Zero-Custody Atomic Swap (QTP → ${deliveryAsset})!`);
     return;
   }
   const skipHvGuard = bypassHighValueGuard === true;
@@ -5566,14 +5694,20 @@ async function doTakeSwapOffer(offerID, asset, chain, makerPK, price, makerSide 
       if (document.getElementById('evm-preimage')) document.getElementById('evm-preimage').value = sec.preimage_hex;
     }
 
+    const extAddr = getExternalReceivingAddr(asset);
     const takeParams = {
       offer_id: offerID,
       taker_address: state.wallet.address,
+      taker_counterparty_addr: extAddr,
       qtp_amount_atomic: Math.round(qtpAmt * 1e8),
       hash_lock_hex: hashLockHex,
       xmr_refund_pub_hex: xmrRefundPubHex,
       nonce: Math.floor(Date.now() / 1000),
     };
+    const evmRcptEl = document.getElementById('evm-recipient');
+    if (evmRcptEl && !evmRcptEl.value.trim() && state.externalAddrs && state.externalAddrs.evm) {
+      evmRcptEl.value = state.externalAddrs.evm;
+    }
     const signed = wasmCall('signTakeOffer', state.wallet.seed_hex, JSON.stringify(takeParams));
     const resp = await rpcFetch(`/api/swaps/offers/take`, {
       method: 'POST',
@@ -6151,6 +6285,7 @@ const UI_ACTIONS = {
       cancelPOSCheckout,
       cancelSendBatch,
       claimTestnetFaucet,
+      clearExternalAddresses,
       closeQRScanner,
       configureHighValueGuard,
       configurePOSMaxSlippage,
@@ -6207,6 +6342,7 @@ const UI_ACTIONS = {
       evmRefundHTLC,
       exportPOSShiftCSV,
       fetchPOSStableQuote,
+      fillExternalEvmFromMetaMask,
       fillMaxSend,
       fillOwnViewingKeyForAudit,
       flipQuickSwapDirection,
@@ -6241,6 +6377,7 @@ const UI_ACTIONS = {
       resetPOSCheckout,
       resolveSubMerchantHint,
       saveCurrentRecipientAsContact,
+      saveExternalAddresses,
       saveRPCUrl,
       saveScanServerConfig,
       selectQuickSwapAsset,
