@@ -2,7 +2,7 @@
 
 **Lightweight, Post-Quantum, Zero-Knowledge Private Digital Cash**
 
-[Website](https://quantapay.org) · [Testnet Guide & Test Cases](https://quantapay.org/testnet.html) · [Web Wallet (WASM)](https://wallet.quantapay.org) · [Wallet Setup Guide](https://quantapay.org/wallet-guide.html) · [Technical Whitepaper v1.4](https://quantapay.org/whitepaper.html) · [Live Testnet Explorer](https://explorer.quantapay.org) · [Audit Scope](audit/SECURITY_AUDIT_SCOPE.md)
+[Website](https://quantapay.org) · [Testnet Guide & Test Cases](https://quantapay.org/testnet.html) · [Web Wallet (WASM)](https://wallet.quantapay.org) · [Wallet Setup Guide](https://quantapay.org/wallet-guide.html) · [Technical Whitepaper v1.5](https://quantapay.org/whitepaper.html) · [Live Testnet Explorer](https://explorer.quantapay.org) · [Audit Scope](audit/SECURITY_AUDIT_SCOPE.md)
 
 QuantaPay (`QTP`) is a zero-dependency Go 1.27 cryptocurrency protocol engineered from the transport socket up to zero-knowledge proofs to resist cryptographically relevant quantum computers (CRQCs) and "harvest-now, decrypt-later" adversaries — while keeping node footprints tiny (DiskKV bounded hot cache) and browser proving sub-second.
 

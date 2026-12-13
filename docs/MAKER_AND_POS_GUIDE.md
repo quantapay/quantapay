@@ -19,9 +19,11 @@ QuantaPay POS gives brick-and-mortar and online merchants **3-second BFT finalit
 1. Choose your preferred settlement stablecoin (`USDC`, EU MiCA `EURC`, `USDT`, `LUSD`, or `DAI`) and enter your fiat price (`USD / EUR`).
 2. Click **Exact-Out 60s Quote** to lock a ceiling-rounded `QTP` charge amount with zero short-change risk.
 3. Choose your **Auto-Hedge Split Policy** (`0% Keep QTP`, `50/50`, `80% Hedge / 20% Keep QTP` default, or `100% Stable`):
-   - **Auto-reserve enabled**: As soon as the customer's zk-STARK payment achieves 3s BFT finality, the POS automatically reserves the hedge portion against the best live `BUY_QTP` peer-to-peer maker (encrypted swap secret stored locally in your vault).
+   - **Auto-reserve enabled**: As soon as the customer's zk-STARK payment achieves 3s BFT finality, the POS automatically reserves the hedge portion against the best live `BUY_QTP` peer-to-peer maker (encrypted swap secret stored locally in your vault), protected by a configurable **1.50% Max Slippage Guard** (*Set Limit*) that blocks rogue thin-book bids or unquoted blind reservations.
    - **Manual 1-click settle**: Or click **Settle X QTP (80%) to USDC ->** right after checkout.
-4. At shift close, click **Export Shift CSV** in **Shift POS Sales History** to download a clean CSV (`time, order_ref, received_qtp, hedge_pct, hedge_qtp, keep_qtp, hedge_asset, hedge_status, block_height, finality`) for bookkeeping, and pair it with `pqpay wallet tax-export` using your read-only `qtpvk1...` viewing key.
+4. Save your receiving `0x...` / `bc1q...` / `4...` / `t3...` addresses in **My External Receiving Addresses** (top of the **Atomic Swap** tab) so Quick Swap, Auto-Hedge, and Maker forms auto-fill cleanly without ever mixing external private keys into your PQ vault.
+5. For cross-border customers, the **Send** tab supports selecting **I Pay With → QTP ~3s Rail → Recipient Receives** (e.g., `USDC → QTP → EURC`) to bridge local currencies seamlessly.
+6. At shift close, click **Export Shift CSV** in **Shift POS Sales History** to download a clean CSV (`time, order_ref, received_qtp, hedge_pct, hedge_qtp, keep_qtp, hedge_asset, hedge_status, block_height, finality`) for bookkeeping, and pair it with `pqpay wallet tax-export --from-leaf=0` using your read-only `qtpvk1...` viewing key.
 
 ---
 
@@ -49,6 +51,7 @@ pqpay swap maker \
 ```
 
 - **Oracle-Anchored Quoting (`--price=oracle`)**: On networks with an active BFT 2/3 TWAP USD price, pass `--price=oracle --spread-bps=50` to re-center both ask and bid spreads automatically on every renewal cycle.
+- **24/7 Stability**: Every RPC poll uses a bounded `15s` HTTP timeout, processed fills are tracked in `10,000`-entry FIFO-bounded sets (`BoundedHashSet`) for constant RAM over multi-year uptime, and `SIGINT`/`SIGTERM` cleanly cancels open offers on exit.
 - **One-Shot Smoke Test (`--once`)**: Pass `--once` to post and check one poll cycle cleanly before running continuously.
 - **Tor Privacy**: Route RPC traffic through a local Tor SOCKS5 proxy via `HTTP_PROXY=socks5h://127.0.0.1:9050 HTTPS_PROXY=socks5h://127.0.0.1:9050 pqpay swap maker ...`.
 

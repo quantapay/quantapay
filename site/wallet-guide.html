@@ -216,10 +216,10 @@
       <div class="step-card">
         <div class="step-num">1</div>
         <div>
-          <h3>Open the Zero-Custody Web Wallet</h3>
-          <p class="muted">Go to <a href="https://wallet.quantapay.org" target="_blank" rel="noopener"><strong>https://wallet.quantapay.org</strong></a> and wait ~1 second for the top badge to turn green: <code>PQ-WASM Ready</code>. That confirms the NIST ML-DSA-87, ML-KEM-1024, and Goldilocks zk-STARK engine is running locally inside your browser tab—no backend server holds your keys.</p>
+          <h3>Open (or Install as Mobile PWA) the Zero-Custody Web Wallet</h3>
+          <p class="muted">Go to <a href="https://wallet.quantapay.org" target="_blank" rel="noopener"><strong>https://wallet.quantapay.org</strong></a> and wait ~1 second for the top badge to turn green: <code>PQ-WASM Ready</code>. On mobile or desktop browsers, click <strong>Install App</strong> (or <em>Add to Home Screen</em>) to install QuantaPay Vault as a standalone PWA powered by a deterministic WASM-hashed network-first Service Worker (<code>sw.js</code>).</p>
           <div class="callout callout-info" style="margin-bottom:0;">
-            <strong>Want air-gapped security?</strong> Open the <em>Security &amp; Offline</em> tab and click <strong>Download Offline Single-File Wallet (.html)</strong>. You can copy that single 2 MB file to an offline computer, turn off Wi-Fi, and double-click it to generate &amp; split keys completely offline.
+            <strong>Want air-gapped security?</strong> Open the <em>Security &amp; Offline</em> tab and click <strong>Download Offline Single-File Wallet (.html)</strong>. You can copy that single self-contained file to an offline computer, turn off Wi-Fi, and double-click it to generate &amp; split keys completely offline.
           </div>
         </div>
       </div>
@@ -268,29 +268,30 @@
       <div class="step-card">
         <div class="step-num">4</div>
         <div>
-          <h3>Receive Private QTP (or Claim Free Testnet QTP)</h3>
-          <p class="muted">Go to <strong>Overview &amp; Receive</strong> and click <strong>Copy Address</strong> to share your <code>qtpzk1...</code> stealth receiving address. On testnet, click <strong>Claim Free Testnet QTP</strong> for an instant shielded faucet payout, then click <strong>↻ Sync Shielded Notes</strong> to decrypt incoming notes locally (automatic 500-note batched scanning supports wallets with thousands of shielded notes).</p>
+          <h3>Receive Private QTP, Set Up Email-Style Addresses &amp; Auto-Hedge Split POS</h3>
+          <p class="muted">Go to <strong>Overview &amp; Receive</strong> to copy your <code>qtpzk1...</code> stealth address, 69-char <code>qtp1s...</code> short pointer, or <code>@handle</code> (or host a free email-style <code>pay@yourdomain.com</code> address via <code>pqpay directory domain-init</code>). On testnet, click <strong>Claim Free Testnet QTP</strong> and <strong>↻ Sync Shielded Notes</strong>.</p>
+          <p class="muted" style="margin-bottom:0;">Running a shop? Open the <strong>Merchant POS</strong> tab for 3s BFT checkout, Exact-Out USD/EUR pricing, configurable <strong>Auto-Hedge Split ratios</strong> (<code>0/50/80/100%</code> into <code>USDC / EURC / LUSD</code> with a <code>1.50%</code> Max Slippage Guard blocking rogue thin-book bids), and one-click <strong>Export Shift CSV</strong>.</p>
         </div>
       </div>
 
       <div class="step-card">
         <div class="step-num">5</div>
         <div>
-          <h3>Send Private QTP (In-Browser Goldilocks zk-STARK)</h3>
-          <p class="muted">Open the <strong>Send Private QTP</strong> tab, paste the recipient's <code>qtpzk1...</code> address (validated live via SHA-3 checksum), enter the amount and optional encrypted memo, and click <strong>Prove Goldilocks zk-STARK &amp; Broadcast Privately</strong>.</p>
-          <p class="muted" style="margin-bottom:0;">Your browser locally verifies the chain's Poseidon Merkle root, proves the zero-knowledge STARK in ~1–3 seconds inside WebAssembly, and broadcasts the finished proof via Dandelion++.</p>
+          <h3>Send Private QTP (Borderless FX Converter, QR Image Upload &amp; 5s Safety Guard)</h3>
+          <p class="muted">Open the <strong>Send Private QTP</strong> tab, scan a QR code via live camera (or use <strong>Upload QR Image</strong> / quick-paste for <code>pay@domain.com</code>, <code>@handle</code>, <code>qtpinv1...</code>, or <code>quantapay:</code> links), optionally pick your funding/delivery asset (<strong>I Pay With → QTP ~3s Rail → Recipient Receives</strong>, e.g., <code>USDC → QTP → EURC</code>) or convert a <strong>USD / EUR</strong> amount directly to QTP, and click <strong>Prove 128-bit zk-STARK &amp; Broadcast Privately</strong>.</p>
+          <p class="muted" style="margin-bottom:0;">For high-value sends (default <code>≥ 100 QTP</code>, configurable via <em>Set Threshold</em>), a <strong>5-second Cooldown Guard</strong> modal lets you double-check recipient and amount before generating the local zk-STARK proof (~1s WASM).</p>
         </div>
       </div>
 
       <div class="step-card" id="atomic-swaps">
         <div class="step-num">6</div>
         <div>
-          <h3>Execute Censorship-Resistant Cross-Chain Swaps (<code>Swap (ETH / USD)</code> Tab)</h3>
-          <p class="muted">Swap shielded <strong>QTP</strong> peer-to-peer with <strong>LUSD</strong>, <strong>DAI</strong>, native <strong>ETH / POL</strong>, <strong>USDC</strong>, <strong>USDT</strong>, or <strong>Bitcoin (BTC P2WSH)</strong> with zero centralized exchange or bridge custody:</p>
+          <h3>Execute Borderless Cross-Chain Swaps &amp; External Address Auto-Fill (<code>Atomic Swap</code> Tab)</h3>
+          <p class="muted">Swap shielded <strong>QTP</strong> peer-to-peer with <strong>USDC</strong>, EU MiCA <strong>EURC</strong>, <strong>LUSD</strong>, <strong>DAI</strong>, native <strong>ETH / POL</strong>, <strong>Monero (XMR)</strong>, <strong>Zcash (ZEC)</strong>, or <strong>Bitcoin (BTC P2WSH)</strong> via one-tap <strong>Quick Swap</strong> chips or full <strong>Orderbook &amp; Advanced Tools</strong>:</p>
           <ul class="muted" style="margin:6px 0 0; padding-left:20px;">
+            <li><strong>Pure PQ Vault Isolation + Local External Address Book:</strong> QuantaPay Vault keeps your post-quantum seed completely separate from external ECDSA/Ed25519 private keys. Expand <strong>📒 My External Receiving Addresses</strong> at the top of the Swap tab to save your own <code>0x...</code> (via MetaMask or paste), <code>bc1q...</code>, <code>4...</code>, and <code>t3...</code> receiving addresses locally for automatic fill across Quick Swap, POS Auto-Hedge, and Maker Offers.</li>
             <li><strong>Ephemeral Per-Swap <code>CREATE2</code> Escrow (Recommended):</strong> Deploys a unique 45-byte EIP-1167 minimal proxy escrow for each individual swap via <code>QuantaPayEscrowFactory</code>—eliminating any single contract address that stablecoin issuers or filters could blacklist.</li>
-            <li><strong>Unfreezable Assets First:</strong> Prefer <strong>Native ETH</strong> (no ERC-20 approve step, zero freeze key), <strong>LUSD</strong> (immutable Liquity stablecoin, zero blacklist key), <strong>DAI</strong>, or <strong>BTC</strong> (BIP-199 P2WSH <code>bc1q...</code>).</li>
-            <li><strong>Atomic MetaMask Flow:</strong> Generate a 32-byte secret &amp; NIST <code>SHA-256</code> HashLock locally, lock QTP with an ML-DSA-87 HTLC predicate, connect MetaMask (<code>window.ethereum</code>) to deploy/fund or claim the counterparty escrow on Base / Arbitrum / Polygon / Ethereum, and automatically refund if the counterparty times out.</li>
+            <li><strong>Two-Sided 24/7 Market Making:</strong> Any user can earn bid/ask spreads by posting offers in the Orderbook or running <code>pqpay swap maker --side=BOTH --asset=USDC --price=1.00 --spread-bps=50</code>.</li>
           </ul>
         </div>
       </div>
@@ -298,8 +299,8 @@
       <div class="step-card">
         <div class="step-num">7</div>
         <div>
-          <h3>Optional: On-Chain <code>2-of-3</code> Timelocked Social Recovery Vault</h3>
-          <p class="muted" style="margin-bottom:0;">For long-term savings, open the <strong>Social Vault (2-of-3)</strong> tab to register trusted guardians (e.g., family, hardware backup, lawyer) with a block-height recovery delay. Even if 2 guardians initiate recovery, your primary owner key can <strong>veto</strong> any unauthorized attempt during the timelock window.</p>
+          <h3>Optional: Dead-Man's Switch Family Inheritance &amp; Cooldown Vaults (<code>M-of-N</code>)</h3>
+          <p class="muted" style="margin-bottom:0;">Open the <strong>Social Vault</strong> tab to protect long-term savings with one-click presets for <strong>Family Inheritance (Dead-Man's Switch: 1-Year / 90-Day)</strong> or <strong>High-Value Cooldown (24-Hour)</strong>. Heirs or guardians can initiate recovery only if you are unreachable; while active, your primary key can cancel any unauthorized recovery attempt immediately with one click on <strong>Owner Veto</strong>.</p>
         </div>
       </div>
 
@@ -339,9 +340,11 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o p
   --amount=1.5 \
   --memo="private test payment"
 
-# 6. Cross-chain atomic swaps (Ephemeral CREATE2 EVM or pure-Go Bitcoin BIP-199 P2WSH)
+# 6. Cross-chain atomic swaps, two-sided maker bot &amp; read-only viewing-key tax CSV export
 ./pqpay swap create --file=my-wallet.json --amount=10 --asset=LUSD --chain=Base --mode=EPHEMERAL_CREATE2
+./pqpay swap maker --file=my-wallet.json --side=BOTH --asset=USDC --price=1.00 --spread-bps=50 --renew-margin=60
 ./pqpay swap btc-script --hashlock=&lt;64-hex&gt; --claim-pub=&lt;33B-hex&gt; --refund-pub=&lt;33B-hex&gt; --locktime=900000
+./pqpay wallet tax-export --viewkey=qtpvk1... --currency=USD,EUR,GBP,CHF,JPY --from-leaf=0 --out=qtp-tax.csv
 
 # 7. Recover your wallet on a brand-new machine from any 2 Shamir shares
 ./pqpay wallet recover --file=recovered.json \
