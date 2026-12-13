@@ -199,6 +199,17 @@ go run ./cmd/pqpay devnet --validators=5 --txs=15
 | **BFT Consensus & P2P DoS Guard** | Double-voting (`SlashEquivocation` 50% slash), forged `PQ TLS 1.3` / `ML-DSA-87` handshakes, snapshot corruption, or P2P flood attacks |
 | **Web Wallet CSP & Client Isolation** | Bypassing strict `Content-Security-Policy` headers on `wallet.quantapay.org` or leaking spend keys over RPC |
 
+### Public Research Testnet Bug Bounty ($3,000 Pool)
+Valid, privately disclosed vulnerabilities during the Public Research Testnet earn zero-KYC payouts in **Monero (`XMR`)** or **`USDC`** (plus optional post-Mainnet `QTP` recognition from the constitutional **10% Founder & Core Development stream**, 0% pre-mine):
+
+| Severity | Reward | Qualifying Examples |
+| :--- | :---: | :--- |
+| **Critical** | **`$1,500`** | `pkg/stark` soundness break (`21M` cap / forged proof / double-spend), BFT fork / equivocation bypass, `contracts/evm` escrow theft or permanent lock |
+| **High** | **`$400`** | Reproducible remote crash / DoS, spend-key or stealth/ViewTag privacy leak, slashing bypass |
+| **Medium** | **`$150`** | Reproducible sync/snapshot stall, swap state mismatch, Web Wallet strict CSP bypass |
+
+- **Rules**: First valid report per root cause wins; reproduce DoS/consensus bugs locally via `go test` / `pqpay devnet` (no destructive attacks on live public testnet servers). See full eligibility rules in [SECURITY.md](../SECURITY.md).
+
 ---
 
 ## Where to Report Results & Findings

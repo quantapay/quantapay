@@ -442,6 +442,21 @@ sha256sum pqpayd-local</code></pre>
           <tr><td><strong>Web Wallet Isolation</strong></td><td>Bypassing strict <code>Content-Security-Policy</code> headers on <code>wallet.quantapay.org</code></td></tr>
         </tbody>
       </table>
+
+      <div class="card" id="bounty" style="margin-top:18px;border-color:rgba(52,211,153,0.35);">
+        <h3 style="color:var(--emerald);margin-bottom:8px;">Public Research Testnet Bug Bounty ($3,000 Pool · Zero-KYC XMR / USDC)</h3>
+        <p style="margin:0 0 10px;">
+          Valid, privately reported findings earn zero-KYC payouts in <strong>Monero (<code>XMR</code>)</strong> or <strong><code>USDC</code></strong> upon reproducible confirmation and coordinated fix (plus optional post-Mainnet <code>QTP</code> recognition from the constitutional <strong>10% Founder &amp; Core Dev stream</strong>, 0% pre-mine):
+        </p>
+        <ul style="margin:0 0 10px;">
+          <li><strong>Critical ($1,500):</strong> <code>pkg/stark</code> soundness break (forged proof / inflation / 21M cap bypass), BFT fork / safety break, or <code>contracts/evm</code> escrow theft / permanent lock.</li>
+          <li><strong>High ($400):</strong> Locally reproducible remote crash / unbounded DoS, spend-key leak, <code>ViewTag</code> / <code>ML-KEM</code> / stealth privacy break, or slashing bypass.</li>
+          <li><strong>Medium ($150):</strong> Reproducible sync/snapshot stall, swap state mismatch, or Web Wallet strict CSP bypass.</li>
+        </ul>
+        <p class="sec-sub" style="margin:0;font-size:13px;">
+          First valid report per root cause wins. Reproduce DoS/consensus attacks locally via <code>go test</code> or <code>pqpay devnet</code> (do not attack live public testnet nodes). Full eligibility &amp; SLA rules: <a href="https://github.com/quantapay/quantapay/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md ↗</a>.
+        </p>
+      </div>
     </div>
   </section>
 
@@ -453,8 +468,8 @@ sha256sum pqpayd-local</code></pre>
       </div>
       <div class="report-grid">
         <div class="card">
-          <h3 style="color:var(--rose);">Critical Security Issues</h3>
-          <p>Never file public issues for consensus, STARK soundness, spend-key, or DoS vulnerabilities.</p>
+          <h3 style="color:var(--rose);">Critical Security Issues ($3,000 Bounty)</h3>
+          <p>Eligible for Bug Bounty payouts (<strong>XMR / USDC</strong>). Never file public issues for consensus, STARK soundness, spend-key, or DoS vulnerabilities.</p>
           <a href="https://github.com/quantapay/quantapay/security/advisories/new" target="_blank" rel="noopener">Private Security Advisory ↗</a>
         </div>
         <div class="card">

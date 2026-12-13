@@ -36,6 +36,25 @@ Please include:
 
 ---
 
+## Public Research Testnet Bug Bounty Program ($3,000 Pool)
+
+To reward independent security researchers prior to Mainnet launch, QuantaPay operates a pre-Mainnet success-based bug bounty program capped at a **`$3,000 USD` equivalent pool**:
+
+| Severity | Reward | Qualifying Scope Examples |
+| :--- | :---: | :--- |
+| **Critical** | **`$1,500`** | `pkg/stark` soundness breaks (forged proof / inflation / `21M` cap bypass / double-spend), BFT safety breaks (fork or equivocation bypass), `contracts/evm` atomic swap escrow fund theft or permanent lock |
+| **High** | **`$400`** | Locally reproducible remote node crash or unbounded memory/CPU DoS, spend-key leak, `ViewTag` / `ML-KEM` / stealth privacy break, slashing bypass |
+| **Medium** | **`$150`** | Reproducible sync/snapshot stall, atomic swap state mismatch, Web Wallet strict CSP bypass or high-severity signing UX flaw |
+
+- **Zero-KYC Payouts**: Paid in **Monero (`XMR`)** or **`USDC`** (Base / Arbitrum / Ethereum) after reproducible confirmation and coordinated patch verification. Optionally, reporters may also elect post-Mainnet `QTP` recognition from the constitutional **10% Founder & Core Development stream** (no pre-mine).
+- **Rules of Engagement**:
+  - **First Valid Report Wins**: Only the first reporter for a given root cause is eligible (duplicates are ineligible).
+  - **Local Reproduction Required — No Live Attacks**: Do not run volumetric DDoS, faucet spam, or destructive infrastructure attacks against live public testnet nodes; reproduce DoS and consensus exploits locally via `go test` or `pqpay devnet`.
+  - **Private Disclosure**: Submit privately via GitHub **Private Vulnerability Reporting** (or `security@quantapay.org`) with a reproducible PoC or failing `go test -race` / Python test; premature public disclosure disqualifies eligibility.
+  - **Out of Scope**: Automated scanner noise without concrete exploit impact, theoretical issues without a PoC, third-party hosting/DNS/CDN issues, and known pre-Mainnet gaps already listed in [`audit/SECURITY_AUDIT_SCOPE.md`](audit/SECURITY_AUDIT_SCOPE.md).
+
+---
+
 ## Large-Holder & Cold-Storage Operational Security
 
 Browser-based Web Wallets (`wallet.quantapay.org`) run 100% client-side Go-WASM with zero server key custody, strict Content-Security-Policy (CSP), and Multi-Sentry `StateRoot` verification. However, **any live HTTPS web origin carries residual server-compromise / JavaScript supply-chain risk** for high-value holdings.
