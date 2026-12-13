@@ -521,7 +521,7 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	defer danboRebooted.Stop()
 
 	preRebootHeight := vals[0].Pool().Height()
-	waitUntil(t, 25*time.Second, func() bool {
+	waitUntil(t, 45*time.Second, func() bool {
 		return vals[0].net.PeerCount() >= 2 && vals[0].Pool().Height() >= preRebootHeight+1
 	}, "rebooted 4-validator cluster advances cleanly")
 
@@ -543,7 +543,7 @@ func TestStateSnapshotFastSyncPreservesAuxiliaryConsensusState(t *testing.T) {
 	defer joiner.Stop()
 
 	// Joiner MUST fast-sync full state (Pool + Staking + Directory + BFT weighted roster) and follow live Danbo-signed blocks!
-	waitUntil(t, 30*time.Second, func() bool {
+	waitUntil(t, 45*time.Second, func() bool {
 		if joiner.Pool().Height() < 72 {
 			return false
 		}

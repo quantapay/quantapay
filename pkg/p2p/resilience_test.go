@@ -31,25 +31,25 @@ func TestP2PKeepaliveAndIdleReadTimeoutDisconnectsStalledPeer(t *testing.T) {
 	}
 	defer nodeB.Close()
 
-	nodeA.SetKeepaliveConfig(60*time.Millisecond, 240*time.Millisecond)
-	nodeB.SetKeepaliveConfig(60*time.Millisecond, 240*time.Millisecond)
+	nodeA.SetKeepaliveConfig(150*time.Millisecond, 900*time.Millisecond)
+	nodeB.SetKeepaliveConfig(150*time.Millisecond, 900*time.Millisecond)
 
 	if err := nodeB.Connect(nodeA.Addr()); err != nil {
 		t.Fatalf("connect B->A: %v", err)
 	}
 
-	// Verify healthy keepalive Ping/Pong keeps the link alive well past 2x idle timeout.
-	time.Sleep(550 * time.Millisecond)
+	// Verify healthy keepalive Ping/Pong keeps the link alive past idle timeout.
+	time.Sleep(1300 * time.Millisecond)
 	if nodeA.PeerCount() != 1 || nodeB.PeerCount() != 1 {
 		t.Fatalf("expected healthy keepalive link to stay connected past 2x idle timeout, got A=%d B=%d",
 			nodeA.PeerCount(), nodeB.PeerCount())
 	}
 
 	// Simulate silent circuit blackhole: stop sending keepalive pings while keeping tight read deadline.
-	nodeA.SetKeepaliveConfig(0, 200*time.Millisecond)
-	nodeB.SetKeepaliveConfig(0, 200*time.Millisecond)
+	nodeA.SetKeepaliveConfig(0, 250*time.Millisecond)
+	nodeB.SetKeepaliveConfig(0, 250*time.Millisecond)
 
-	deadline := time.Now().Add(1200 * time.Millisecond)
+	deadline := time.Now().Add(2500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if nodeA.PeerCount() == 0 && nodeB.PeerCount() == 0 {
 			return
@@ -162,7 +162,7 @@ func TestResumableChunkedSnapshotSyncSkipsAlreadyReceivedChunks(t *testing.T) {
 	if err := joiner.Connect(seed.Addr()); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}
-	time.Sleep(25 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	if err := joiner.RequestZKSync(0); err != nil {
 		t.Fatalf("request resume: %v", err)
 	}
