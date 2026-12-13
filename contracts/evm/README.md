@@ -1,12 +1,12 @@
 # QuantaPay Unstoppable Cross-Chain EVM HTLC Contracts
 
-Trustless, zero-bridge, zero-admin **Hash Time-Locked Contracts (HTLC)** for atomic **QTP ⇄ ETH / LUSD / DAI / USDC / USDT / EURC** swaps across **Base, Arbitrum, Polygon, Optimism, and Ethereum**.
+Trustless, zero-bridge, zero-admin **Hash Time-Locked Contracts (HTLC)** for atomic **QTP (pure L1) ⇄ ETH / LUSD / DAI / USDC / USDT / EURC** swaps across external EVM L1/L2 rails (**Base, Arbitrum, Polygon, Optimism, and Ethereum**). QuantaPay itself remains 100% pure L1.
 
 ## Two Deployment Modes (Choose Your Censorship-Resistance Level)
 
 | Contract | How It Works | Best For |
 | :--- | :--- | :--- |
-| **[`QuantaPayEphemeralEscrow.sol`](QuantaPayEphemeralEscrow.sol)** *(Recommended)* | **EIP-1167 `CREATE2` Per-Swap Factory:** deploys a brand-new unique 45-byte minimal escrow address for **every single swap** (~55k gas, <\$0.01 on Base/Arbitrum). Tokens move directly from sender to that one-time address and never pool in a static contract. | **Maximum censorship resistance** — impossible for analytics or stablecoin issuers to pre-blacklist a single shared pool. |
+| **[`QuantaPayEphemeralEscrow.sol`](QuantaPayEphemeralEscrow.sol)** *(Recommended)* | **EIP-1167 `CREATE2` Per-Swap Factory:** deploys a brand-new unique 45-byte minimal escrow address for **every single swap** (~55k gas, <\$0.01 on external Ethereum L2s such as Base/Arbitrum). Tokens move directly from sender to that one-time address and never pool in a static contract. Includes terms-bound `lookupEscrowByTerms` and `MIN_REFUND_DELAY = 30 minutes`. | **Eliminates shared pool blacklisting** — pair with Tier-1 unfreezable assets (`ETH`, `LUSD`, `DAI`, `XMR`, `BTC`) for full issuer-freeze resistance. |
 | **[`QuantaPayHTLC.sol`](QuantaPayHTLC.sol)** | Single immutable contract supporting both **native ETH/POL (`lockETH`)** and **any ERC-20 (`lock`)** including void-returning Ethereum Mainnet USDT. | Simplest 1-contract deployment & testing. |
 
 ## Why NIST SHA-256 (`OpSHA256`)?
@@ -63,3 +63,11 @@ forge create contracts/evm/QuantaPayHTLC.sol:QuantaPayHTLC \
 ```
 
 Paste the deployed `0x...` address into `https://wallet.quantapay.org` → **Swap** tab and select either **Ephemeral CREATE2 Factory** or **Standard HTLC**.
+
+## Security Model & Mainnet Timelock Guidelines
+
+- **Zero Admin / Zero Upgradeability / Reentrancy-Safe:** Neither `QuantaPayEscrowFactory`, `QuantaPaySingleSwapEscrow`, nor `QuantaPayHTLC` has owner, admin, pause, or upgrade keys. The EIP-1167 implementation template locks itself in its constructor, `claim()`/`refund()` use `nonReentrant` + checks-effects-interactions (CEI), and fee-on-transfer tokens are rejected via strict balance-delta verification.
+- **Anti-Griefing Index & Terms Verification:** First-write-only `escrowByHashLock` / `swapByHashLock` plus exact-terms `lookupEscrowByTerms(hashLock, recipient, token, amount)` / `lookupSwapByTerms(...)` prevent third parties from hijacking lookup indexes with 1-wei spoofed deposits. Wallets should verify `recipient`, `token`, `amount`, and `predictEscrow(salt)` before revealing a `SHA-256` preimage.
+- **Timelock Floor vs. Ethereum L2 Sequencer Downtime:** Both contracts enforce an on-chain floor of `MIN_REFUND_DELAY = 30 minutes` (`1800s`). For Mainnet swaps on external Ethereum L2s (Base/Arbitrum/Optimism), maintain an **asymmetric timelock margin of at least 6–24 hours** between the QTP leg and the EVM leg so temporary L2 sequencer downtime cannot prevent preimage claims before refund expiry.
+- **Privacy & Issuer-Freeze Boundaries:** Ephemeral `CREATE2` clones eliminate any single static bridge/pool address, though factory deployments and `EphemeralEscrowDeployed` events remain publicly observable on the external EVM chain, and fiat-backed stablecoins (`USDC`, `USDT`, `EURC`) retain issuer-level freeze keys. Users requiring maximum censorship resistance should swap via **Tier-1 unfreezable assets (`ETH`, `LUSD`, `DAI`, `XMR`, `BTC`)**.
+- **Cryptographic Boundary:** Hashlocks use NIST `SHA-256` (128-bit post-quantum Grover preimage security), while transaction authorization on the external EVM chain necessarily inherits standard Ethereum ECDSA signing assumptions.

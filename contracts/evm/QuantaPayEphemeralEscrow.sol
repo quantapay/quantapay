@@ -5,12 +5,16 @@ pragma solidity ^0.8.24;
 /// @notice Each cross-chain swap gets its OWN brand-new, deterministic CREATE2 contract address
 ///         so there is NO single shared pool address that chain analytics or stablecoin issuers
 ///         can pre-blacklist. Supports native ETH/POL (`token == address(0)`) and any ERC-20
-///         (`LUSD`, `DAI`, `USDC`, `USDT`).
+///         (`LUSD`, `DAI`, `USDC`, `EURC`, `USDT`) on external EVM L1/L2 rails (e.g., Ethereum, Base,
+///         Arbitrum, Optimism, Polygon) while QuantaPay itself remains 100% pure L1.
 contract QuantaPaySingleSwapEscrow {
     uint8 public constant STATE_EMPTY = 0;
     uint8 public constant STATE_OPEN = 1;
     uint8 public constant STATE_CLAIMED = 2;
     uint8 public constant STATE_REFUNDED = 3;
+    /// @notice Minimum on-chain timelock floor (`30 minutes`); Mainnet swaps should use >= 6-24h margins
+    ///         against external Ethereum L2 sequencer downtime.
+    uint256 public constant MIN_REFUND_DELAY = 30 minutes;
 
     address public sender;
     address public recipient;
@@ -66,7 +70,7 @@ contract QuantaPaySingleSwapEscrow {
         require(_sender != address(0) && _recipient != address(0), "ZERO_ADDR");
         require(_amount > 0, "ZERO_AMOUNT");
         require(_hashLock != bytes32(0), "ZERO_HASHLOCK");
-        require(_refundTime > block.timestamp + 60, "REFUND_TOO_SOON");
+        require(_refundTime >= block.timestamp + MIN_REFUND_DELAY, "REFUND_TOO_SOON");
 
         if (_token == address(0)) {
             require(msg.value == _amount, "ETH_VALUE_MISMATCH");
@@ -154,12 +158,16 @@ contract QuantaPaySingleSwapEscrow {
 
 /// @title QuantaPayEscrowFactory — Zero-Admin Per-Swap EIP-1167 CREATE2 Minimal Proxy Factory
 /// @notice Deploys a unique 45-byte minimal escrow clone per cross-chain atomic swap (~55k gas,
-///         <$0.01 on Base/Arbitrum). Eliminates any single static pool address.
+///         <$0.01 on external Ethereum L2s such as Base/Arbitrum; QuantaPay itself stays 100% pure L1).
+///         Eliminates any single static pool address; pair with Tier-1 unfreezable ETH/LUSD/DAI for
+///         full issuer-freeze resistance.
 contract QuantaPayEscrowFactory {
     address public immutable implementation;
 
-    /// @notice Optional convenience index mapping SHA-256 hashLock -> latest deployed ephemeral escrow.
+    /// @notice First-deployed convenience index mapping SHA-256 hashLock -> escrow (first-write-only to resist griefing).
     mapping(bytes32 => address) public escrowByHashLock;
+    /// @notice Terms-bound anti-griefing index: keccak256(hashLock, recipient, token, amount) -> escrow.
+    mapping(bytes32 => address) public escrowByTerms;
 
     event EphemeralEscrowDeployed(
         address indexed escrow,
@@ -190,6 +198,25 @@ contract QuantaPayEscrowFactory {
         );
     }
 
+    function computeTermsKey(
+        bytes32 hashLock,
+        address recipient,
+        address token,
+        uint256 amount
+    ) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked(hashLock, recipient, token, amount));
+    }
+
+    /// @notice Anti-griefing lookup bound to exact swap terms (prevents third-party 1-wei hashLock spoofing).
+    function lookupEscrowByTerms(
+        bytes32 hashLock,
+        address recipient,
+        address token,
+        uint256 amount
+    ) external view returns (address) {
+        return escrowByTerms[computeTermsKey(hashLock, recipient, token, amount)];
+    }
+
     /// @notice Predicts the exact CREATE2 address of an EIP-1167 minimal proxy clone before deployment.
     function predictEscrow(bytes32 salt) public view returns (address predicted) {
         bytes memory initCode = _cloneCreationCode(implementation);
@@ -209,7 +236,13 @@ contract QuantaPayEscrowFactory {
         require(msg.value > 0, "ZERO_AMOUNT");
         bytes32 salt = computeSalt(msg.sender, recipient, address(0), msg.value, hashLock, refundTime, qtpSwapId);
         escrow = _deployClone(salt);
-        escrowByHashLock[hashLock] = escrow;
+        if (escrowByHashLock[hashLock] == address(0)) {
+            escrowByHashLock[hashLock] = escrow;
+        }
+        bytes32 termsKey = computeTermsKey(hashLock, recipient, address(0), msg.value);
+        if (escrowByTerms[termsKey] == address(0)) {
+            escrowByTerms[termsKey] = escrow;
+        }
 
         QuantaPaySingleSwapEscrow(payable(escrow)).initialize{value: msg.value}(
             msg.sender, recipient, address(0), msg.value, hashLock, refundTime, qtpSwapId
@@ -236,7 +269,13 @@ contract QuantaPayEscrowFactory {
 
         bytes32 salt = computeSalt(msg.sender, recipient, token, amount, hashLock, refundTime, qtpSwapId);
         escrow = _deployClone(salt);
-        escrowByHashLock[hashLock] = escrow;
+        if (escrowByHashLock[hashLock] == address(0)) {
+            escrowByHashLock[hashLock] = escrow;
+        }
+        bytes32 termsKey = computeTermsKey(hashLock, recipient, token, amount);
+        if (escrowByTerms[termsKey] == address(0)) {
+            escrowByTerms[termsKey] = escrow;
+        }
 
         uint256 balBefore = _balanceOf(token, escrow);
         _safeTransferFrom(token, msg.sender, escrow, amount);

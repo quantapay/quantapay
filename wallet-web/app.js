@@ -1364,10 +1364,12 @@ const EVM_SEL = {
   claim: '0x84cc9dfb',
   refund: '0x7249fbb6',
   swapByHashLock: '0x3f570ca1',
+  lookupSwapByTerms: '0x7579c034',
   swaps: '0xeb84e7f2',
   deployETHEscrow: '0x680d0f96',
   deployERC20Escrow: '0xa1e8c20b',
   escrowByHashLock: '0x9c38e14f',
+  lookupEscrowByTerms: '0x5dddd3b7',
   escrowClaim: '0xbd66528a',
   escrowRefund: '0x590e1ae3',
   escrowDetails: '0xfbbf93a0',
@@ -1893,7 +1895,7 @@ async function evmLockHTLC() {
     const rcpt = document.getElementById('evm-recipient').value.trim();
     const hashLock = document.getElementById('swap-hashlock').value.trim();
     const units = parseTokenUnits(document.getElementById('swap-evm-amt').value, currentTokenDecimals());
-    const mins = Math.max(5, parseInt(document.getElementById('evm-refund-mins').value, 10) || 60);
+    const mins = Math.max(30, parseInt(document.getElementById('evm-refund-mins').value, 10) || 120);
     const refundTime = BigInt(Math.floor(Date.now() / 1000) + mins * 60);
     const qtpId = state.lastQtpSwapId || '0'.repeat(64);
 
@@ -1925,6 +1927,66 @@ async function evmLockHTLC() {
   }
 }
 
+function readExpectedEvmTerms(dec) {
+  const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+  const rcptRaw = (document.getElementById('evm-recipient').value || '').trim();
+  const expectedRcpt = /^0x[0-9a-fA-F]{40}$/.test(rcptRaw) ? rcptRaw.toLowerCase() : '';
+  const tokRaw = (document.getElementById('swap-evm-token-addr').value || '').trim();
+  const expectedToken = isNativeAsset()
+    ? ZERO_ADDR
+    : (/^0x[0-9a-fA-F]{40}$/.test(tokRaw) ? tokRaw.toLowerCase() : '');
+  const amtRaw = (document.getElementById('swap-evm-amt').value || '').trim();
+  let expectedUnits = null;
+  if (amtRaw) {
+    try {
+      const u = parseTokenUnits(amtRaw, dec);
+      if (u > 0n) expectedUnits = u;
+    } catch (_) {}
+  }
+  return { expectedRcpt, expectedToken, expectedUnits };
+}
+
+function checkDecodedEvmTermsMismatch(word, dec, expected) {
+  const decodedRcpt = ('0x' + word(1).slice(24, 64)).toLowerCase();
+  const decodedToken = ('0x' + word(2).slice(24, 64)).toLowerCase();
+  const decodedAmount = BigInt('0x' + word(3));
+  const mismatches = [];
+  if (expected.expectedRcpt && decodedRcpt !== expected.expectedRcpt) {
+    mismatches.push(`recipient=${decodedRcpt} != expected ${expected.expectedRcpt}`);
+  }
+  if (expected.expectedToken && decodedToken !== expected.expectedToken) {
+    mismatches.push(`token=${decodedToken} != expected ${expected.expectedToken}`);
+  }
+  if (expected.expectedUnits !== null && decodedAmount !== expected.expectedUnits) {
+    mismatches.push(`amount=${formatTokenUnits(decodedAmount, dec)} != expected ${formatTokenUnits(expected.expectedUnits, dec)}`);
+  }
+  return mismatches;
+}
+
+async function resolveEvmIdWithTermsFallback(contractAddr, termsSelector, fallbackSelector, hashLock, expected) {
+  if (expected.expectedRcpt && expected.expectedToken && expected.expectedUnits !== null) {
+    try {
+      const termsCall =
+        termsSelector +
+        abiBytes32(hashLock) +
+        abiAddr(expected.expectedRcpt) +
+        abiAddr(expected.expectedToken) +
+        abiUint(expected.expectedUnits);
+      const res = await window.ethereum.request({
+        method: 'eth_call',
+        params: [{ to: contractAddr, data: termsCall }, 'latest'],
+      });
+      if (res && !/^0x0+$/.test(res)) return res;
+    } catch (_) {
+      // Older deployed contracts without lookup*ByTerms gracefully fall back below.
+    }
+  }
+  return window.ethereum.request({
+    method: 'eth_call',
+    params: [{ to: contractAddr, data: fallbackSelector + abiBytes32(hashLock) }, 'latest'],
+  });
+}
+
 async function evmLookupByHashLock() {
   try {
     await requireEvmWallet();
@@ -1932,12 +1994,12 @@ async function evmLookupByHashLock() {
     const contractAddr = document.getElementById('swap-evm-htlc-addr').value.trim();
     const hashLock = document.getElementById('swap-hashlock').value.trim();
     const dec = currentTokenDecimals();
+    const expected = readExpectedEvmTerms(dec);
 
     if (mode === 'EPHEMERAL_CREATE2') {
-      const rawEsc = await window.ethereum.request({
-        method: 'eth_call',
-        params: [{ to: contractAddr, data: EVM_SEL.escrowByHashLock + abiBytes32(hashLock) }, 'latest'],
-      });
+      const rawEsc = await resolveEvmIdWithTermsFallback(
+        contractAddr, EVM_SEL.lookupEscrowByTerms, EVM_SEL.escrowByHashLock, hashLock, expected
+      );
       if (!rawEsc || /^0x0+$/.test(rawEsc)) {
         throw new Error('No Ephemeral CREATE2 escrow found yet for this HashLock on the active MetaMask network');
       }
@@ -1954,19 +2016,22 @@ async function evmLookupByHashLock() {
       const preimage = '0x' + word(7);
       const stCode = Number(BigInt('0x' + word(8)));
       const stName = ['Empty', 'Open', 'Claimed', 'Refunded'][stCode] || String(stCode);
+      const mismatches = checkDecodedEvmTermsMismatch(word, dec, expected);
       if (stCode === 2 && !/^0x0+$/.test(preimage)) document.getElementById('evm-preimage').value = preimage;
+      const warnSuffix = mismatches.length
+        ? ` | WARNING: ${mismatches.join('; ')} (possible decoy escrow — verify CREATE2 address before revealing preimage!)`
+        : '';
       evmShowStatus(
         `One-Time CREATE2 Escrow Found! Addr=${escrowAddr} | Status=${stName} | Locked=${formatTokenUnits(amount, dec)} | Refund=${new Date(refundUnix*1000).toISOString()}` +
-        (stCode === 2 ? ` | Revealed Preimage=${preimage}` : ''),
-        false
+        (stCode === 2 ? ` | Revealed Preimage=${preimage}` : '') + warnSuffix,
+        mismatches.length > 0
       );
       return;
     }
 
-    const swapIdHex = await window.ethereum.request({
-      method: 'eth_call',
-      params: [{ to: contractAddr, data: EVM_SEL.swapByHashLock + abiBytes32(hashLock) }, 'latest'],
-    });
+    const swapIdHex = await resolveEvmIdWithTermsFallback(
+      contractAddr, EVM_SEL.lookupSwapByTerms, EVM_SEL.swapByHashLock, hashLock, expected
+    );
     if (!swapIdHex || /^0x0+$/.test(swapIdHex)) {
       throw new Error('No EVM HTLC found yet for this HashLock on the active MetaMask network');
     }
@@ -1982,13 +2047,17 @@ async function evmLookupByHashLock() {
     const preimage = '0x' + word(7);
     const stCode = Number(BigInt('0x' + word(8)));
     const stName = ['Empty', 'Open', 'Claimed', 'Refunded'][stCode] || String(stCode);
+    const mismatches = checkDecodedEvmTermsMismatch(word, dec, expected);
     if (stCode === 2 && !/^0x0+$/.test(preimage)) {
       document.getElementById('evm-preimage').value = preimage;
     }
+    const warnSuffix = mismatches.length
+      ? ` | WARNING: ${mismatches.join('; ')} (possible decoy swap — verify parameters before revealing preimage!)`
+      : '';
     evmShowStatus(
       `EVM Swap Found! ID=${swapIdHex.slice(0, 18)}… | Status=${stName} | Locked=${formatTokenUnits(amount, dec)} | Refund=${new Date(refundUnix*1000).toISOString()}` +
-      (stCode === 2 ? ` | Revealed Preimage=${preimage}` : ''),
-      false
+      (stCode === 2 ? ` | Revealed Preimage=${preimage}` : '') + warnSuffix,
+      mismatches.length > 0
     );
   } catch (e) {
     evmShowStatus(e.message, true);

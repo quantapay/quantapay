@@ -437,7 +437,7 @@
         <div class="card">
           <div class="card-icon ic-violet">C2</div>
           <h3>Ephemeral Per-Swap CREATE2 Escrows</h3>
-          <p><code>QuantaPayEscrowFactory</code> deploys a brand-new 45-byte <strong>EIP-1167 Minimal Proxy</strong> escrow at a unique address for every single swap (~55k gas, &lt;$0.01 on L2) with zero owner/admin keys — defeating static contract blacklists and automated issuer freezes.</p>
+          <p><code>QuantaPayEscrowFactory</code> deploys a brand-new 45-byte <strong>EIP-1167 Minimal Proxy</strong> escrow at a unique address for every swap (~55k gas, &lt;$0.01 on external Ethereum L2s like Base/Arbitrum — QuantaPay stays 100% pure L1) with zero admin keys, anti-griefing <code>lookupEscrowByTerms</code>, and a <code>30m+</code> timelock floor — eliminating shared bridge pools (pair with unfreezable ETH/LUSD/DAI/XMR/BTC for full issuer-freeze resistance).</p>
           <span class="spec-pill">contracts/evm/QuantaPayEphemeralEscrow.sol</span>
         </div>
 

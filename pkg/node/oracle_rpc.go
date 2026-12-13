@@ -218,7 +218,7 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 		"refund_asset":                intentQuote.RefundAsset,
 		"refund_policy":               intentQuote.RefundPolicy,
 		"eu_mica_compliant":           asset == "EURC" || asset == "USDC",
-		"recommended_rail":            "Base L2 (QuantaPayEphemeralEscrow CREATE2, <$0.01 gas)",
+		"recommended_rail":            "Base (Ethereum L2 external swap rail, QuantaPayEphemeralEscrow CREATE2, <$0.01 gas)",
 		"stage2_qusd_architecture": map[string]any{
 			"min_collateral_ratio_pct":   qusd.MinCollateralRatioBps / 100,
 			"safe_mint_ratio_pct":        qusd.SafeMintRatioBps / 100,

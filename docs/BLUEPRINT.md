@@ -78,7 +78,7 @@ QuantaPay (`QTP`) is a zero-dependency Go 1.27 post-quantum, zero-knowledge cryp
 ### 2.4 Note-Predicate Smart Contracts, Social Vaults & Cross-Chain Swaps (`pkg/contracts`, `pkg/vault`, `pkg/swap`)
 Deterministic, non-Turing-complete stack VM bounded strictly to `MaxGas = 10,000`:
 - **Timelocked Social Recovery Vaults (`pkg/vault`)**: `M-of-N` `ML-DSA-87` guardian recovery with owner veto + GF(256) Shamir seed splitting (`pkg/recovery`).
-- **Censorship-Resistant Cross-Chain Atomic Swaps (`pkg/swap`, `contracts/evm/`)**: NIST `SHA-256` (`OpSHA256 = 0x31`) HTLCs supporting native `ETH`/`POL`, immutable zero-blacklist `LUSD`, `DAI`, pure-Go Bitcoin BIP-199 P2WSH (`OP_SHA256` `bc1q...`), and USDT-void-return-safe `USDC`/`USDT`, backed by zero-admin EIP-1167 Minimal Proxy **`CREATE2` Per-Swap Escrows** (`QuantaPayEphemeralEscrow.sol`).
+- **Censorship-Resistant Cross-Chain Atomic Swaps (`pkg/swap`, `contracts/evm/`)**: NIST `SHA-256` (`OpSHA256 = 0x31`) HTLCs supporting native `ETH`/`POL`, immutable zero-blacklist `LUSD`, `DAI`, pure-Go Bitcoin BIP-199 P2WSH (`OP_SHA256` `bc1q...`), and SafeERC20 `USDC`/`EURC`/`USDT` across external EVM L1/L2 rails (while QuantaPay itself stays 100% pure L1), backed by zero-admin EIP-1167 Minimal Proxy **`CREATE2` Per-Swap Escrows** (`QuantaPayEphemeralEscrow.sol`) with anti-griefing `lookupEscrowByTerms` and `MIN_REFUND_DELAY = 30m`.
 - **Timelock, M-of-N ML-DSA Multisig, 2-of-3 Mediated Escrow, Covenants & Confidential Custom Tokens**.
 
 ---

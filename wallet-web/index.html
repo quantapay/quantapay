@@ -1782,8 +1782,8 @@
               <input id="evm-recipient" type="text" class="mono" placeholder="0x... address receiving ETH / LUSD / DAI / USDC" />
             </div>
             <div class="form-row">
-              <label class="field-label">EVM Timelock (Minutes · keep &lt; QTP timelock)</label>
-              <input id="evm-refund-mins" type="number" min="5" value="60" />
+              <label class="field-label">EVM Timelock (Minutes · min 30m, 6–24h on Mainnet &lt; QTP timelock)</label>
+              <input id="evm-refund-mins" type="number" min="30" value="120" />
             </div>
             <div class="form-row">
               <label class="field-label" id="evm-target-id-label">Ephemeral Escrow Address (<span class="mono">0x...</span>) or Swap ID</label>

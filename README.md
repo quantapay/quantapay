@@ -130,7 +130,7 @@ go run ./cmd/pqpay bench --batch=200                # Parallel PQ UTXO verificat
 | `pkg/vault` | Post-quantum `M-of-N` ML-DSA-87 Timelocked Social Recovery Vaults with owner veto & `pkg/contracts` VM execution |
 | `pkg/staking` | Permissionless `ML-DSA-65` proof-of-possession validator staking, epoch-boundary BFT activation, 50% slashing |
 | `pkg/swap` | Unstoppable cross-chain `QTP ⇄ ETH/LUSD/DAI/USDC/USDT/BTC` HTLC registry (`OpSHA256` VM + BIP-199 Bitcoin P2WSH) |
-| `contracts/evm/` | Zero-admin `QuantaPayEphemeralEscrow.sol` (per-swap EIP-1167 `CREATE2`) & `QuantaPayHTLC.sol` (native ETH + LUSD/DAI/USDC/USDT) |
+| `contracts/evm/` | Zero-admin external EVM L1/L2 swap rails (QuantaPay stays pure L1): `QuantaPayEphemeralEscrow.sol` (per-swap EIP-1167 `CREATE2`, `lookupEscrowByTerms`, `MIN_REFUND_DELAY = 30m`) & `QuantaPayHTLC.sol` (`ETH`/`POL` + `LUSD`/`DAI`/`USDC`/`EURC`/`USDT`) |
 | `pkg/stark` | Pure-Go Goldilocks $\mathbb{F}_p$/$\mathbb{F}_{p^2}$ DEEP-ALI + FRI zk-STARK engine, Poseidon-Goldilocks, Shielded Tx AIR, Block Aggregator, Quadratic Vote AIR, binary codec |
 | `pkg/zkpool` | Full zero-knowledge shielded pool, replicable `ZKBlock`s, historical Merkle snapshots, verified snapshot fast-sync |
 | `pkg/merkle` | Depth-32 SHA3-256 commitment tree with stateless inclusion proofs |

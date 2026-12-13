@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// @title QuantaPayHTLC — Trustless Cross-Chain Native ETH & ERC-20 (LUSD / DAI / USDC / USDT) Atomic Swap Escrow
-/// @notice Enables non-custodial, zero-bridge, zero-KYC atomic swaps between QuantaPay (QTP)
-///         and either unfreezable assets (native ETH, LUSD, DAI) or major stablecoins (USDC, USDT)
-///         across Base, Arbitrum, Polygon, Optimism, and Ethereum.
+/// @title QuantaPayHTLC — Trustless Cross-Chain Native ETH & ERC-20 (LUSD / DAI / USDC / EURC / USDT) Atomic Swap Escrow
+/// @notice Enables non-custodial, zero-bridge, zero-KYC atomic swaps between QuantaPay (QTP pure L1)
+///         and either unfreezable assets (native ETH, LUSD, DAI) or major stablecoins (USDC, EURC, USDT)
+///         across external EVM L1/L2 rails (Base, Arbitrum, Polygon, Optimism, and Ethereum).
 ///
 ///         Cryptographic interoperability:
 ///         - Uses NIST SHA-256 (`sha256(abi.encodePacked(preimage))`, EVM precompile 0x02),
@@ -38,9 +38,13 @@ contract QuantaPayHTLC {
         State state;
     }
 
+    uint256 public constant MIN_REFUND_DELAY = 30 minutes;
+
     mapping(bytes32 => Swap) public swaps;
-    /// @notice Convenience index from SHA-256 hashLock to the most recent swapId using it.
+    /// @notice First-locked convenience index from SHA-256 hashLock to swapId (first-write-only).
     mapping(bytes32 => bytes32) public swapByHashLock;
+    /// @notice Terms-bound anti-griefing index: keccak256(hashLock, recipient, token, amount) -> swapId.
+    mapping(bytes32 => bytes32) public swapByTerms;
 
     uint256 private _reentrancyLock = 1;
 
@@ -94,6 +98,26 @@ contract QuantaPayHTLC {
         );
     }
 
+    /// @notice Computes the terms-bound lookup key for anti-griefing swap resolution.
+    function computeTermsKey(
+        bytes32 hashLock,
+        address recipient,
+        address token,
+        uint256 amount
+    ) public pure returns (bytes32) {
+        return keccak256(abi.encodePacked(hashLock, recipient, token, amount));
+    }
+
+    /// @notice Anti-griefing lookup bound to exact swap terms (prevents third-party 1-wei hashLock spoofing).
+    function lookupSwapByTerms(
+        bytes32 hashLock,
+        address recipient,
+        address token,
+        uint256 amount
+    ) external view returns (bytes32) {
+        return swapByTerms[computeTermsKey(hashLock, recipient, token, amount)];
+    }
+
     /// @notice Locks native ETH / POL (zero issuer blacklist risk) under `hashLock`.
     function lockETH(
         address recipient,
@@ -104,7 +128,7 @@ contract QuantaPayHTLC {
         require(recipient != address(0), "ZERO_RECIPIENT");
         require(msg.value > 0, "ZERO_AMOUNT");
         require(hashLock != bytes32(0), "ZERO_HASHLOCK");
-        require(refundTime > block.timestamp + 60, "REFUND_TOO_SOON");
+        require(refundTime >= block.timestamp + MIN_REFUND_DELAY, "REFUND_TOO_SOON");
 
         swapId = computeSwapId(msg.sender, recipient, address(0), msg.value, hashLock, refundTime, qtpSwapId);
         require(swaps[swapId].state == State.Empty, "SWAP_EXISTS");
@@ -120,7 +144,13 @@ contract QuantaPayHTLC {
             preimage: bytes32(0),
             state: State.Open
         });
-        swapByHashLock[hashLock] = swapId;
+        if (swapByHashLock[hashLock] == bytes32(0)) {
+            swapByHashLock[hashLock] = swapId;
+        }
+        bytes32 termsKey = computeTermsKey(hashLock, recipient, address(0), msg.value);
+        if (swapByTerms[termsKey] == bytes32(0)) {
+            swapByTerms[termsKey] = swapId;
+        }
 
         emit SwapLocked(swapId, hashLock, qtpSwapId, msg.sender, recipient, address(0), msg.value, refundTime);
     }
@@ -139,7 +169,7 @@ contract QuantaPayHTLC {
         require(token != address(0) && token.code.length > 0, "INVALID_TOKEN");
         require(amount > 0, "ZERO_AMOUNT");
         require(hashLock != bytes32(0), "ZERO_HASHLOCK");
-        require(refundTime > block.timestamp + 60, "REFUND_TOO_SOON");
+        require(refundTime >= block.timestamp + MIN_REFUND_DELAY, "REFUND_TOO_SOON");
 
         swapId = computeSwapId(msg.sender, recipient, token, amount, hashLock, refundTime, qtpSwapId);
         require(swaps[swapId].state == State.Empty, "SWAP_EXISTS");
@@ -156,7 +186,13 @@ contract QuantaPayHTLC {
             preimage: bytes32(0),
             state: State.Open
         });
-        swapByHashLock[hashLock] = swapId;
+        if (swapByHashLock[hashLock] == bytes32(0)) {
+            swapByHashLock[hashLock] = swapId;
+        }
+        bytes32 termsKey = computeTermsKey(hashLock, recipient, token, amount);
+        if (swapByTerms[termsKey] == bytes32(0)) {
+            swapByTerms[termsKey] = swapId;
+        }
 
         uint256 balBefore = _balanceOf(token, address(this));
         _safeTransferFrom(token, msg.sender, address(this), amount);
