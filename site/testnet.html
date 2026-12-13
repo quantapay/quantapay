@@ -315,9 +315,9 @@ pqpay wallet recover --file=restored.json "qtpshare1-..." "qtpshare1-..."</code>
         </div>
 
         <div class="card">
-          <h3><span class="tc-id">TC-1.4</span> Mobile PWA, QR Image Fallback &amp; Offline HTML</h3>
+          <h3><span class="tc-id">TC-1.4</span> Mobile PWA, QR Image Fallback, Send Guard &amp; Offline HTML</h3>
           <ul>
-            <li>Install <strong>QuantaPay Vault</strong> as a standalone mobile/desktop PWA (<code>manifest.webmanifest</code> + network-first <code>sw.js</code> app shell), test camera/image QR upload + 5s high-value cooldown guard, or download <code>quantapay-wallet-offline.html</code> from <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.6-testnet" target="_blank" rel="noopener">v0.23.6-testnet</a>.</li>
+            <li>Install <strong>QuantaPay Vault</strong> as a standalone PWA (deterministic WASM-hashed <code>sw.js</code> + <code>manifest.webmanifest</code>), test camera/image QR upload + quick-paste fallback, confirm the <strong>5s High-Value Cooldown Guard</strong> modal before signing, or download <code>quantapay-wallet-offline.html</code> from <a href="https://github.com/quantapay/quantapay/releases/tag/v0.23.6-testnet" target="_blank" rel="noopener">v0.23.6-testnet</a>.</li>
             <li>Verify SHA-256 checksum, disconnect Wi-Fi/Ethernet, open the offline file, and test offline keygen + Shamir split/recover.</li>
           </ul>
         </div>
@@ -351,8 +351,8 @@ pqpay scan-server --rpc=https://explorer.quantapay.org \
         </div>
 
         <div class="card">
-          <h3><span class="tc-id">TC-2.3</span> Inheritance, Cooldown Vaults &amp; Subscriptions</h3>
-          <p>Test 1-click <strong>Family Inheritance (1 Year / 90 Days)</strong> &amp; <strong>Cooldown (24h)</strong> <code>M-of-N</code> vaults with owner veto cancel, plus zero-custody USD/qUSD L1 subscriptions.</p>
+          <h3><span class="tc-id">TC-2.3</span> Dead-Man's Switch Inheritance, Cooldown Vaults &amp; Subscriptions</h3>
+          <p>Test 1-click <strong>Family Inheritance (Dead-Man's Switch: 1 Year / 90 Days)</strong> &amp; <strong>Cooldown (24h)</strong> <code>M-of-N</code> vaults with live countdowns + owner veto cancel, plus zero-custody USD/qUSD L1 subscriptions.</p>
 <pre><code>pqpay vault create --file=owner.json --label="Vault" \
   --guardians=&lt;pk1&gt;,&lt;pk2&gt;,&lt;pk3&gt; --threshold=2 --delay=6 \
   --rpc=https://explorer.quantapay.org
@@ -360,17 +360,17 @@ pqpay sub list --rpc=https://explorer.quantapay.org</code></pre>
         </div>
 
         <div class="card">
-          <h3><span class="tc-id">TC-2.4</span> Auto-Hedge Split POS, Quick Swap &amp; Maker Bot</h3>
-          <p>Test <strong>80/20 Auto-Hedge Split POS</strong> + Shift CSV export, one-tap <strong>Quick Swap</strong> chips, and two-sided auto-renewing P2P market making:</p>
+          <h3><span class="tc-id">TC-2.4</span> Auto-Hedge Split POS (Slippage Guard), Quick Swap &amp; Maker Bot</h3>
+          <p>Test <strong>Auto-Hedge Split POS (0/50/80/100%)</strong> with <strong>1.5% Max Slippage Guard</strong> + <strong>Shift CSV Export</strong>, one-tap <strong>Quick Swap</strong> chips, and two-sided auto-renewing market making:</p>
 <pre><code>pqpay swap maker --file=maker.json --side=BOTH \
-  --asset=USDC --price=1.00 --spread-bps=50 --once \
-  --rpc=https://explorer.quantapay.org</code></pre>
+  --asset=USDC --price=1.00 --spread-bps=50 --renew-margin=60 \
+  --once --rpc=https://explorer.quantapay.org</code></pre>
         </div>
 
         <div class="card" style="grid-column:1 / -1;">
           <h3><span class="tc-id">TC-2.5</span> Multi-Currency Selective Tax Compliance Export (<code>qtpvk1...</code>)</h3>
-          <p>Export RFC-4180 CSV cost-basis records (<code>USD, EUR, GBP, CHF, JPY</code>) using only a read-only viewing key (zero spend keys required):</p>
-<pre><code>pqpay wallet tax-export --view-key=qtpvk1... --currency=USD,EUR --rpc=https://explorer.quantapay.org --out=qtp-tax.csv</code></pre>
+          <p>Export RFC-4180 CSV cost-basis records (<code>USD, EUR, GBP, CHF, JPY</code>) using only a read-only viewing key (<code>--from-leaf</code> skips outputs prior to wallet birthday; zero spend keys required):</p>
+<pre><code>pqpay wallet tax-export --view-key=qtpvk1... --currency=USD,EUR --from-leaf=0 --rpc=https://explorer.quantapay.org --out=qtp-tax.csv</code></pre>
         </div>
       </div>
     </div>
@@ -394,8 +394,8 @@ sudo pqpay init-validator --network testnet --moniker my-val \
         </div>
 
         <div class="card">
-          <h3><span class="tc-id">TC-3.2</span> Verify Snapshot Fast-Sync &amp; Stake Lifecycle</h3>
-          <p>Confirm <code>Overall Healthy: true</code>, matching <code>state_root</code>, and permissionless on-chain bond/unbond:</p>
+          <h3><span class="tc-id">TC-3.2</span> Verify Keepalive, Bitmap Resumable Sync &amp; Staking</h3>
+          <p>Confirm <code>Overall Healthy: true</code>, P2P keepalive/idle recovery + <strong>resumable bitmap chunked snapshot fast-sync</strong> over Tor, matching <code>state_root</code>, and permissionless on-chain bond/unbond:</p>
 <pre><code>pqpay init-validator --check --rpc http://127.0.0.1:8080
 pqpay validator register --key=/var/lib/pqpay/node.key \
   --moniker=my-val --stake=100 --reward=qtpzk1... \

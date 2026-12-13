@@ -62,9 +62,9 @@ Designed for general testers and wallet users. Requires only a modern browser.
 2. Verify SHA-256 checksum locally, disconnect network/Wi-Fi, open the HTML file locally, and verify keygen, Shamir split/recover, and note inspection work 100% offline.
 
 ### TC-1.6 Installable Mobile PWA, QR Image Fallback & High-Value Send Guard
-1. Open [https://wallet.quantapay.org](https://wallet.quantapay.org) on desktop or mobile and click **Install App** (or *Add to Home Screen*) to install the zero-custody Progressive Web App (`manifest.webmanifest` + network-first `sw.js` app shell).
+1. Open [https://wallet.quantapay.org](https://wallet.quantapay.org) on desktop or mobile and click **Install App** (or *Add to Home Screen*) to install the zero-custody Progressive Web App (`manifest.webmanifest` + WASM-hashed deterministic `sw.js` app shell).
 2. Open **Send Private QTP** -> **Scan QR** and verify live camera scanning, **Upload QR Image** screenshot decoding, and quick-paste parsing for `pay@domain.com`, `@handle`, `quantapay:`, and `qtpinv1...` payloads.
-3. Confirm the local **High-Value Cooldown Guard** (default `>= 100 QTP`, configurable) prompts a 5-second safety review modal before generating an irreversible zk-STARK transaction.
+3. Confirm the local **High-Value Cooldown Guard** (default `>= 100 QTP`, configurable via *Set Threshold*) prompts a 5-second safety review modal before generating an irreversible zk-STARK transaction.
 
 ---
 
@@ -93,8 +93,8 @@ pqpay scan-server --rpc=https://explorer.quantapay.org --listen=127.0.0.1:8090 -
 ```
 Confirm `pqpay scan-server` syncs incoming shielded outputs using only the read-only `qtpvk1...` viewing key (zero spend keys on server).
 
-### TC-2.3 Timelocked `M-of-N` Social, Inheritance & Cooldown Vaults (`ML-DSA-87`)
-Test one-click **Family Inheritance (1 Year / 90 Days)** and **High-Value Cooldown (24 Hours)** presets with live timelock countdowns in the Web Wallet (`Social Vault` tab) or via CLI:
+### TC-2.3 Timelocked `M-of-N` Dead-Man's Switch Inheritance, Cooldown & Social Vaults (`ML-DSA-87`)
+Test one-click **Family Inheritance (Dead-Man's Switch: 1 Year / 90 Days)** and **High-Value Cooldown (24 Hours)** presets with live block-to-time countdowns in the Web Wallet (`Social Vault` tab) or via CLI:
 ```bash
 pqpay vault create --file=owner.json --label="Cold-Vault" --guardians=<pk1>,<pk2>,<pk3> --threshold=2 --delay=6 --rpc=https://explorer.quantapay.org
 pqpay vault approve --file=guardian1.json --vault=<id> --new-owner-pk=<hex> --new-owner-addr=qtpzk1... --rpc=https://explorer.quantapay.org
@@ -108,18 +108,18 @@ pqpay sub list --rpc=https://explorer.quantapay.org
 ```
 Test creating, pulling, topping up, and 1-click canceling an L1 subscription (`pqpay sub create|pull|topup|cancel`), verifying zero-debt grace periods when balance is insufficient.
 
-### TC-2.5 Cross-Chain HTLC Swaps, Auto-Hedge Split POS & Maker Bot
+### TC-2.5 Cross-Chain HTLC Swaps, Auto-Hedge Split POS (Slippage Guard) & Maker Bot
 ```bash
 pqpay swap secret
 pqpay swap offers --rpc=https://explorer.quantapay.org
-pqpay swap maker --file=maker.json --side=BOTH --asset=USDC --price=1.00 --spread-bps=50 --min=10 --max=500 --available=1000 --once --rpc=https://explorer.quantapay.org
+pqpay swap maker --file=maker.json --side=BOTH --asset=USDC --price=1.00 --spread-bps=50 --renew-margin=60 --min=10 --max=500 --available=1000 --once --rpc=https://explorer.quantapay.org
 ```
-Test **Merchant POS** (`80/20` Auto-Hedge split + **Export Shift CSV**), one-tap **Quick Swap** asset/amount chips (`wallet.quantapay.org`), and two-sided auto-renewing maker quoting (`docs/MAKER_AND_POS_GUIDE.md`), plus Monero 2-of-2 split-key and Bitcoin/Zcash P2WSH/P2SH HTLC scripts.
+Test **Merchant POS** (`0/50/80/100%` Auto-Hedge split + **1.5% Max Slippage Guard** blocking rogue thin-book bids + **Export Shift CSV**), one-tap **Quick Swap** asset/amount chips (`wallet.quantapay.org`), two-sided auto-renewing maker quoting with clean `SIGINT`/`SIGTERM` offer cancellation ([MAKER_AND_POS_GUIDE.md](MAKER_AND_POS_GUIDE.md)), plus Monero 2-of-2 split-key and Bitcoin/Zcash P2WSH/P2SH HTLC scripts.
 
 ### TC-2.6 Multi-Currency Selective Tax Compliance Export (`qtpvk1...`)
-Export RFC-4180 CSV cost-basis records (`USD, EUR, GBP, CHF, JPY`) using **only** a read-only viewing key (`zero spend key` on disk/memory):
+Export RFC-4180 CSV cost-basis records (`USD, EUR, GBP, CHF, JPY`) using **only** a read-only viewing key (zero spend keys on disk/memory; use `--from-leaf=<idx>` to skip blocks prior to wallet birthday):
 ```bash
-pqpay wallet tax-export --view-key=qtpvk1... --currency=USD,EUR [--from-leaf=0] --rpc=https://explorer.quantapay.org --out=qtp-tax.csv
+pqpay wallet tax-export --view-key=qtpvk1... --currency=USD,EUR --from-leaf=0 --rpc=https://explorer.quantapay.org --out=qtp-tax.csv
 ```
 Verify each incoming note records block height, UTC receipt timestamp, net QTP amount, encrypted memo classification, and SHA-256 checksum.
 
@@ -145,12 +145,12 @@ sudo pqpay init-validator --network testnet --moniker my-tor-val --reward-addr q
 ```
 Note: If running a Tor-only validator (`PQPAY_TOR_ALL=true`), configure `SocksPort 127.0.0.1:9050 IsolateDestAddr IsolateDestPort` in `/etc/tor/torrc` so P2P streams do not share a single stalled circuit.
 
-### TC-3.3 Verify P2P Full-State Snapshot Fast-Sync & Security Posture
+### TC-3.3 Verify P2P Keepalive, Bitmap Resumable Snapshot Fast-Sync & Security Posture
 ```bash
 pqpay init-validator --check --rpc http://127.0.0.1:8080
 curl -s http://127.0.0.1:8080/api/status | grep -E '"(height|node_version|state_root|active_validators)"'
 ```
-Confirm `Overall Healthy: true`, `node_version` matches `v0.23.6-testnet`, and `height` + `state_root` match [https://explorer.quantapay.org/api/status](https://explorer.quantapay.org/api/status).
+Confirm `Overall Healthy: true`, `MsgPing`/`MsgPong` idle circuit keepalive + **resumable bitmap chunked snapshot fast-sync** (with automatic TTL memory eviction), `node_version` matching `v0.23.6-testnet`, and `height` + `state_root` matching [https://explorer.quantapay.org/api/status](https://explorer.quantapay.org/api/status).
 
 ### TC-3.4 Permissionless On-Chain Staking Lifecycle
 Once synced and funded with >= `100 QTP` (testnet bond minimum):

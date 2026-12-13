@@ -12,7 +12,7 @@ audit-verify:
 	python3 audit/verifier_py/verify_stark.py --mode supply
 	go test -race -v ./pkg/stark -run TestIndependentPythonSecondImplementationVerifier
 	go test -race -v ./pkg/node -run TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery
-	GOMAXPROCS=2 go test -race -count=1 ./...
+	GOMAXPROCS=2 go test -p 1 -race -count=1 ./...
 
 build-oci: build-arm64 build-amd64
 
