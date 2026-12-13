@@ -125,6 +125,16 @@
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
     .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
     .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+    .sub-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: end; margin-bottom: 12px; }
+    .sub-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; margin-bottom: 12px; }
+    .sub-grid-4 > .form-row, .sub-grid-3 > .form-row { min-width: 0; margin-bottom: 0; }
+    .sub-grid-4 input, .sub-grid-4 select, .sub-grid-3 input, .sub-grid-3 select {
+      height: 42px; padding: 9px 12px; font-size: 13.5px; line-height: 1.25;
+    }
+    @media (max-width: 780px) {
+      .sub-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .sub-grid-3 { grid-template-columns: 1fr; }
+    }
 
     .stat-box {
       background: var(--bg-elev);
@@ -738,6 +748,34 @@
 
           <div id="send-invoice-banner" class="banner banner-info hidden" style="font-size:13px; margin-bottom:12px;"></div>
 
+          <div class="grid-2" style="align-items:end; margin-bottom:12px;">
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Delivery Asset (Native Shielded L1 or Cross-Chain Atomic HTLC)</label>
+              <select id="send-delivery-asset" data-change="onSendAssetChange()">
+                <option value="QTP" selected>QTP — Native Private Shielded L1 (~3s BFT)</option>
+                <option value="USDC">USDC — Cross-Chain Zero-Custody Atomic HTLC</option>
+                <option value="EURC">EURC (Euro · EU MiCA) — Cross-Chain Atomic HTLC</option>
+                <option value="USDT">USDT — Cross-Chain Atomic HTLC</option>
+                <option value="LUSD">LUSD (Unfreezable USD) — Cross-Chain Atomic HTLC</option>
+                <option value="ETH">ETH — Cross-Chain Atomic HTLC</option>
+                <option value="BTC">BTC (Bitcoin P2WSH) — Cross-Chain Atomic HTLC</option>
+                <option value="XMR">XMR (Monero Split-Key) — Cross-Chain Atomic Swap</option>
+                <option value="ZEC">ZEC (Zcash P2SH) — Cross-Chain Atomic HTLC</option>
+              </select>
+            </div>
+            <div class="form-row" style="margin-bottom:0;">
+              <label class="field-label">Optional Fiat Value Converter (USD / EUR → QTP)</label>
+              <div class="inline-row" style="gap:6px;">
+                <input id="send-fiat-amt" type="number" step="0.01" min="0" placeholder="e.g. 50.00" style="flex:1;" />
+                <select id="send-fiat-ccy" style="width:92px;">
+                  <option value="USDC" selected>USD</option>
+                  <option value="EURC">EUR</option>
+                </select>
+                <button type="button" class="btn btn-secondary btn-sm" data-click="convertSendFiatToQTP()">↻ Fill QTP</button>
+              </div>
+            </div>
+          </div>
+
           <div class="form-row">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
               <label class="field-label" style="margin:0;">Recipient: <span class="mono">pay@shop.tld</span>, <span class="mono">@handle</span>, <span class="mono">qtp1s...</span>, <span class="mono">qtpzk1...</span>, <span class="mono">qtpinv1...</span> Invoice, or <span class="mono">quantapay:</span> URI</label>
@@ -757,7 +795,7 @@
             <div class="form-row">
               <label class="field-label">Amount (QTP) — Available: <span id="send-avail-label" class="mono" style="color:var(--emerald);">0 QTP</span></label>
               <div class="inline-row">
-                <input id="send-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 1.5 or 1000" style="flex:1;" data-input="updateSendSplitPreview()" />
+                <input id="send-amount" type="number" step="0.00000001" min="0" placeholder="e.g. 1.5 or 1000" style="flex:1;" data-input="onSendAmountInput()" />
                 <button class="btn btn-secondary btn-sm" data-click="fillMaxSend()">Max</button>
               </div>
             </div>
@@ -771,6 +809,7 @@
             </div>
           </div>
 
+          <div id="send-crosschain-panel" class="banner banner-info hidden" style="font-size:13px;"></div>
           <div id="send-split-preview" class="banner banner-info hidden" style="font-size:13px;"></div>
 
           <div class="banner banner-info" style="font-size:13px;">
@@ -1028,10 +1067,10 @@
             <input id="sub-merchant-pk" type="text" class="mono" placeholder="64-character hex SpendPKHash" />
           </div>
 
-          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:12px;">
+          <div class="sub-grid-4">
             <div class="form-row">
               <label class="field-label">Pricing Denom</label>
-              <select id="sub-denom" data-change="updateSubFormHints()" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+              <select id="sub-denom" data-change="updateSubFormHints()">
                 <option value="USD" selected>USD (BFT TWAP Oracle)</option>
                 <option value="QUSD">qUSD (Native L1 Stable)</option>
                 <option value="QTP">QTP (Fixed QTP)</option>
@@ -1049,9 +1088,12 @@
               <label class="field-label">Period (Blocks)</label>
               <input id="sub-period" type="number" min="1" step="1" value="60" />
             </div>
+          </div>
+
+          <div class="sub-grid-3">
             <div class="form-row">
               <label class="field-label">Funding Mode</label>
-              <select id="sub-funding" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+              <select id="sub-funding">
                 <option value="YIELD_FIRST_FALLBACK" selected>YIELD_FIRST_FALLBACK (Yield First → Reserve · 0% Liq)</option>
                 <option value="YIELD_ONLY">YIELD_ONLY (Strict Staking Yield Only)</option>
                 <option value="DEPOSIT">DEPOSIT (Dedicated Buffer)</option>
@@ -1060,8 +1102,9 @@
             </div>
             <div class="form-row">
               <label class="field-label">Merchant Settlement</label>
-              <select id="sub-settle" style="width:100%; background:var(--bg-elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px;">
+              <select id="sub-settle">
                 <option value="USDC" selected>USDC (Zero-Custody HTLC)</option>
+                <option value="EURC">EURC (Circle Euro · EU MiCA)</option>
                 <option value="USDT">USDT (Zero-Custody HTLC)</option>
                 <option value="LUSD">LUSD (Decentralized)</option>
                 <option value="QUSD">qUSD (Stage-2 Native L1)</option>

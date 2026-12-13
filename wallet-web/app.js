@@ -4515,7 +4515,103 @@ function openHighValueConfirmModal(toLabel, amtFloat, memo) {
   }, 1000);
 }
 
+function onSendAmountInput() {
+  updateSendSplitPreview();
+  const asset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
+  if (asset !== 'QTP') refreshSendCrossChainBanner();
+}
+
+function refreshSendCrossChainBanner() {
+  const panel = document.getElementById('send-crosschain-panel');
+  const asset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
+  if (!panel) return;
+  if (asset === 'QTP') {
+    panel.classList.add('hidden');
+    return;
+  }
+  const amtFloat = parseFloat(document.getElementById('send-amount')?.value || '0');
+  const { best, matchingAssetOffers } = findBestSwapOffer('SELL_QTP', asset, amtFloat > 0 ? amtFloat : 1);
+  if (best) {
+    const rate = parseFloat(best.price_per_qtp) || 0;
+    const dec = (asset === 'BTC' || asset === 'XMR' || asset === 'ETH' || asset === 'ZEC') ? 6 : 2;
+    const est = amtFloat > 0 ? (amtFloat * rate).toFixed(dec).replace(/\.?0+$/, '') : '—';
+    panel.innerHTML =
+      `<strong>Cross-Chain Atomic Delivery (QTP → ${escapeHtml(asset)}):</strong> ` +
+      (amtFloat > 0
+        ? `Send <strong>${escapeHtml(amtFloat)} QTP</strong> → Counterparty receives <strong>~${escapeHtml(est)} ${escapeHtml(asset)}</strong> `
+        : `Best Maker Rate: <strong>1 QTP = ${escapeHtml(best.price_per_qtp)} ${escapeHtml(asset)}</strong> `) +
+      `(Maker: <strong>${escapeHtml(best.maker_label || best.id.slice(0, 10))}</strong> · Zero Bridges / Zero Custody). Click below to lock atomically via Quick Swap!`;
+  } else {
+    const note = matchingAssetOffers.length > 0
+      ? `${matchingAssetOffers.length} BUY_QTP ${escapeHtml(asset)} maker(s) online (adjust amount to match fill limits)`
+      : `no live BUY_QTP ${escapeHtml(asset)} maker quoting right now`;
+    panel.innerHTML =
+      `<strong>Cross-Chain Atomic Delivery (QTP → ${escapeHtml(asset)}):</strong> ${note}. ` +
+      `Click the button below to jump to Quick Swap / Orderbook where you can execute an atomic HTLC swap or start a maker quote.`;
+  }
+  panel.classList.remove('hidden');
+}
+
+function onSendAssetChange() {
+  const asset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
+  const btn = document.getElementById('btn-send');
+  if (asset === 'QTP') {
+    document.getElementById('send-crosschain-panel')?.classList.add('hidden');
+    if (btn && !state.sendRunning) btn.textContent = 'Prove 128-bit zk-STARK & Broadcast Privately';
+    return;
+  }
+  if (btn && !state.sendRunning) {
+    btn.textContent = `⚡ Pay via Zero-Custody Atomic Swap (QTP → ${asset}) →`;
+  }
+  refreshSendCrossChainBanner();
+  if (!state.swapOffersCache || state.swapOffersCache.length === 0) {
+    refreshSwapOrderbook().then(() => refreshSendCrossChainBanner()).catch(() => {});
+  }
+}
+
+async function convertSendFiatToQTP() {
+  const fiatAmt = parseFloat(document.getElementById('send-fiat-amt')?.value || '0');
+  const asset = (document.getElementById('send-fiat-ccy')?.value || 'USDC').trim();
+  if (!(fiatAmt > 0)) {
+    showToast('Enter a positive USD or EUR amount first.');
+    return;
+  }
+  try {
+    const qs = new URLSearchParams({ asset, exact_out: fiatAmt.toFixed(4) });
+    if (asset !== 'EURC') qs.set('amount_usd', fiatAmt.toFixed(4));
+    const resp = await rpcFetch('/api/commerce/stable-quote?' + qs.toString());
+    const q = await resp.json();
+    if (!resp.ok) throw new Error(q.error || `HTTP ${resp.status}`);
+    if (!(q.qtp_amount_atomic > 0)) {
+      throw new Error(`No live ${asset} solver quote or BFT oracle price seeded on this network yet — enter QTP manually.`);
+    }
+    document.getElementById('send-amount').value = (q.qtp_amount_atomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
+    onSendAmountInput();
+    const sym = asset === 'EURC' ? '€' : '$';
+    showToast(`Converted ${sym}${fiatAmt.toFixed(2)} → ${q.qtp_amount_qtp} (${q.rate_source})`);
+  } catch (e) {
+    showToast('Fiat conversion unavailable: ' + e.message);
+  }
+}
+
 async function doSendPrivateTx(bypassHighValueGuard) {
+  const deliveryAsset = (document.getElementById('send-delivery-asset')?.value || 'QTP').trim();
+  if (deliveryAsset !== 'QTP') {
+    const amtFloat = parseFloat(document.getElementById('send-amount')?.value || '0');
+    state.quickSwapSide = 'SELL_QTP';
+    const qsAsset = document.getElementById('qs-asset');
+    if (qsAsset) qsAsset.value = deliveryAsset;
+    const qsAmt = document.getElementById('qs-amount-qtp');
+    if (qsAmt) qsAmt.value = amtFloat > 0 ? String(amtFloat) : '25';
+    switchTab('swap');
+    setSwapUiMode('quick');
+    const assetFilter = document.getElementById('ob-filter-asset');
+    if (assetFilter) assetFilter.value = deliveryAsset;
+    updateQuickSwapQuote();
+    refreshSwapTabAll();
+    showToast(`Switched to Zero-Custody Atomic Swap (QTP → ${deliveryAsset})!`);
+    return;
+  }
   const skipHvGuard = bypassHighValueGuard === true;
   const errEl = document.getElementById('send-error');
   const resEl = document.getElementById('send-result');
@@ -6060,6 +6156,7 @@ const UI_ACTIONS = {
       configurePOSMaxSlippage,
       confirmHighValueSend,
       connectMetaMask,
+      convertSendFiatToQTP,
       copyAllPaymentProofs,
       copyMakerBotCommand,
       copyPOSPayLink,
@@ -6123,6 +6220,8 @@ const UI_ACTIONS = {
       loadSwapIntoEvmPanel,
       lockWallet,
       oneClickCombineXMRSwap,
+      onSendAmountInput,
+      onSendAssetChange,
       openMakerPostForCurrentPair,
       openPOSPayLink,
       openQRScanner,

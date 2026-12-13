@@ -29,10 +29,14 @@ html = (root / "index.html").read_text(encoding="utf-8")
 wasm_exec = (root / "wasm_exec.js").read_text(encoding="utf-8")
 wasm_raw = (root / "quantapay-wallet.wasm").read_bytes()
 
-# Pin deterministic PWA SW cache generation to the exact WASM SHA-256 prefix.
+# Pin deterministic PWA SW cache generation to exact WASM + index.html + app.js digest.
 sw_path = root / "sw.js"
 if sw_path.exists():
-    wasm_tag = hashlib.sha256(wasm_raw).hexdigest()[:8]
+    h = hashlib.sha256()
+    h.update(wasm_raw)
+    h.update(html.encode("utf-8"))
+    h.update((root / "app.js").read_bytes())
+    wasm_tag = h.hexdigest()[:8]
     sw_txt = sw_path.read_text(encoding="utf-8")
     sw_next = re.sub(
         r"const CACHE_NAME = 'quantapay-vault-[^']*';",
