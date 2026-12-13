@@ -34,8 +34,9 @@ const (
 	// MaxSnapshotChunks bounds chunk count so a malicious header cannot allocate massive slices.
 	MaxSnapshotChunks = 512
 
-	// snapshotAssemblyTTL evicts stalled/incomplete chunk buffers to keep memory bounded.
-	snapshotAssemblyTTL = 2 * time.Minute
+	// snapshotAssemblyTTL evicts stalled/incomplete chunk buffers to keep memory bounded
+	// while giving slow Tor streams ample time to reconnect and resume missing chunks.
+	snapshotAssemblyTTL = 5 * time.Minute
 
 	// maxConcurrentSnapshotAssemblies limits simultaneous in-flight reassemblies across all peers.
 	maxConcurrentSnapshotAssemblies = 2
@@ -43,8 +44,9 @@ const (
 	// snapshotSendCooldown prevents a spamming peer from triggering back-to-back snapshot streams.
 	snapshotSendCooldown = 10 * time.Second
 
-	// snapshotCacheTTL reuses freshly compressed snapshot bytes when multiple new peers sync together.
-	snapshotCacheTTL = 15 * time.Second
+	// snapshotCacheTTL reuses freshly compressed snapshot bytes across reconnecting peers so
+	// interrupted Tor transfers resume against the exact same SnapshotID.
+	snapshotCacheTTL = 2 * time.Minute
 
 	// maxConcurrentSnapshotSends bounds concurrent snapshot marshaling/compression work.
 	maxConcurrentSnapshotSends = 2
@@ -61,13 +63,8 @@ type ZKSyncSnapshotChunk struct {
 	Data        []byte        `json:"data"`
 }
 
-type snapshotAssemblyKey struct {
-	peerID     pqcrypto.Hash
-	snapshotID pqcrypto.Hash
-}
-
 type snapshotAssembly struct {
-	peerID      pqcrypto.Hash
+	lastPeerID  pqcrypto.Hash
 	snapshotID  pqcrypto.Hash
 	height      uint64
 	totalChunks uint32
@@ -88,8 +85,9 @@ type cachedCompressedSnapshot struct {
 
 type snapshotSyncState struct {
 	mu              sync.Mutex
-	assemblies      map[snapshotAssemblyKey]*snapshotAssembly
+	assemblies      map[pqcrypto.Hash]*snapshotAssembly
 	lastChunkRecv   time.Time
+	lastChunkPeer   pqcrypto.Hash
 	applying        bool
 	peerSending     map[pqcrypto.Hash]bool
 	peerLastSent    map[pqcrypto.Hash]time.Time
@@ -102,7 +100,7 @@ type snapshotSyncState struct {
 
 func newSnapshotSyncState() *snapshotSyncState {
 	return &snapshotSyncState{
-		assemblies:      make(map[snapshotAssemblyKey]*snapshotAssembly),
+		assemblies:      make(map[pqcrypto.Hash]*snapshotAssembly),
 		peerSending:     make(map[pqcrypto.Hash]bool),
 		peerLastSent:    make(map[pqcrypto.Hash]time.Time),
 		sendSem:         make(chan struct{}, maxConcurrentSnapshotSends),
@@ -167,26 +165,86 @@ func decompressSnapshot(compressed []byte, expectedID pqcrypto.Hash, maxUncompre
 	return &snap, nil
 }
 
-// snapshotSyncBusy returns true while a chunked snapshot is actively arriving or being applied,
-// preventing periodic RequestZKSync loops from spamming duplicate snapshot streams.
+// snapshotSyncBusy returns true while a chunked snapshot is actively arriving from a still-connected
+// peer or being applied, preventing periodic RequestZKSync loops from spamming duplicate streams
+// while allowing immediate resumption after a peer disconnect or stall.
 func (n *Node) snapshotSyncBusy() bool {
 	if n.snapSync == nil {
 		return false
 	}
 	n.snapSync.mu.Lock()
-	defer n.snapSync.mu.Unlock()
-	if n.snapSync.applying {
+	applying := n.snapSync.applying
+	lastRecv := n.snapSync.lastChunkRecv
+	lastPeer := n.snapSync.lastChunkPeer
+	hasAsm := len(n.snapSync.assemblies) > 0
+	n.snapSync.mu.Unlock()
+
+	if applying {
 		return true
 	}
-	if !n.snapSync.lastChunkRecv.IsZero() && time.Since(n.snapSync.lastChunkRecv) < 15*time.Second && len(n.snapSync.assemblies) > 0 {
-		return true
+	if hasAsm && !lastRecv.IsZero() && !lastPeer.IsZero() && time.Since(lastRecv) < 8*time.Second {
+		n.mu.RLock()
+		_, peerStillConnected := n.peers[lastPeer]
+		n.mu.RUnlock()
+		if peerStillConnected {
+			return true
+		}
 	}
 	return false
 }
 
+// notePeerDisconnectedSnapshot clears active-stream busy suppression when the peer
+// streaming a partial snapshot disconnects so a reconnect can resume immediately.
+func (n *Node) notePeerDisconnectedSnapshot(peerID pqcrypto.Hash) {
+	if n.snapSync == nil || peerID.IsZero() {
+		return
+	}
+	n.snapSync.mu.Lock()
+	if n.snapSync.lastChunkPeer == peerID {
+		n.snapSync.lastChunkRecv = time.Time{}
+		n.snapSync.lastChunkPeer = pqcrypto.Hash{}
+	}
+	n.snapSync.mu.Unlock()
+}
+
+// incompleteSnapshotResumeInfo returns the highest-height partial snapshot assembly and the
+// sorted chunk indices already present locally so interrupted Tor syncs can resume cleanly.
+func (n *Node) incompleteSnapshotResumeInfo() (pqcrypto.Hash, []uint32) {
+	if n.snapSync == nil {
+		return pqcrypto.Hash{}, nil
+	}
+	now := time.Now()
+	n.snapSync.mu.Lock()
+	defer n.snapSync.mu.Unlock()
+
+	var best *snapshotAssembly
+	for k, asm := range n.snapSync.assemblies {
+		if now.Sub(asm.updatedAt) > snapshotAssemblyTTL {
+			delete(n.snapSync.assemblies, k)
+			continue
+		}
+		if asm.received == 0 || asm.received >= asm.totalChunks {
+			continue
+		}
+		if best == nil || asm.height > best.height {
+			best = asm
+		}
+	}
+	if best == nil {
+		return pqcrypto.Hash{}, nil
+	}
+	have := make([]uint32, 0, best.received)
+	for i, part := range best.chunks {
+		if part != nil {
+			have = append(have, uint32(i))
+		}
+	}
+	return best.snapshotID, have
+}
+
 // startChunkedSnapshotSend streams a gzip-compressed PoolSnapshot in bounded chunks without
-// blocking the peer's readLoop or allowing a peer to amplify memory/CPU via rapid sync requests.
-func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot) {
+// blocking the peer's readLoop, honoring resumeID/haveChunks to skip already-received slices.
+func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot, resumeID pqcrypto.Hash, haveChunks []uint32) {
 	if pc == nil || snap == nil || n.snapSync == nil {
 		return
 	}
@@ -196,7 +254,11 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot)
 		n.snapSync.mu.Unlock()
 		return
 	}
-	if last, ok := n.snapSync.peerLastSent[pc.id]; ok && now.Sub(last) < n.snapSync.sendCooldown {
+	cd := n.snapSync.sendCooldown
+	if !resumeID.IsZero() && cd > 2*time.Second {
+		cd = 2 * time.Second
+	}
+	if last, ok := n.snapSync.peerLastSent[pc.id]; ok && now.Sub(last) < cd {
 		n.snapSync.mu.Unlock()
 		return
 	}
@@ -207,8 +269,13 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot)
 	}
 	n.snapSync.mu.Unlock()
 
+	var haveCopy []uint32
+	if len(haveChunks) > 0 && len(haveChunks) <= MaxSnapshotChunks {
+		haveCopy = append([]uint32(nil), haveChunks...)
+	}
+
 	n.wg.Add(1)
-	go func() {
+	go func(resID pqcrypto.Hash, have []uint32) {
 		defer n.wg.Done()
 		defer func() {
 			n.snapSync.mu.Lock()
@@ -224,14 +291,12 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot)
 			return
 		}
 
-		// Reuse freshly compressed bytes if another peer just synced the exact same height/root.
+		// Reuse freshly compressed bytes when matching resumeID or same height/root.
 		var snapID pqcrypto.Hash
 		var compressed []byte
 		n.snapSync.mu.Lock()
-		if c := n.snapSync.cache; c != nil &&
-			c.height == snap.Height &&
-			c.stateRoot == snap.StateRoot &&
-			time.Since(c.createdAt) < snapshotCacheTTL {
+		if c := n.snapSync.cache; c != nil && time.Since(c.createdAt) < snapshotCacheTTL &&
+			((!resID.IsZero() && c.snapshotID == resID) || (c.height == snap.Height && c.stateRoot == snap.StateRoot)) {
 			snapID = c.snapshotID
 			compressed = c.compressed
 		}
@@ -262,7 +327,23 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot)
 			return
 		}
 
+		var skip map[uint32]struct{}
+		if !resID.IsZero() && snapID == resID && len(have) > 0 {
+			skip = make(map[uint32]struct{}, len(have))
+			for _, idx := range have {
+				if idx < totalChunks {
+					skip[idx] = struct{}{}
+				}
+			}
+		}
+
+		sentChunks := 0
+		skippedChunks := 0
 		for idx := uint32(0); idx < totalChunks; idx++ {
+			if _, ok := skip[idx]; ok {
+				skippedChunks++
+				continue
+			}
 			select {
 			case <-n.stopCh:
 				return
@@ -291,10 +372,16 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot)
 					snap.Height, idx+1, totalChunks, pc.id.Short(), err)
 				return
 			}
+			sentChunks++
 		}
-		log.Printf("[p2p] Streamed gzipped snapshot #%d to peer %s (%d chunks, %.2f MiB compressed)",
-			snap.Height, pc.id.Short(), totalChunks, float64(totalBytes)/(1024*1024))
-	}()
+		if skippedChunks > 0 {
+			log.Printf("[p2p] Resumed gzipped snapshot #%d to peer %s (sent %d/%d missing chunks, skipped %d)",
+				snap.Height, pc.id.Short(), sentChunks, totalChunks, skippedChunks)
+		} else {
+			log.Printf("[p2p] Streamed gzipped snapshot #%d to peer %s (%d chunks, %.2f MiB compressed)",
+				snap.Height, pc.id.Short(), totalChunks, float64(totalBytes)/(1024*1024))
+		}
+	}(resumeID, haveCopy)
 }
 
 // handleSnapshotChunk validates, buffers, reassembles, and gunzips incoming snapshot chunks.
@@ -318,7 +405,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 	}
 
 	now := time.Now()
-	key := snapshotAssemblyKey{peerID: from, snapshotID: chunk.SnapshotID}
+	key := chunk.SnapshotID
 
 	var completed []byte
 	var maxUncompressed int64
@@ -338,8 +425,8 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 	asm, exists := n.snapSync.assemblies[key]
 	if !exists {
 		// Replace any older incomplete snapshot from the same peer.
-		for k := range n.snapSync.assemblies {
-			if k.peerID == from {
+		for k, existing := range n.snapSync.assemblies {
+			if existing.lastPeerID == from {
 				delete(n.snapSync.assemblies, k)
 			}
 		}
@@ -348,7 +435,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			return
 		}
 		asm = &snapshotAssembly{
-			peerID:      from,
+			lastPeerID:  from,
 			snapshotID:  chunk.SnapshotID,
 			height:      chunk.Height,
 			totalChunks: chunk.TotalChunks,
@@ -364,6 +451,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "inconsistent snapshot chunk metadata", false)
 			return
 		}
+		asm.lastPeerID = from
 	}
 
 	if asm.chunks[chunk.ChunkIndex] == nil {
@@ -381,6 +469,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 	}
 	asm.updatedAt = now
 	n.snapSync.lastChunkRecv = now
+	n.snapSync.lastChunkPeer = from
 
 	if asm.received == asm.totalChunks {
 		if asm.totalGot != asm.totalBytes {
@@ -394,7 +483,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			completed = append(completed, part...)
 		}
 		// Clear all assemblies and mark applying so peer readLoops stay responsive during Depth-32 rebuild.
-		n.snapSync.assemblies = make(map[snapshotAssemblyKey]*snapshotAssembly)
+		n.snapSync.assemblies = make(map[pqcrypto.Hash]*snapshotAssembly)
 		n.snapSync.applying = true
 		maxUncompressed = n.snapSync.maxUncompressed
 	}

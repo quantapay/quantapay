@@ -17,7 +17,7 @@ const (
 	MaxZKTxPayloadBytes    = 2 << 20   // 2 MiB (depth-32 1-in/2-out ZK tx JSON is ~250 KiB)
 	MaxVotePayloadBytes    = 64 << 10  // 64 KiB (ML-DSA-65/87 vote is ~6 KiB)
 	MaxQCPayloadBytes      = 1 << 20   // 1 MiB (up to 150+ ML-DSA-65 votes in one aggregated QC)
-	MaxSyncReqPayloadBytes = 4 << 10   // 4 KiB
+	MaxSyncReqPayloadBytes = 8 << 10   // 8 KiB (carries optional ResumeSnapshotID + HaveChunks)
 
 	// MaxInboundPeers bounds total concurrent P2P sockets to resist connection-exhaustion DoS.
 	MaxInboundPeers = 128
@@ -190,6 +190,8 @@ func payloadLimitFor(msgType MsgType) int {
 		return zkpool.MaxStateOpPayloadBytes + 1024
 	case MsgZKSyncSnapshotChunk:
 		return MaxSnapshotChunkPayloadBytes
+	case MsgPing, MsgPong:
+		return 256
 	default:
 		return MaxFrameBytes
 	}
@@ -261,7 +263,7 @@ func (g *peerGuard) allowFrame(peerID pqcrypto.Hash, remoteAddr string, msgType 
 	switch msgType {
 	case MsgZKTxStem, MsgZKTxFluff, MsgTxStem, MsgTxFluff:
 		ok = pt.zktx.allow(g.cfg.ZKTxRate, g.cfg.ZKTxBurst, now)
-	case MsgZKSyncReq, MsgZKSyncResp, MsgZKSyncSnapshotChunk:
+	case MsgZKSyncReq, MsgZKSyncResp, MsgZKSyncSnapshotChunk, MsgPing, MsgPong:
 		ok = pt.sync.allow(g.cfg.SyncRate, g.cfg.SyncBurst, now)
 	default:
 		ok = pt.consensus.allow(g.cfg.ConsensusRate, g.cfg.ConsensusBurst, now)

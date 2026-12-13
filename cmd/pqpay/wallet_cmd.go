@@ -57,6 +57,8 @@ func runWalletCmd(args []string) {
 		runWalletViewKey(args[1:])
 	case "audit":
 		runWalletAudit(args[1:])
+	case "tax-export":
+		runWalletTaxExport(args[1:])
 	default:
 		walletUsage()
 		os.Exit(2)
@@ -76,6 +78,7 @@ func walletUsage() {
 	fmt.Println("  pqpay wallet consolidate [--file=wallet.json] [--max-inputs=13] [--max-txs=20] [--rpc=https://explorer.quantapay.org]")
 	fmt.Println("  pqpay wallet viewkey     [--file=wallet.json]                              Export read-only qtpvk1... audit key")
 	fmt.Println("  pqpay wallet audit       --viewkey=qtpvk1... [--rpc=https://explorer.quantapay.org]")
+	fmt.Println("  pqpay wallet tax-export  (--viewkey=qtpvk1... | --file=wallet.json) [--currency=USD,EUR,GBP,CHF,JPY] [--out=tax.csv] [--rates-file=rates.csv] [--rate=USD:1.0,EUR:0.92] [--fx=EUR:0.92] [--year=2026] [--rpc=...]")
 }
 
 func runWalletInit(args []string) {

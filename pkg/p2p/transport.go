@@ -68,11 +68,19 @@ const (
 	MsgStateOp             MsgType = 18
 	MsgZKVoteDirect        MsgType = 19 // Phase 10.1 HotStuff O(N) unicast vote -> round leader (no mesh re-gossip!)
 	MsgZKQuorumCert        MsgType = 20 // Phase 10.1 HotStuff O(N) leader-aggregated PolkaQC / CommitQC fan-out
+	MsgPing                MsgType = 21 // Keepalive ping for Tor/WAN idle circuit liveness
+	MsgPong                MsgType = 22 // Keepalive pong refreshing idle read deadline
+
+	DefaultKeepaliveInterval = 30 * time.Second
+	DefaultIdleReadTimeout   = 95 * time.Second
 )
 
-// ZKSyncRequest asks a peer for finalized ZKBlocks strictly above AfterHeight.
+// ZKSyncRequest asks a peer for finalized ZKBlocks strictly above AfterHeight,
+// optionally resuming an interrupted chunked state snapshot by skipping HaveChunks.
 type ZKSyncRequest struct {
-	AfterHeight uint64 `json:"after_height"`
+	AfterHeight      uint64        `json:"after_height"`
+	ResumeSnapshotID pqcrypto.Hash `json:"resume_snapshot_id,omitempty"`
+	HaveChunks       []uint32      `json:"have_chunks,omitempty"`
 }
 
 // ZKSyncResponse returns a bounded page of ordered finalized ZKBlocks or a verified state snapshot.
@@ -221,12 +229,15 @@ type Node struct {
 	seenStateOps     map[pqcrypto.Hash]struct{}
 	stemPeerID    pqcrypto.Hash
 	stemProbPct   int // 0..100 probability of continuing stem phase
-	socks5Proxy   string
-	socks5All     bool
-	chainID       string
-	closed        bool
-	stopCh      chan struct{}
-	wg          sync.WaitGroup
+	socks5Proxy       string
+	socks5All         bool
+	chainID           string
+	keepaliveInterval time.Duration
+	idleReadTimeout   time.Duration
+	keepaliveResetCh  chan struct{}
+	closed            bool
+	stopCh            chan struct{}
+	wg                sync.WaitGroup
 }
 
 // NewNode starts listening on listenAddr (e.g. "127.0.0.1:0") using TLS 1.3 with
@@ -280,12 +291,16 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		seenVotes:        make(map[pqcrypto.Hash]struct{}),
 		seenQCs:          make(map[pqcrypto.Hash]struct{}),
 		seenStateOps:     make(map[pqcrypto.Hash]struct{}),
-		stemProbPct:  75,
-		stopCh:       make(chan struct{}),
+		stemProbPct:       75,
+		keepaliveInterval: DefaultKeepaliveInterval,
+		idleReadTimeout:   DefaultIdleReadTimeout,
+		keepaliveResetCh:  make(chan struct{}, 1),
+		stopCh:            make(chan struct{}),
 	}
 
-	n.wg.Add(1)
+	n.wg.Add(2)
 	go n.acceptLoop()
+	go n.keepaliveLoop()
 	return n, nil
 }
 
@@ -608,6 +623,93 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	return nil
 }
 
+// SetKeepaliveConfig tunes periodic MsgPing keepalive interval and idle read timeout.
+// Passing non-positive values disables the respective mechanism.
+func (n *Node) SetKeepaliveConfig(interval, idleTimeout time.Duration) {
+	n.mu.Lock()
+	n.keepaliveInterval = interval
+	n.idleReadTimeout = idleTimeout
+	peers := make([]*peerConn, 0, len(n.peers))
+	for _, p := range n.peers {
+		peers = append(peers, p)
+	}
+	n.mu.Unlock()
+
+	for _, p := range peers {
+		if idleTimeout > 0 {
+			_ = p.conn.SetReadDeadline(time.Now().Add(idleTimeout))
+		} else {
+			_ = p.conn.SetReadDeadline(time.Time{})
+		}
+	}
+	select {
+	case n.keepaliveResetCh <- struct{}{}:
+	default:
+	}
+}
+
+// DisconnectPeer closes and removes any active connection to peerID cleanly.
+func (n *Node) DisconnectPeer(peerID pqcrypto.Hash) {
+	n.mu.Lock()
+	pc := n.peers[peerID]
+	if pc != nil {
+		delete(n.peers, peerID)
+		if !pc.validatorID.IsZero() {
+			if cur, ok := n.peersByValidator[pc.validatorID]; ok && cur == pc {
+				delete(n.peersByValidator, pc.validatorID)
+			}
+		}
+	}
+	n.mu.Unlock()
+	if pc != nil {
+		_ = pc.conn.Close()
+		n.notePeerDisconnectedSnapshot(peerID)
+	}
+}
+
+func (n *Node) keepaliveLoop() {
+	defer n.wg.Done()
+	for {
+		n.mu.RLock()
+		interval := n.keepaliveInterval
+		n.mu.RUnlock()
+
+		var timer *time.Timer
+		var timerCh <-chan time.Time
+		if interval > 0 {
+			timer = time.NewTimer(interval)
+			timerCh = timer.C
+		}
+
+		select {
+		case <-n.stopCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			return
+		case <-n.keepaliveResetCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
+		case <-timerCh:
+			n.mu.RLock()
+			peers := make([]*peerConn, 0, len(n.peers))
+			for _, p := range n.peers {
+				peers = append(peers, p)
+			}
+			n.mu.RUnlock()
+			if len(peers) > 0 {
+				payload := []byte(fmt.Sprintf(`{"t":%d}`, time.Now().UnixMilli()))
+				env := &Envelope{Type: MsgPing, Payload: payload}
+				for _, p := range peers {
+					_ = p.send(env)
+				}
+			}
+		}
+	}
+}
+
 func (n *Node) readLoop(pc *peerConn) {
 	defer n.wg.Done()
 	defer func() {
@@ -622,9 +724,18 @@ func (n *Node) readLoop(pc *peerConn) {
 		}
 		n.mu.Unlock()
 		_ = pc.conn.Close()
+		n.notePeerDisconnectedSnapshot(pc.id)
 	}()
 
 	for {
+		n.mu.RLock()
+		idleTO := n.idleReadTimeout
+		n.mu.RUnlock()
+		if idleTO > 0 {
+			_ = pc.conn.SetReadDeadline(time.Now().Add(idleTO))
+		} else {
+			_ = pc.conn.SetReadDeadline(time.Time{})
+		}
 		env, err := readEnvelope(pc.conn)
 		if err != nil {
 			return
@@ -833,7 +944,7 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.mu.RUnlock()
 			if pc != nil {
 				if snap := n.handlers.OnZKSyncSnapshotReq(); snap != nil {
-					n.startChunkedSnapshotSend(pc, snap)
+					n.startChunkedSnapshotSend(pc, snap, req.ResumeSnapshotID, req.HaveChunks)
 				}
 			}
 			return
@@ -1018,6 +1129,19 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		if admit {
 			n.broadcastTypedExcept(from, MsgStateOp, 0, &op)
 		}
+
+	case MsgPing:
+		if len(env.Payload) <= 64 {
+			n.mu.RLock()
+			pc := n.peers[from]
+			n.mu.RUnlock()
+			if pc != nil {
+				_ = pc.send(&Envelope{Type: MsgPong, Payload: env.Payload})
+			}
+		}
+
+	case MsgPong:
+		// Receiving Pong refreshes the peer connection's idle read deadline in readLoop.
 	}
 }
 
@@ -1212,13 +1336,18 @@ func (n *Node) markStateOpSeen(id pqcrypto.Hash) bool {
 	return true
 }
 
-// RequestZKSync asks connected peers for any finalized ZKBlocks above afterHeight.
-// It suppresses redundant broadcasts while a chunked snapshot transfer or rebuild is actively underway.
+// RequestZKSync asks connected peers for any finalized ZKBlocks above afterHeight,
+// automatically attaching resume hints if a partial chunked snapshot transfer is buffered.
 func (n *Node) RequestZKSync(afterHeight uint64) error {
 	if n.snapshotSyncBusy() {
 		return nil
 	}
-	n.broadcastTypedExcept(pqcrypto.Hash{}, MsgZKSyncReq, 0, &ZKSyncRequest{AfterHeight: afterHeight})
+	resumeID, have := n.incompleteSnapshotResumeInfo()
+	n.broadcastTypedExcept(pqcrypto.Hash{}, MsgZKSyncReq, 0, &ZKSyncRequest{
+		AfterHeight:      afterHeight,
+		ResumeSnapshotID: resumeID,
+		HaveChunks:       have,
+	})
 	return nil
 }
 
