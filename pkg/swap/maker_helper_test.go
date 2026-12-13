@@ -1,6 +1,10 @@
 package swap
 
-import "testing"
+import (
+	"testing"
+
+	"pqpay/pkg/pqcrypto"
+)
 
 func TestParseMakerSides(t *testing.T) {
 	cases := []struct {
@@ -89,5 +93,28 @@ func TestShouldRefreshOffer(t *testing.T) {
 	}
 	if !ShouldRefreshOffer(250, 200, 60) {
 		t.Fatal("expired height should refresh")
+	}
+}
+
+func TestBoundedHashSetEvictsOldest(t *testing.T) {
+	s := NewBoundedHashSet(3)
+	h1 := pqcrypto.Hash{1}
+	h2 := pqcrypto.Hash{2}
+	h3 := pqcrypto.Hash{3}
+	h4 := pqcrypto.Hash{4}
+
+	s.Add(h1)
+	s.Add(h2)
+	s.Add(h3)
+	s.Add(h2) // duplicate add must not evict
+	if !s.Has(h1) || !s.Has(h2) || !s.Has(h3) {
+		t.Fatal("expected first 3 hashes retained")
+	}
+	s.Add(h4)
+	if s.Has(h1) {
+		t.Fatal("expected oldest hash h1 evicted after inserting 4th unique entry")
+	}
+	if !s.Has(h2) || !s.Has(h3) || !s.Has(h4) {
+		t.Fatal("expected h2, h3, h4 retained after FIFO eviction")
 	}
 }

@@ -76,11 +76,12 @@ const (
 )
 
 // ZKSyncRequest asks a peer for finalized ZKBlocks strictly above AfterHeight,
-// optionally resuming an interrupted chunked state snapshot by skipping HaveChunks.
+// optionally resuming an interrupted chunked state snapshot via HaveChunksBitmap (or legacy HaveChunks).
 type ZKSyncRequest struct {
 	AfterHeight      uint64        `json:"after_height"`
 	ResumeSnapshotID pqcrypto.Hash `json:"resume_snapshot_id,omitempty"`
 	HaveChunks       []uint32      `json:"have_chunks,omitempty"`
+	HaveChunksBitmap []byte        `json:"have_chunks_bitmap,omitempty"`
 }
 
 // ZKSyncResponse returns a bounded page of ordered finalized ZKBlocks or a verified state snapshot.
@@ -944,7 +945,7 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.mu.RUnlock()
 			if pc != nil {
 				if snap := n.handlers.OnZKSyncSnapshotReq(); snap != nil {
-					n.startChunkedSnapshotSend(pc, snap, req.ResumeSnapshotID, req.HaveChunks)
+					n.startChunkedSnapshotSend(pc, snap, req.ResumeSnapshotID, req.HaveChunks, req.HaveChunksBitmap)
 				}
 			}
 			return
@@ -1343,10 +1344,15 @@ func (n *Node) RequestZKSync(afterHeight uint64) error {
 		return nil
 	}
 	resumeID, have := n.incompleteSnapshotResumeInfo()
+	var legacyHave []uint32
+	if len(have) > 0 && len(have) <= 64 {
+		legacyHave = have
+	}
 	n.broadcastTypedExcept(pqcrypto.Hash{}, MsgZKSyncReq, 0, &ZKSyncRequest{
 		AfterHeight:      afterHeight,
 		ResumeSnapshotID: resumeID,
-		HaveChunks:       have,
+		HaveChunks:       legacyHave,
+		HaveChunksBitmap: encodeChunkBitmap(have),
 	})
 	return nil
 }
@@ -1677,6 +1683,15 @@ func (n *Node) Close() error {
 	n.peers = make(map[pqcrypto.Hash]*peerConn)
 	n.peersByValidator = make(map[pqcrypto.Hash]*peerConn)
 	n.mu.Unlock()
+
+	if n.snapSync != nil {
+		n.snapSync.mu.Lock()
+		if n.snapSync.cache != nil && n.snapSync.cache.evictTimer != nil {
+			n.snapSync.cache.evictTimer.Stop()
+		}
+		n.snapSync.cache = nil
+		n.snapSync.mu.Unlock()
+	}
 
 	err := n.listener.Close()
 	for _, p := range peers {

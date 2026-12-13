@@ -6,6 +6,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"pqpay/pkg/pqcrypto"
 )
 
 // ParseMakerSides parses the maker --side flag ("SELL_QTP", "BUY_QTP", or "BOTH").
@@ -86,4 +88,48 @@ func ShouldRefreshOffer(currentHeight, expiresHeight, renewMargin uint64) bool {
 		return true
 	}
 	return currentHeight+renewMargin >= expiresHeight
+}
+
+// BoundedHashSet maintains up to cap unique hashes with FIFO eviction so long-running maker daemons
+// retain bounded memory across arbitrary uptime.
+type BoundedHashSet struct {
+	cap   int
+	items map[pqcrypto.Hash]struct{}
+	order []pqcrypto.Hash
+}
+
+// NewBoundedHashSet creates a FIFO-bounded hash set (defaults to 10,000 when cap <= 0).
+func NewBoundedHashSet(cap int) *BoundedHashSet {
+	if cap <= 0 {
+		cap = 10000
+	}
+	return &BoundedHashSet{
+		cap:   cap,
+		items: make(map[pqcrypto.Hash]struct{}),
+		order: make([]pqcrypto.Hash, 0, cap),
+	}
+}
+
+func (s *BoundedHashSet) Has(h pqcrypto.Hash) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.items[h]
+	return ok
+}
+
+func (s *BoundedHashSet) Add(h pqcrypto.Hash) {
+	if s == nil {
+		return
+	}
+	if _, ok := s.items[h]; ok {
+		return
+	}
+	if len(s.order) >= s.cap {
+		evict := s.order[0]
+		s.order = s.order[1:]
+		delete(s.items, evict)
+	}
+	s.items[h] = struct{}{}
+	s.order = append(s.order, h)
 }

@@ -188,3 +188,83 @@ func TestResumableChunkedSnapshotSyncSkipsAlreadyReceivedChunks(t *testing.T) {
 		t.Fatalf("expected incomplete assembly cleared after completion, got id=%s len=%d", remID.Short(), len(remHave))
 	}
 }
+
+func TestChunkBitmapRoundTripAndScale(t *testing.T) {
+	indices := make([]uint32, 0, 5000)
+	for i := uint32(0); i < 10000; i += 2 {
+		indices = append(indices, i)
+	}
+	bm := encodeChunkBitmap(indices)
+	if len(bm) >= 1300 {
+		t.Fatalf("expected compact bitmap < 1300 bytes for 10,000 chunks, got %d", len(bm))
+	}
+	decoded := decodeChunkBitmap(bm, 10000)
+	if len(decoded) != len(indices) {
+		t.Fatalf("decoded len=%d, want %d", len(decoded), len(indices))
+	}
+	for i := range indices {
+		if decoded[i] != indices[i] {
+			t.Fatalf("mismatch at %d: got %d want %d", i, decoded[i], indices[i])
+		}
+	}
+}
+
+func TestSnapshotCacheAutoEvictsAfterTTL(t *testing.T) {
+	_, snap := buildPrunedTestSnapshot(t, 8)
+	seedID, _ := pqcrypto.GenerateIdentity()
+	joinerID, _ := pqcrypto.GenerateIdentity()
+
+	seed, err := NewNode(seedID, "127.0.0.1:0", Handlers{
+		OnZKSyncReq: func(afterHeight uint64) []*zkpool.ZKBlock {
+			return snap.RecentBlocks
+		},
+		OnZKSyncSnapshotReq: func() *zkpool.PoolSnapshot {
+			return snap
+		},
+	})
+	if err != nil {
+		t.Fatalf("new seed: %v", err)
+	}
+	defer seed.Close()
+	seed.snapSync.mu.Lock()
+	seed.snapSync.cacheTTL = 90 * time.Millisecond
+	seed.snapSync.mu.Unlock()
+
+	gotSnapCh := make(chan *zkpool.PoolSnapshot, 1)
+	joiner, err := NewNode(joinerID, "127.0.0.1:0", Handlers{
+		OnZKSyncSnapshot: func(s *zkpool.PoolSnapshot) {
+			select {
+			case gotSnapCh <- s:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("new joiner: %v", err)
+	}
+	defer joiner.Close()
+
+	if err := joiner.Connect(seed.Addr()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if err := joiner.RequestZKSync(0); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	select {
+	case <-gotSnapCh:
+	case <-time.After(8 * time.Second):
+		t.Fatal("timed out waiting for snapshot")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		seed.snapSync.mu.Lock()
+		c := seed.snapSync.cache
+		seed.snapSync.mu.Unlock()
+		if c == nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expected compressed snapshot cache to auto-evict cleanly after TTL")
+}

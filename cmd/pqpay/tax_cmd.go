@@ -27,6 +27,7 @@ func runWalletTaxExport(args []string) {
 	fxStr := fs.String("fx", "", "optional FX multipliers from USD (e.g. EUR:0.92,GBP:0.79,CHF:0.88,JPY:154)")
 	fromHeight := fs.Uint64("from-height", 0, "minimum block height (inclusive)")
 	toHeight := fs.Uint64("to-height", 0, "maximum block height (inclusive, 0=unbounded)")
+	fromLeaf := fs.Uint64("from-leaf", 0, "optional starting shielded leaf index (skips historical outputs before wallet birthday)")
 	yearUTC := fs.Int("year", 0, "filter to one UTC calendar year (requires matching block timestamps)")
 	rpc := fs.String("rpc", defaultWalletRPC, "node RPC / Explorer base URL")
 	_ = fs.Parse(args)
@@ -77,7 +78,7 @@ func runWalletTaxExport(args []string) {
 		rb.FXFromUSD[k] = v
 	}
 
-	outputs, _, err := fetchCompactOutputsFromRPC(*rpc)
+	outputs, _, err := fetchCompactOutputsSinceFromRPC(*rpc, *fromLeaf)
 	if err != nil {
 		fatal(err)
 	}

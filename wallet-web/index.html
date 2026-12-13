@@ -873,6 +873,10 @@
                   <input id="pos-auto-hedge-toggle" type="checkbox" style="width:auto;" data-change="togglePOSAutoHedge()" />
                   <span>Auto-reserve P2P HTLC hedge quote automatically on 3s BFT finality (zero custody)</span>
                 </label>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:6px;">
+                  <span id="pos-slippage-summary" class="muted mono" style="font-size:11.5px;">Max Auto-Hedge Slippage Guard: 1.50% (blocks rogue bids)</span>
+                  <button type="button" class="btn btn-secondary btn-sm" data-click="configurePOSMaxSlippage()">Set Limit</button>
+                </div>
                 <div id="pos-hedge-split-preview" class="muted mono" style="font-size:11.5px; margin-top:6px;">Enter a charge amount to preview the hedge vs. shielded vault split.</div>
               </div>
             </div>

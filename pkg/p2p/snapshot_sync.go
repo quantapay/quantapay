@@ -50,6 +50,9 @@ const (
 
 	// maxConcurrentSnapshotSends bounds concurrent snapshot marshaling/compression work.
 	maxConcurrentSnapshotSends = 2
+
+	// maxSnapshotCacheBytes caps in-memory compressed snapshot caching (larger snapshots stream uncached).
+	maxSnapshotCacheBytes = 32 << 20
 )
 
 // ZKSyncSnapshotChunk carries one bounded slice of a gzip-compressed JSON PoolSnapshot.
@@ -81,6 +84,7 @@ type cachedCompressedSnapshot struct {
 	snapshotID pqcrypto.Hash
 	compressed []byte
 	createdAt  time.Time
+	evictTimer *time.Timer
 }
 
 type snapshotSyncState struct {
@@ -95,6 +99,7 @@ type snapshotSyncState struct {
 	sendSem         chan struct{}
 	chunkSize       int // defaults to SnapshotChunkBytes; overridable in tests
 	sendCooldown    time.Duration
+	cacheTTL        time.Duration
 	maxUncompressed int64
 }
 
@@ -106,8 +111,57 @@ func newSnapshotSyncState() *snapshotSyncState {
 		sendSem:         make(chan struct{}, maxConcurrentSnapshotSends),
 		chunkSize:       SnapshotChunkBytes,
 		sendCooldown:    snapshotSendCooldown,
+		cacheTTL:        snapshotCacheTTL,
 		maxUncompressed: MaxSnapshotUncompressedBytes,
 	}
+}
+
+func encodeChunkBitmap(indices []uint32) []byte {
+	var maxIdx uint32
+	hasValid := false
+	for _, idx := range indices {
+		if idx < 65536 {
+			if !hasValid || idx > maxIdx {
+				maxIdx = idx
+				hasValid = true
+			}
+		}
+	}
+	if !hasValid {
+		return nil
+	}
+	bm := make([]byte, int(maxIdx/8)+1)
+	for _, idx := range indices {
+		if idx < 65536 {
+			bm[idx>>3] |= 1 << (idx & 7)
+		}
+	}
+	return bm
+}
+
+func decodeChunkBitmap(bitmap []byte, totalChunks uint32) []uint32 {
+	if len(bitmap) == 0 || totalChunks == 0 {
+		return nil
+	}
+	var out []uint32
+	for byteIdx, b := range bitmap {
+		if b == 0 {
+			continue
+		}
+		base := uint32(byteIdx) * 8
+		if base >= totalChunks {
+			break
+		}
+		for bit := uint32(0); bit < 8; bit++ {
+			if b&(1<<bit) != 0 {
+				idx := base + bit
+				if idx < totalChunks {
+					out = append(out, idx)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func compressSnapshot(snap *zkpool.PoolSnapshot) (pqcrypto.Hash, []byte, error) {
@@ -243,8 +297,8 @@ func (n *Node) incompleteSnapshotResumeInfo() (pqcrypto.Hash, []uint32) {
 }
 
 // startChunkedSnapshotSend streams a gzip-compressed PoolSnapshot in bounded chunks without
-// blocking the peer's readLoop, honoring resumeID/haveChunks to skip already-received slices.
-func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot, resumeID pqcrypto.Hash, haveChunks []uint32) {
+// blocking the peer's readLoop, honoring resumeID + haveChunks/haveBitmap to skip already-received slices.
+func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot, resumeID pqcrypto.Hash, haveChunks []uint32, haveBitmap []byte) {
 	if pc == nil || snap == nil || n.snapSync == nil {
 		return
 	}
@@ -267,15 +321,23 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot,
 	if chunkSize <= 0 || chunkSize > SnapshotChunkBytes {
 		chunkSize = SnapshotChunkBytes
 	}
+	ttl := n.snapSync.cacheTTL
+	if ttl <= 0 {
+		ttl = snapshotCacheTTL
+	}
 	n.snapSync.mu.Unlock()
 
 	var haveCopy []uint32
 	if len(haveChunks) > 0 && len(haveChunks) <= MaxSnapshotChunks {
 		haveCopy = append([]uint32(nil), haveChunks...)
 	}
+	var bitmapCopy []byte
+	if len(haveBitmap) > 0 && len(haveBitmap) <= 8192 {
+		bitmapCopy = append([]byte(nil), haveBitmap...)
+	}
 
 	n.wg.Add(1)
-	go func(resID pqcrypto.Hash, have []uint32) {
+	go func(resID pqcrypto.Hash, have []uint32, bm []byte) {
 		defer n.wg.Done()
 		defer func() {
 			n.snapSync.mu.Lock()
@@ -295,7 +357,7 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot,
 		var snapID pqcrypto.Hash
 		var compressed []byte
 		n.snapSync.mu.Lock()
-		if c := n.snapSync.cache; c != nil && time.Since(c.createdAt) < snapshotCacheTTL &&
+		if c := n.snapSync.cache; c != nil && time.Since(c.createdAt) < ttl &&
 			((!resID.IsZero() && c.snapshotID == resID) || (c.height == snap.Height && c.stateRoot == snap.StateRoot)) {
 			snapID = c.snapshotID
 			compressed = c.compressed
@@ -309,15 +371,28 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot,
 				log.Printf("[p2p] Failed to compress snapshot #%d for peer %s: %v", snap.Height, pc.id.Short(), err)
 				return
 			}
-			n.snapSync.mu.Lock()
-			n.snapSync.cache = &cachedCompressedSnapshot{
-				height:     snap.Height,
-				stateRoot:  snap.StateRoot,
-				snapshotID: snapID,
-				compressed: compressed,
-				createdAt:  time.Now(),
+			if len(compressed) <= maxSnapshotCacheBytes {
+				n.snapSync.mu.Lock()
+				if n.snapSync.cache != nil && n.snapSync.cache.evictTimer != nil {
+					n.snapSync.cache.evictTimer.Stop()
+				}
+				entry := &cachedCompressedSnapshot{
+					height:     snap.Height,
+					stateRoot:  snap.StateRoot,
+					snapshotID: snapID,
+					compressed: compressed,
+					createdAt:  time.Now(),
+				}
+				entry.evictTimer = time.AfterFunc(ttl, func() {
+					n.snapSync.mu.Lock()
+					if n.snapSync.cache == entry {
+						n.snapSync.cache = nil
+					}
+					n.snapSync.mu.Unlock()
+				})
+				n.snapSync.cache = entry
+				n.snapSync.mu.Unlock()
 			}
-			n.snapSync.mu.Unlock()
 		}
 
 		totalBytes := uint64(len(compressed))
@@ -328,12 +403,16 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot,
 		}
 
 		var skip map[uint32]struct{}
-		if !resID.IsZero() && snapID == resID && len(have) > 0 {
-			skip = make(map[uint32]struct{}, len(have))
+		if !resID.IsZero() && snapID == resID && (len(have) > 0 || len(bm) > 0) {
+			bmHave := decodeChunkBitmap(bm, totalChunks)
+			skip = make(map[uint32]struct{}, len(have)+len(bmHave))
 			for _, idx := range have {
 				if idx < totalChunks {
 					skip[idx] = struct{}{}
 				}
+			}
+			for _, idx := range bmHave {
+				skip[idx] = struct{}{}
 			}
 		}
 
@@ -381,7 +460,7 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot,
 			log.Printf("[p2p] Streamed gzipped snapshot #%d to peer %s (%d chunks, %.2f MiB compressed)",
 				snap.Height, pc.id.Short(), totalChunks, float64(totalBytes)/(1024*1024))
 		}
-	}(resumeID, haveCopy)
+	}(resumeID, haveCopy, bitmapCopy)
 }
 
 // handleSnapshotChunk validates, buffers, reassembles, and gunzips incoming snapshot chunks.

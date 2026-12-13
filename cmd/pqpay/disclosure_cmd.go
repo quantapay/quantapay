@@ -61,10 +61,14 @@ func runWalletAudit(args []string) {
 }
 
 func fetchCompactOutputsFromRPC(rpcBase string) ([]zkpool.ZKOutputRecord, uint64, error) {
+	return fetchCompactOutputsSinceFromRPC(rpcBase, 0)
+}
+
+func fetchCompactOutputsSinceFromRPC(rpcBase string, startLeaf uint64) ([]zkpool.ZKOutputRecord, uint64, error) {
 	rpcBase = strings.TrimRight(strings.TrimSpace(rpcBase), "/")
 	client := &http.Client{Timeout: 30 * time.Second}
 	var all []zkpool.ZKOutputRecord
-	var since uint64
+	since := startLeaf
 	var height uint64
 
 	type compactItem struct {

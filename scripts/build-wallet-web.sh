@@ -22,12 +22,28 @@ cp site/favicon.svg wallet-web/favicon.svg
 
 echo "==> Building single-file offline air-gapped HTML wallet..."
 python3 - << 'EOF'
-import base64, gzip, io, pathlib
+import base64, gzip, hashlib, io, pathlib, re
 
 root = pathlib.Path("wallet-web")
 html = (root / "index.html").read_text(encoding="utf-8")
 wasm_exec = (root / "wasm_exec.js").read_text(encoding="utf-8")
 wasm_raw = (root / "quantapay-wallet.wasm").read_bytes()
+
+# Pin deterministic PWA SW cache generation to the exact WASM SHA-256 prefix.
+sw_path = root / "sw.js"
+if sw_path.exists():
+    wasm_tag = hashlib.sha256(wasm_raw).hexdigest()[:8]
+    sw_txt = sw_path.read_text(encoding="utf-8")
+    sw_next = re.sub(
+        r"const CACHE_NAME = 'quantapay-vault-[^']*';",
+        f"const CACHE_NAME = 'quantapay-vault-{wasm_tag}';",
+        sw_txt,
+        count=1,
+    )
+    if sw_next != sw_txt:
+        sw_path.write_text(sw_next, encoding="utf-8")
+        print(f"Pinned wallet-web/sw.js CACHE_NAME=quantapay-vault-{wasm_tag}")
+
 # Pin gzip mtime=0 for bit-for-bit reproducible offline HTML builds.
 gz_buf = io.BytesIO()
 with gzip.GzipFile(filename="", mode="wb", fileobj=gz_buf, compresslevel=9, mtime=0) as gz:

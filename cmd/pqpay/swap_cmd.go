@@ -429,10 +429,12 @@ func runSwapCmd(args []string) {
 	}
 }
 
+var makerHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 func resolveMakerBasePrice(baseURL, priceFlag string) (float64, error) {
 	trimmed := strings.TrimSpace(priceFlag)
 	if strings.EqualFold(trimmed, "oracle") {
-		resp, err := http.Get(baseURL + "/api/status")
+		resp, err := makerHTTPClient.Get(baseURL + "/api/status")
 		if err != nil {
 			return 0, fmt.Errorf("fetch /api/status for oracle price: %w", err)
 		}
@@ -542,8 +544,8 @@ func runSwapMakerBot(args []string) {
 		activeOffers[s] = o
 	}
 
-	lockedFills := make(map[pqcrypto.Hash]bool)
-	alertedBuyFills := make(map[pqcrypto.Hash]bool)
+	lockedFills := swap.NewBoundedHashSet(10000)
+	alertedBuyFills := swap.NewBoundedHashSet(10000)
 	var swapNonce uint64 = uint64(time.Now().Unix())
 
 	processOnce := func() {
@@ -552,7 +554,7 @@ func runSwapMakerBot(args []string) {
 			if offer == nil {
 				continue
 			}
-			resp, err := http.Get(fmt.Sprintf("%s/api/swaps/offers?offer_id=%s", baseURL, offer.ID.Hex()))
+			resp, err := makerHTTPClient.Get(fmt.Sprintf("%s/api/swaps/offers?offer_id=%s", baseURL, offer.ID.Hex()))
 			if err != nil {
 				fmt.Printf("[maker-bot] WARN poll failed (%s): %v\n", s, err)
 				continue
@@ -571,14 +573,14 @@ func runSwapMakerBot(args []string) {
 					continue
 				}
 				if s == swap.OfferSideBuyQTP {
-					if !alertedBuyFills[f.ID] {
-						alertedBuyFills[f.ID] = true
+					if !alertedBuyFills.Has(f.ID) {
+						alertedBuyFills.Add(f.ID)
 						fmt.Printf("[maker-bot] INCOMING BUY_QTP POS/Taker Fill %s | Taker locks %s <-> Maker sends %s %s to %s | HashLock=0x%s\n",
 							f.ID.Short(), f.QTPAmount, f.CounterAmount, f.CounterAsset, f.TakerCounterpartyAddr, f.HashLock.Hex())
 					}
 					continue
 				}
-				if lockedFills[f.ID] {
+				if lockedFills.Has(f.ID) {
 					continue
 				}
 				swapNonce++
@@ -630,7 +632,7 @@ func runSwapMakerBot(args []string) {
 					fmt.Printf("[maker-bot] WARN link fill %s -> swap %s: %v\n", f.ID.Short(), created.Swap.ID.Short(), err)
 					continue
 				}
-				lockedFills[f.ID] = true
+				lockedFills.Add(f.ID)
 				fmt.Printf("[maker-bot] AUTO-LOCKED Swap %s for Fill %s | %s <-> %s %s | Taker=%s\n",
 					created.Swap.ID.Short(), f.ID.Short(), f.QTPAmount, f.CounterAmount, f.CounterAsset, f.TakerPKHash.Short())
 			}

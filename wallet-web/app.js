@@ -88,6 +88,16 @@ const state = {
     return 80;
   })(),
   posAutoHedge: localStorage.getItem('quantapay_pos_auto_hedge_v1') === 'on',
+  posMaxSlippageBps: (function () {
+    try {
+      const raw = localStorage.getItem('quantapay_pos_max_slippage_bps_v1');
+      if (raw !== null && raw !== '') {
+        const n = parseInt(raw, 10);
+        if (Number.isFinite(n) && n >= 10 && n <= 1000) return n;
+      }
+    } catch (_) {}
+    return 150;
+  })(),
   posSales: [],
   syncInFlight: false,
   syncCancelToken: 0,
@@ -2961,6 +2971,29 @@ function initPOSHedgeUI() {
   const chk = document.getElementById('pos-auto-hedge-toggle');
   if (chk) chk.checked = Boolean(state.posAutoHedge);
   updatePOSHedgePreview();
+  updatePOSSlippageLabel();
+}
+
+function updatePOSSlippageLabel() {
+  const el = document.getElementById('pos-slippage-summary');
+  if (!el) return;
+  const pct = ((Number(state.posMaxSlippageBps || 150)) / 100).toFixed(2);
+  el.textContent = `Max Auto-Hedge Slippage Guard: ${pct}% (blocks rogue bids)`;
+}
+
+function configurePOSMaxSlippage() {
+  const curPct = ((Number(state.posMaxSlippageBps || 150)) / 100).toFixed(2);
+  const next = prompt('Maximum allowed slippage (%) below reference/oracle rate for Auto-Hedge reservation (0.10 to 10.00):', curPct);
+  if (next === null) return;
+  const pct = parseFloat(next.trim());
+  if (!Number.isFinite(pct) || pct < 0.1 || pct > 10.0) {
+    showToast('Enter a percentage between 0.10 and 10.00.');
+    return;
+  }
+  state.posMaxSlippageBps = Math.round(pct * 100);
+  try { localStorage.setItem('quantapay_pos_max_slippage_bps_v1', String(state.posMaxSlippageBps)); } catch (_) {}
+  updatePOSSlippageLabel();
+  showToast(`POS Auto-Hedge slippage guard set to ${pct.toFixed(2)}%`);
 }
 
 function setPOSHedgePct(pct) {
@@ -3011,6 +3044,38 @@ async function autoReservePOSHedge(pos, hedgeAtomic, hedgeAsset, saleRecord) {
       renderPOSSalesHistory();
       return;
     }
+
+    // Slippage ceiling guard: refuse blind auto-reservation if maker bid deviates beyond max slippage vs reference quote/oracle TWAP.
+    let refRate = 0;
+    if (
+      state.lastStableQuote &&
+      (state.lastStableQuote._asset === hedgeAsset || state.lastStableQuote.asset === hedgeAsset || state.lastStableQuote.refund_asset === hedgeAsset) &&
+      Number(state.lastStableQuote.effective_rate) > 0
+    ) {
+      refRate = Number(state.lastStableQuote.effective_rate);
+    } else if (hedgeAsset !== 'EURC' && state.oracleInfo && Number(state.oracleInfo.twap_price_micro_usd) > 0) {
+      refRate = Number(state.oracleInfo.twap_price_micro_usd) / 1e6;
+    }
+    const makerRate = parseFloat(best.price_per_qtp) || 0;
+    const maxBps = Number(state.posMaxSlippageBps || 150);
+    if (!(refRate > 0)) {
+      if (saleRecord) saleRecord.hedgeStatus = 'NO_REF_RATE';
+      if (detailsEl) {
+        detailsEl.innerHTML += `<br/><span class="mono" style="font-size:12px; color:var(--amber);">Auto-Hedge paused: Fetch an Exact-Out quote first before auto-reserving ${escapeHtml(hedgeAsset)} (protects against rogue thin-book bids).</span>`;
+      }
+      renderPOSSalesHistory();
+      return;
+    }
+    const slippageBps = Math.round(((refRate - makerRate) / refRate) * 10000);
+    if (!(makerRate > 0) || slippageBps > maxBps) {
+      if (saleRecord) saleRecord.hedgeStatus = 'SLIPPAGE_BLOCKED';
+      if (detailsEl) {
+        detailsEl.innerHTML += `<br/><span class="mono" style="font-size:12px; color:var(--rose);">⚠ Auto-Hedge Blocked (Slippage Guard): Maker bid ${escapeHtml(best.price_per_qtp)} ${escapeHtml(hedgeAsset)}/QTP is ${(slippageBps / 100).toFixed(2)}% below ref ${refRate.toFixed(4)} (limit ${(maxBps / 100).toFixed(2)}%).</span>`;
+      }
+      renderPOSSalesHistory();
+      return;
+    }
+
     await doTakeSwapOffer(best.id, best.counter_asset, best.counter_chain, best.maker_pk_hash, best.price_per_qtp, best.side, hedgeQtp);
     if (saleRecord) saleRecord.hedgeStatus = 'AUTO_RESERVED';
     if (detailsEl) {
@@ -3369,6 +3434,7 @@ async function fetchPOSStableQuote() {
     const resp = await rpcFetch('/api/commerce/stable-quote?' + qs.toString());
     const q = await resp.json();
     if (!resp.ok) throw new Error(q.error || `HTTP ${resp.status}`);
+    q._asset = asset;
     state.lastStableQuote = q;
     if (usdVal > 0 && q.qtp_amount_atomic > 0) {
       document.getElementById('pos-amount').value = (q.qtp_amount_atomic / ATOMIC_PER_QTP).toFixed(8).replace(/\.?0+$/, '');
@@ -5991,6 +6057,7 @@ const UI_ACTIONS = {
       claimTestnetFaucet,
       closeQRScanner,
       configureHighValueGuard,
+      configurePOSMaxSlippage,
       confirmHighValueSend,
       connectMetaMask,
       copyAllPaymentProofs,
