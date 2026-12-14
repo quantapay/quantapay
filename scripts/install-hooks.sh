@@ -19,7 +19,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
   else
     changed="$(git diff --name-only "${remote_sha}..${local_sha}")"
   fi
-  if printf '%s\n' "${changed}" | grep -Eq '^(site/|wallet-web/|pkg/node/web/|scripts/visual_audit\.py)'; then
+  if printf '%s\n' "${changed}" | grep -Eq '^(site/|wallet-web/|pkg/node/web/|scripts/visual_audit\.py|\.github/workflows/ci\.yml)'; then
     needs_audit=1
   fi
 done

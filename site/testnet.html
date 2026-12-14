@@ -50,7 +50,7 @@
     }
     .nav-inner {
       display: flex; align-items: center; justify-content: space-between;
-      height: 66px; gap: 14px; flex-wrap: nowrap;
+      min-height: 66px; gap: 14px; flex-wrap: nowrap;
     }
     .brand {
       display: flex; align-items: center; gap: 9px; flex-shrink: 0; white-space: nowrap;
@@ -189,6 +189,11 @@
       .hide-xs { display: none !important; }
       .nav-links { gap: 10px; }
       .btn-sm { padding: 6px 10px; font-size: 12px; }
+    }
+    @media (max-width: 430px) {
+      .brand-tag { display: none; }
+      .nav-inner { gap: 8px; }
+      .nav-links { gap: 8px; font-size: 12.5px; }
     }
   </style>
 </head>

@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 import pathlib
+import platform
 import shutil
 import socket
 import socketserver
@@ -25,11 +26,42 @@ import urllib.request
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 
-VIEWPORTS = [
-    ("desktop", 1440, 900),
-    ("macbook", 1280, 800),
-    ("laptop", 1024, 768),
-    ("mobile", 390, 844),
+DEVICE_PROFILES: list[tuple[str, int, int, float, bool, str]] = [
+    ("desktop", 1440, 900, 1.0, False, ""),
+    ("macbook", 1280, 800, 2.0, False, ""),
+    ("laptop", 1024, 768, 1.0, False, ""),
+    (
+        "iphone-15",
+        390,
+        844,
+        3.0,
+        True,
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    ),
+    (
+        "iphone-se",
+        375,
+        667,
+        2.0,
+        True,
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    ),
+    (
+        "android-pixel",
+        412,
+        915,
+        2.625,
+        True,
+        "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    ),
+    (
+        "android-compact",
+        360,
+        800,
+        3.0,
+        True,
+        "Mozilla/5.0 (Linux; Android 15; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    ),
 ]
 
 WORST_CASE_API = {
@@ -84,11 +116,10 @@ WORST_CASE_API = {
     "/api/swaps": {"count": 0, "swaps": []},
 }
 
-SITE_PAGES = [
-    "/index.html",
-    "/whitepaper.html",
-    "/wallet-guide.html",
-    "/testnet.html",
+SITE_PAGES = sorted(f"/{p.name}" for p in (ROOT_DIR / "site").glob("*.html"))
+
+WALLET_EXTRA_PAGES = [
+    "/checkout-demo.html",
 ]
 
 WALLET_TABS = [
@@ -325,12 +356,12 @@ def find_browser_binary(explicit: str | None = None) -> str:
         shutil.which("google-chrome"),
         shutil.which("chromium"),
         shutil.which("chromium-browser"),
-        shutil.which("msedge"),
         shutil.which("chrome"),
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        shutil.which("msedge"),
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     ]
@@ -503,16 +534,28 @@ class MinimalCDPClient:
             raise RuntimeError(f"JS exception: {res['exceptionDetails']}")
         return (res.get("result") or {}).get("value")
 
-    def set_viewport(self, width: int, height: int) -> None:
+    def set_viewport(
+        self,
+        width: int,
+        height: int,
+        dpr: float = 1.0,
+        mobile: bool = False,
+        user_agent: str = "",
+    ) -> None:
         self.call(
             "Emulation.setDeviceMetricsOverride",
             {
                 "width": width,
                 "height": height,
-                "deviceScaleFactor": 1,
-                "mobile": width < 600,
+                "deviceScaleFactor": dpr,
+                "mobile": mobile,
+                "screenWidth": width,
+                "screenHeight": height,
             },
         )
+        self.call("Emulation.setTouchEmulationEnabled", {"enabled": mobile})
+        if user_agent:
+            self.call("Emulation.setUserAgentOverride", {"userAgent": user_agent})
 
     def navigate_and_wait(self, url: str) -> None:
         self.call("Page.navigate", {"url": url})
@@ -622,9 +665,14 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
 
     dbg_port = free_port()
     all_findings: list[dict[str, object]] = []
-    passes: list[tuple[str, int, int, bool]] = [(n, w, h, False) for n, w, h in VIEWPORTS]
-    if mac_sim:
-        passes.extend([("macbook-macsim", 1280, 800, True), ("laptop-macsim", 1024, 768, True)])
+    passes: list[tuple[str, int, int, float, bool, str, bool]] = [
+        (n, w, h, dpr, mob, ua, False) for n, w, h, dpr, mob, ua in DEVICE_PROFILES
+    ]
+    if mac_sim and sys.platform != "darwin":
+        passes.extend([
+            ("macbook-macsim", 1280, 800, 2.0, False, "", True),
+            ("laptop-macsim", 1024, 768, 1.0, False, "", True),
+        ])
 
     with tempfile.TemporaryDirectory() as tmp_profile:
         proc = launch_browser(browser_bin, dbg_port, tmp_profile)
@@ -633,10 +681,11 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
             cdp = connect_cdp(dbg_port)
             cdp.call("Page.enable")
             cdp.call("Runtime.enable")
+            default_ua = str(cdp.eval_js("navigator.userAgent") or "")
             cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": FETCH_MOCK_SCRIPT})
 
-            for vp_name, w, h, use_mac_sim in passes:
-                cdp.set_viewport(w, h)
+            for vp_name, w, h, dpr, mob, ua, use_mac_sim in passes:
+                cdp.set_viewport(w, h, dpr=dpr, mobile=mob, user_agent=ua or default_ua)
 
                 for page in SITE_PAGES:
                     url = f"http://127.0.0.1:{http_port}/site{page}"
@@ -673,9 +722,32 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
                         screenshots_dir.mkdir(parents=True, exist_ok=True)
                         cdp.screenshot(screenshots_dir / f"explorer_{vp_name}.png")
 
-                # Wallet web tabs audit (with worst-case KPI stats populated)
+                # Wallet web audit: onboarding (#view-setup), unlock (#view-unlock), and all tabs
                 wallet_url = f"http://127.0.0.1:{http_port}/wallet/index.html"
                 cdp.navigate_and_wait(wallet_url)
+                if use_mac_sim:
+                    inject_mac_sim(cdp)
+                for view_state in ("setup", "unlock"):
+                    cdp.eval_js(
+                        f"(() => {{"
+                        f"for (const id of ['view-setup', 'view-unlock', 'view-wallet']) {{"
+                        f"  const el = document.getElementById(id);"
+                        f"  if (el) el.classList.toggle('hidden', id !== 'view-{view_state}');"
+                        f"}}"
+                        f"}})()"
+                    )
+                    time.sleep(0.05)
+                    issues = cdp.eval_js(JS_AUDIT_EXPR) or []
+                    if isinstance(issues, list) and issues:
+                        all_findings.append({
+                            "target": f"wallet#view-{view_state}",
+                            "viewport": f"{vp_name} ({w}x{h})",
+                            "issues": issues,
+                        })
+                        if screenshots_dir:
+                            screenshots_dir.mkdir(parents=True, exist_ok=True)
+                            cdp.screenshot(screenshots_dir / f"wallet_view_{view_state}_{vp_name}.png")
+
                 cdp.eval_js(
                     "(() => {"
                     "const s = document.getElementById('view-setup'); if (s) s.classList.add('hidden');"
@@ -685,8 +757,6 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
                     "for (const [id, val] of Object.entries(kv)) { const el = document.getElementById(id); if (el) el.textContent = val; }"
                     "})()"
                 )
-                if use_mac_sim:
-                    inject_mac_sim(cdp)
                 for tab in WALLET_TABS:
                     cdp.eval_js(
                         f"(() => {{"
@@ -708,6 +778,24 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
                         if screenshots_dir:
                             screenshots_dir.mkdir(parents=True, exist_ok=True)
                             cdp.screenshot(screenshots_dir / f"wallet_{tab}_{vp_name}.png")
+
+                for extra in WALLET_EXTRA_PAGES:
+                    extra_url = f"http://127.0.0.1:{http_port}/wallet{extra}"
+                    cdp.navigate_and_wait(extra_url)
+                    time.sleep(0.05)
+                    if use_mac_sim:
+                        inject_mac_sim(cdp)
+                    issues = cdp.eval_js(JS_AUDIT_EXPR) or []
+                    if isinstance(issues, list) and issues:
+                        all_findings.append({
+                            "target": f"wallet{extra}",
+                            "viewport": f"{vp_name} ({w}x{h})",
+                            "issues": issues,
+                        })
+                        if screenshots_dir:
+                            screenshots_dir.mkdir(parents=True, exist_ok=True)
+                            slug = extra.strip("/").replace(".", "_")
+                            cdp.screenshot(screenshots_dir / f"wallet_{slug}_{vp_name}.png")
         finally:
             if cdp:
                 cdp.close()
@@ -719,13 +807,14 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
             server.shutdown()
             server.server_close()
 
-    total_checks = len(passes) * (len(SITE_PAGES) + 1 + len(WALLET_TABS))
+    host_tag = f"{platform.system()}/{pathlib.Path(browser_bin).name}"
+    total_checks = len(passes) * (len(SITE_PAGES) + 1 + 2 + len(WALLET_TABS) + len(WALLET_EXTRA_PAGES))
     if not all_findings:
-        print(f"VISUAL_AUDIT_OK: {total_checks}/{total_checks} page/tab viewports passed with 0 layout violations.")
+        print(f"VISUAL_AUDIT_OK [{host_tag}]: {total_checks}/{total_checks} page/tab viewports passed with 0 layout violations.")
         return 0
 
     total_issues = sum(len(f["issues"]) for f in all_findings)
-    print(f"VISUAL_AUDIT_FAILED: {total_issues} layout issue(s) across {len(all_findings)}/{total_checks} views:\n")
+    print(f"VISUAL_AUDIT_FAILED [{host_tag}]: {total_issues} layout issue(s) across {len(all_findings)}/{total_checks} views:\n")
     for group in all_findings:
         print(f"[{group['viewport']}] {group['target']}")
         for it in group["issues"]:

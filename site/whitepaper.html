@@ -48,7 +48,7 @@
     }
     aside a { display: block; padding: 5px 0; color: var(--muted); }
     aside a:hover { color: var(--cyan); text-decoration: none; }
-    article { max-width: 760px; }
+    article { max-width: 760px; min-width: 0; width: 100%; }
     .meta {
       font-family: var(--mono); font-size: 12px; color: var(--emerald);
       margin-bottom: 10px;
@@ -86,6 +86,10 @@
     @media (max-width: 820px) {
       .layout { grid-template-columns: 1fr; }
       aside { position: static; border-right: none; border-bottom: 1px solid var(--border); padding: 0 0 16px; }
+    }
+    @media (max-width: 600px) {
+      .layout { padding: 24px 14px 64px; gap: 22px; }
+      table { display: block; overflow-x: auto; max-width: 100%; }
     }
   </style>
 </head>

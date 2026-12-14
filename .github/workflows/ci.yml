@@ -59,6 +59,46 @@ jobs:
       - name: Run full race-checked test suite
         run: GOMAXPROCS=2 go test -p 1 -race -count=1 ./...
 
+  visual-audit:
+    name: Visual & Layout Audit (${{ matrix.os-label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            os-label: "macOS + Phones"
+          - os: ubuntu-latest
+            os-label: "Linux + Phones"
+          - os: windows-latest
+            os-label: "Windows + Phones"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure browser binary on macOS
+        if: matrix.os == 'macos-latest'
+        run: |
+          if [ ! -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] && ! command -v chromium >/dev/null 2>&1; then
+            brew install --cask google-chrome
+          fi
+
+      - name: Run headless visual & layout audit
+        run: python scripts/visual_audit.py --screenshots audit-screenshots
+
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-audit-failures-${{ matrix.os }}
+          path: audit-screenshots/
+          if-no-files-found: ignore
+
   build-matrix:
     name: Static Cross-Build (${{ matrix.goarch }})
     runs-on: ubuntu-latest
