@@ -27,9 +27,62 @@ ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 VIEWPORTS = [
     ("desktop", 1440, 900),
+    ("macbook", 1280, 800),
     ("laptop", 1024, 768),
     ("mobile", 390, 844),
 ]
+
+WORST_CASE_API = {
+    "/api/status": {
+        "height": 9999999,
+        "active_validators": 4,
+        "quorum_required": 3,
+        "total_minted_qtp": "20999999.99999999 QTP",
+        "founder_minted_qtp": "2100000.00000000 QTP",
+        "founder_enforced": True,
+        "fee_vault_qtp": "1234.56780000 QTP",
+        "swap_count": 128,
+        "peer_count": 3,
+        "runtime_version": 1,
+        "min_tx_fee": 10000,
+        "node_version": "v0.23.6-testnet",
+        "chain_id": "quantapay-testnet-1",
+        "state_root": "d3a3845930e38025abcd1234567890abcdef",
+        "consensus_mode": "HotStuff Linear O(N) BFT (3/4 ML-DSA-65 QC)",
+        "mempool_size": 0,
+        "pq_tls_curve": "X25519MLKEM768",
+        "auth_required": True,
+        "validator_set": ["a", "b", "c", "d"],
+        "active_pq_algorithms": [{"name": "ML-DSA-87"}, {"name": "ML-DSA-65"}],
+        "offers": [],
+    },
+    "/api/blocks": {
+        "blocks": [
+            {
+                "height": 9999999 - i,
+                "round": 2 if i % 3 == 0 else 0,
+                "proposer": "b688103a91b3",
+                "quorum_votes": 3,
+                "new_root": "d3a3845930e3",
+                "tx_count": 0,
+                "validator_pay": "40.00000000 QTP",
+                "founder_pay": "10.00000000 QTP",
+            }
+            for i in range(10)
+        ]
+    },
+    "/api/validators": {
+        "next_epoch_height": 10000000,
+        "min_stake_qtp": "100.00000000 QTP",
+        "validators": [
+            {"moniker": m, "validator_id": "27bcd5ce3b9bb08ceb56", "stake_qtp": "1000.00000000 QTP", "status": "ACTIVE", "slashed_count": 0}
+            for m in ("qtp-se-01", "qtp-ro-01", "Danbo", "qtp-ap-01")
+        ],
+    },
+    "/api/proposals": {"proposals": []},
+    "/api/vaults": {"count": 0, "vaults": []},
+    "/api/swaps": {"count": 0, "swaps": []},
+}
 
 SITE_PAGES = [
     "/index.html",
@@ -183,7 +236,7 @@ JS_AUDIT_EXPR = r"""
     }
   }
 
-  for (const valEl of document.querySelectorAll('.val, .tel-v')) {
+  for (const valEl of document.querySelectorAll('.val, .tel-v, .stat-val')) {
     if (!isVisible(valEl)) continue;
     if (valEl.scrollWidth > valEl.clientWidth + 2) {
       issues.push({
@@ -191,6 +244,49 @@ JS_AUDIT_EXPR = r"""
         selector: desc(valEl),
         text: `scrollWidth=${valEl.scrollWidth} > clientWidth=${valEl.clientWidth} :: ${preview(valEl)}`,
       });
+    }
+    const cs = getComputedStyle(valEl);
+    const fs = parseFloat(cs.fontSize) || 16;
+    const lh = parseFloat(cs.lineHeight) || (fs * 1.35);
+    const vr = valEl.getBoundingClientRect();
+    if (preview(valEl).length > 0 && vr.height > lh * 1.55) {
+      issues.push({
+        rule: 'KPI_LINE_WRAP',
+        selector: desc(valEl),
+        text: `height=${Math.round(vr.height)} > 1.55*lineHeight(${Math.round(lh)}) :: ${preview(valEl)}`,
+      });
+    }
+  }
+
+  for (const grid of document.querySelectorAll('.telemetry, .grid, .stat-grid')) {
+    if (!isVisible(grid)) continue;
+    const cells = Array.from(grid.children).filter(c => isVisible(c) && c.querySelector('.tel-v, .val, .stat-val'));
+    if (cells.length < 2) continue;
+    const rows = [];
+    for (const c of cells) {
+      const r = c.getBoundingClientRect();
+      const valEl = c.querySelector('.tel-v, .val, .stat-val');
+      const vr = valEl.getBoundingClientRect();
+      let row = rows.find(rw => Math.abs(rw.top - r.top) <= 12);
+      if (!row) {
+        row = { top: r.top, items: [] };
+        rows.push(row);
+      }
+      row.items.push({ cell: c, h: r.height, valTop: vr.top });
+    }
+    for (const rw of rows) {
+      if (rw.items.length < 2) continue;
+      const minH = Math.min(...rw.items.map(it => it.h));
+      const minValTop = Math.min(...rw.items.map(it => it.valTop));
+      for (const it of rw.items) {
+        if (Math.abs(it.h - minH) > 4 || Math.abs(it.valTop - minValTop) > 4) {
+          issues.push({
+            rule: 'KPI_ROW_MISALIGN',
+            selector: desc(it.cell),
+            text: `height=${Math.round(it.h)}(min=${Math.round(minH)}), valTop=${Math.round(it.valTop)}(min=${Math.round(minValTop)}) :: ${preview(it.cell)}`,
+          });
+        }
+      }
     }
   }
 
@@ -282,60 +378,7 @@ class AuditHTTPHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if p.startswith("/api/"):
-            if p == "/api/blocks":
-                body = {
-                    "blocks": [
-                        {
-                            "height": 101113 - i,
-                            "round": 2 if i % 3 == 0 else 0,
-                            "proposer": "b688103a91b3",
-                            "quorum_votes": 3,
-                            "new_root": "d3a3845930e3",
-                            "tx_count": 0,
-                            "validator_pay": "40.00000000 QTP",
-                            "founder_pay": "10.00000000 QTP",
-                        }
-                        for i in range(10)
-                    ]
-                }
-            elif p == "/api/validators":
-                body = {
-                    "next_epoch_height": 101120,
-                    "min_stake_qtp": "100.00000000 QTP",
-                    "validators": [
-                        {"moniker": m, "validator_id": "27bcd5ce3b9bb08ceb56", "stake_qtp": "1000.00000000 QTP", "status": "ACTIVE", "slashed_count": 0}
-                        for m in ("qtp-se-01", "qtp-ro-01", "Danbo", "qtp-ap-01")
-                    ],
-                }
-            elif p == "/api/proposals":
-                body = {"proposals": []}
-            elif p == "/api/vaults":
-                body = {"count": 0, "vaults": []}
-            elif p == "/api/swaps":
-                body = {"count": 0, "swaps": []}
-            else:
-                body = {
-                    "height": 101113,
-                    "active_validators": 4,
-                    "quorum_required": 3,
-                    "total_minted_qtp": "5055650.00000000 QTP",
-                    "founder_minted_qtp": "1011130.00000000 QTP",
-                    "founder_enforced": True,
-                    "fee_vault_qtp": "0.00000309 QTP",
-                    "peer_count": 3,
-                    "runtime_version": 1,
-                    "min_tx_fee": 10000,
-                    "node_version": "v0.23.6-testnet",
-                    "chain_id": "quantapay-testnet-1",
-                    "state_root": "d3a3845930e38025abcd1234567890abcdef",
-                    "consensus_mode": "HotStuff Linear O(N) BFT (3/4 ML-DSA-65 QC)",
-                    "mempool_size": 0,
-                    "pq_tls_curve": "X25519MLKEM768",
-                    "auth_required": True,
-                    "validator_set": ["a", "b", "c", "d"],
-                    "active_pq_algorithms": [{"name": "ML-DSA-87"}, {"name": "ML-DSA-65"}],
-                    "offers": [],
-                }
+            body = WORST_CASE_API.get(p, WORST_CASE_API["/api/status"])
             payload = json.dumps(body).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -524,7 +567,54 @@ def connect_cdp(dbg_port: int) -> MinimalCDPClient:
     raise RuntimeError(f"Timed out connecting to browser CDP on port {dbg_port}")
 
 
-def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
+FETCH_MOCK_SCRIPT = """
+(() => {
+  const mocks = %s;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    try {
+      const raw = typeof input === 'string' ? input : (input && input.url) || '';
+      const u = new URL(raw, window.location.href);
+      const isTarget = u.origin === window.location.origin || u.hostname === 'explorer.quantapay.org';
+      if (isTarget && u.pathname.startsWith('/api/')) {
+        if (u.pathname === '/api/wallet') {
+          return new Response(JSON.stringify({error: 'unauthorized'}), {
+            status: 401,
+            headers: {'Content-Type': 'application/json'},
+          });
+        }
+        const body = mocks[u.pathname] || mocks['/api/status'];
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+    } catch (_) {}
+    return origFetch(input, init);
+  };
+})();
+""" % json.dumps(WORST_CASE_API)
+
+MAC_SIM_CSS = (
+    ".mono, code, .tel-v, .val, .stat-val, .spec-pill, .hero-pill, .badge "
+    "{ letter-spacing: 0.05em !important; }"
+)
+
+
+def inject_mac_sim(cdp: MinimalCDPClient) -> None:
+    cdp.eval_js(
+        f"(() => {{"
+        f"if (!document.getElementById('__qtp_mac_sim')) {{"
+        f"  const st = document.createElement('style');"
+        f"  st.id = '__qtp_mac_sim';"
+        f"  st.textContent = {json.dumps(MAC_SIM_CSS)};"
+        f"  document.head.appendChild(st);"
+        f"}}"
+        f"}})()"
+    )
+
+
+def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: bool = True) -> int:
     http_port = free_port()
     server = ThreadedHTTPServer(("127.0.0.1", http_port), AuditHTTPHandler)
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -532,6 +622,9 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
 
     dbg_port = free_port()
     all_findings: list[dict[str, object]] = []
+    passes: list[tuple[str, int, int, bool]] = [(n, w, h, False) for n, w, h in VIEWPORTS]
+    if mac_sim:
+        passes.extend([("macbook-macsim", 1280, 800, True), ("laptop-macsim", 1024, 768, True)])
 
     with tempfile.TemporaryDirectory() as tmp_profile:
         proc = launch_browser(browser_bin, dbg_port, tmp_profile)
@@ -540,13 +633,17 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
             cdp = connect_cdp(dbg_port)
             cdp.call("Page.enable")
             cdp.call("Runtime.enable")
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": FETCH_MOCK_SCRIPT})
 
-            for vp_name, w, h in VIEWPORTS:
+            for vp_name, w, h, use_mac_sim in passes:
                 cdp.set_viewport(w, h)
 
                 for page in SITE_PAGES:
                     url = f"http://127.0.0.1:{http_port}/site{page}"
                     cdp.navigate_and_wait(url)
+                    time.sleep(0.08)
+                    if use_mac_sim:
+                        inject_mac_sim(cdp)
                     issues = cdp.eval_js(JS_AUDIT_EXPR) or []
                     if isinstance(issues, list) and issues:
                         all_findings.append({
@@ -559,10 +656,12 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
                             slug = page.strip("/").replace(".", "_")
                             cdp.screenshot(screenshots_dir / f"site_{slug}_{vp_name}.png")
 
-                # Explorer UI audit (with populated blocks/validators mock)
+                # Explorer UI audit (with worst-case live telemetry & blocks/validators mock)
                 explorer_url = f"http://127.0.0.1:{http_port}/explorer/index.html"
                 cdp.navigate_and_wait(explorer_url)
                 time.sleep(0.15)
+                if use_mac_sim:
+                    inject_mac_sim(cdp)
                 issues = cdp.eval_js(JS_AUDIT_EXPR) or []
                 if isinstance(issues, list) and issues:
                     all_findings.append({
@@ -574,7 +673,7 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
                         screenshots_dir.mkdir(parents=True, exist_ok=True)
                         cdp.screenshot(screenshots_dir / f"explorer_{vp_name}.png")
 
-                # Wallet web tabs audit
+                # Wallet web tabs audit (with worst-case KPI stats populated)
                 wallet_url = f"http://127.0.0.1:{http_port}/wallet/index.html"
                 cdp.navigate_and_wait(wallet_url)
                 cdp.eval_js(
@@ -582,8 +681,12 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
                     "const s = document.getElementById('view-setup'); if (s) s.classList.add('hidden');"
                     "const u = document.getElementById('view-unlock'); if (u) u.classList.add('hidden');"
                     "const w = document.getElementById('view-wallet'); if (w) w.classList.remove('hidden');"
+                    "const kv = {'stat-bal':'123,456.78 QTP','stat-notes':'128','stat-height':'#9,999,999','stat-fee':'0.0001 QTP'};"
+                    "for (const [id, val] of Object.entries(kv)) { const el = document.getElementById(id); if (el) el.textContent = val; }"
                     "})()"
                 )
+                if use_mac_sim:
+                    inject_mac_sim(cdp)
                 for tab in WALLET_TABS:
                     cdp.eval_js(
                         f"(() => {{"
@@ -616,7 +719,7 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
             server.shutdown()
             server.server_close()
 
-    total_checks = len(VIEWPORTS) * (len(SITE_PAGES) + 1 + len(WALLET_TABS))
+    total_checks = len(passes) * (len(SITE_PAGES) + 1 + len(WALLET_TABS))
     if not all_findings:
         print(f"VISUAL_AUDIT_OK: {total_checks}/{total_checks} page/tab viewports passed with 0 layout violations.")
         return 0
@@ -634,11 +737,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Headless visual & wrapping audit for QuantaPay web & wallet")
     parser.add_argument("--browser", help="Explicit Chrome/Edge binary path")
     parser.add_argument("--screenshots", help="Directory to save PNGs of failing viewports")
+    parser.add_argument("--no-mac-sim", action="store_true", help="Skip macOS wide-font simulation passes")
     args = parser.parse_args()
 
     browser_bin = find_browser_binary(args.browser)
     ss_dir = pathlib.Path(args.screenshots) if args.screenshots else None
-    return run_audit(browser_bin, ss_dir)
+    return run_audit(browser_bin, ss_dir, mac_sim=not args.no_mac_sim)
 
 
 if __name__ == "__main__":

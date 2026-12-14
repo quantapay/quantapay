@@ -110,11 +110,11 @@
       border-radius: 14px; overflow: hidden;
       max-width: 960px; margin: 0 auto;
     }
-    .tel-cell { padding: 14px 16px; border-right: 1px solid var(--border); text-align: left; }
+    .tel-cell { min-width: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 14px 16px; border-right: 1px solid var(--border); text-align: left; }
     .tel-cell:last-child { border-right: none; }
     .tel-k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 700; }
-    .tel-v { font-family: var(--mono); font-size: 17px; font-weight: 700; margin-top: 3px; color: var(--fg); }
-    .tel-s { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .tel-v { font-family: var(--mono); font-size: clamp(14px, 1.4vw, 17px); font-weight: 700; margin-top: 3px; color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tel-s { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .track-tabs {
       display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 28px 0 8px;
@@ -521,8 +521,10 @@ async function loadTelemetry() {
     const st = await r.json();
     document.getElementById('t-ver').textContent = st.node_version || 'v0.23.6-testnet';
     document.getElementById('t-chain').textContent = st.chain_id || 'quantapay-testnet-1';
-    document.getElementById('t-height').textContent = '#' + Number(st.height).toLocaleString();
-    document.getElementById('t-root').textContent = 'Poseidon Root: ' + (st.state_root || '').slice(0, 16) + '...';
+    document.getElementById('t-height').textContent = '#' + Number(st.height).toLocaleString('en-US');
+    const rootEl = document.getElementById('t-root');
+    rootEl.textContent = 'Poseidon Root: ' + (st.state_root || '').slice(0, 12) + '...';
+    rootEl.title = st.state_root || '';
     const vals = st.active_validators || 4;
     const quorum = st.quorum_required || 3;
     document.getElementById('t-vals').textContent = vals + ' BFT Validators';
