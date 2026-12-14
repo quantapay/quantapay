@@ -17,15 +17,20 @@
     h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 8px; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); display: inline-block; }
     .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.1); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 18px; }
-    .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 18px; }
+    .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; margin-bottom: 18px; }
+    .grid > *, .two > *, .card { min-width: 0; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
     .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
     .card-head h2 { margin: 0; }
-    .badge { font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.08); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+    .badge { font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.08); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; max-width: 100%; }
+    @media (max-width: 600px) {
+      .badge { white-space: normal; font-size: 11px; }
+    }
     .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px; }
-    .val { font-size: 20px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    .val { font-size: clamp(16px, 1.55vw, 19px); font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .sub-trunc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     h2 { margin: 0 0 10px; font-size: 15px; color: var(--fg); }
     input, select, button { font: inherit; font-size: 13px; border-radius: 6px; padding: 8px 10px; border: 1px solid var(--border); background: #0d1420; color: var(--fg); }
     input, select { width: 100%; margin-bottom: 8px; }
@@ -34,8 +39,9 @@
     button.danger { background: rgba(248,113,113,0.15); color: var(--red); border: 1px solid rgba(248,113,113,0.35); }
     button:hover { opacity: 0.9; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .table-scroll { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); font-family: ui-monospace, monospace; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
     th { color: var(--muted); font-family: inherit; font-size: 12px; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
     .out { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: #0a0f18; border: 1px solid var(--border); font-size: 12px; font-family: ui-monospace, monospace; white-space: pre-wrap; display: none; }
@@ -60,13 +66,13 @@
     <div class="card">
       <div class="label">Block Height</div>
       <div id="st-height" class="val">-</div>
-      <div id="st-root" class="sub mono">Root: -</div>
+      <div id="st-root" class="sub mono sub-trunc">Root: -</div>
     </div>
     <div class="card">
       <div class="label">Total Minted / 21M Cap</div>
       <div id="st-minted" class="val">-</div>
-      <div id="st-founder" class="sub">Founder Stream (20% Ep0): -</div>
-      <div id="st-vault" class="sub">Fee Smoothing Vault: -</div>
+      <div id="st-founder" class="sub sub-trunc">Founder Stream (20% Ep0): -</div>
+      <div id="st-vault" class="sub sub-trunc">Fee Smoothing Vault: -</div>
     </div>
     <div class="card">
       <div class="label">Forkless Runtime</div>
@@ -106,27 +112,16 @@
     </div>
   </div>
 
-  <div class="two">
-    <div class="card">
-      <h2>Bicameral ZK Democracy &amp; Forkless Upgrades</h2>
-      <input id="gov-title" value="Add FN-DSA-512 &amp; Lower Min Fee" placeholder="Proposal title" />
-      <div class="row">
-        <input id="gov-fee" type="number" value="2500" placeholder="New Min Fee (atomic)" style="flex:1" />
-        <button onclick="submitProp(false)">Propose Forkless Upgrade</button>
-        <button class="danger" onclick="submitProp(true)">Test 42M Inflation Attack</button>
-      </div>
-      <div id="gov-out" class="out"></div>
-      <div id="prop-list" style="margin-top:12px"></div>
-    </div>
-
-    <div class="card">
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-head">
       <h2>Recent Finalized ZK Blocks</h2>
-      <div style="overflow-x:auto">
-        <table>
-          <thead><tr><th>#</th><th>Proposer</th><th>QC</th><th>Root</th><th>Txs</th><th>Validator</th><th>Founder</th></tr></thead>
-          <tbody id="blk-body"></tbody>
-        </table>
-      </div>
+      <span class="badge" id="blk-count-badge">Latest 10 · ~3s BFT</span>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>#</th><th>Proposer</th><th>QC</th><th>Root</th><th>Txs</th><th>Validator</th><th>Founder</th></tr></thead>
+        <tbody id="blk-body"></tbody>
+      </table>
     </div>
   </div>
 
@@ -135,7 +130,7 @@
       <h2>Permissionless Validator Staking Set</h2>
       <span class="badge" id="val-epoch-badge">Epoch —</span>
     </div>
-    <div style="overflow-x:auto">
+    <div class="table-scroll">
       <table>
         <thead><tr><th>Moniker</th><th>Validator ID (ML-DSA-65)</th><th>Bonded Stake</th><th>Status</th><th>Slashes</th></tr></thead>
         <tbody id="val-body"></tbody>
@@ -144,11 +139,23 @@
   </div>
 
   <div class="card" style="margin-top:16px">
+    <h2>Bicameral ZK Democracy &amp; Forkless Upgrades</h2>
+    <input id="gov-title" value="Add FN-DSA-512 &amp; Lower Min Fee" placeholder="Proposal title" />
+    <div class="row">
+      <input id="gov-fee" type="number" value="2500" placeholder="New Min Fee (atomic)" style="flex:1;min-width:140px;margin-bottom:0;" />
+      <button onclick="submitProp(false)">Propose Forkless Upgrade</button>
+      <button class="danger" onclick="submitProp(true)">Test 42M Inflation Attack</button>
+    </div>
+    <div id="gov-out" class="out"></div>
+    <div id="prop-list" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
     <div class="card-head">
       <h2>Post-Quantum Timelocked Social Recovery Vaults</h2>
       <span class="badge" id="vault-count-badge">0 vaults</span>
     </div>
-    <div style="overflow-x:auto">
+    <div class="table-scroll">
       <table>
         <thead><tr><th>Label</th><th>Vault ID</th><th>Policy</th><th>Status</th></tr></thead>
         <tbody id="vault-body"></tbody>
@@ -158,10 +165,10 @@
 
   <div class="card" style="margin-top:16px">
     <div class="card-head">
-      <h2>Unstoppable Cross-Chain HTLC Atomic Swaps (QTP ⇄ ETH / LUSD / DAI / USDC / USDT / BTC · OpSHA256)</h2>
+      <h2>Unstoppable Cross-Chain HTLC Atomic Swaps (QTP ⇄ ETH / LUSD / DAI / USDC / EURC / USDT / BTC / XMR / ZEC)</h2>
       <span class="badge" id="swap-count-badge">0 swaps</span>
     </div>
-    <div style="overflow-x:auto">
+    <div class="table-scroll">
       <table>
         <thead><tr><th>Swap ID</th><th>Pair</th><th>EVM Chain</th><th>SHA-256 HashLock</th><th>Refund #</th><th>Status</th><th>Revealed Preimage</th></tr></thead>
         <tbody id="swap-body"></tbody>
@@ -184,6 +191,16 @@ function showOut(id, txt, isErr) {
   el.textContent = txt;
 }
 
+function fmtCompactQTP(raw, decimals = 2) {
+  if (!raw || typeof raw !== 'string') return '-';
+  const m = raw.trim().match(/^(\d+(?:\.\d+)?)\s*QTP$/i);
+  if (!m) return raw;
+  const parts = m[1].split('.');
+  const whole = Number(parts[0]).toLocaleString('en-US');
+  const frac = (parts[1] || '').padEnd(decimals, '0').slice(0, decimals);
+  return decimals > 0 ? `${whole}.${frac} QTP` : `${whole} QTP`;
+}
+
 async function refresh() {
   try {
     const [st, blks, props, walResp, vals, vts, swps] = await Promise.all([
@@ -195,13 +212,25 @@ async function refresh() {
       fetch('/api/vaults').then(r => r.json()),
       fetch('/api/swaps').then(r => r.json()),
     ]);
-    document.getElementById('st-height').textContent = '#' + st.height;
-    document.getElementById('st-root').textContent = 'Poseidon Root: ' + st.state_root.slice(0, 16) + '...';
-    document.getElementById('st-minted').textContent = st.total_minted_qtp;
-    document.getElementById('st-founder').textContent = 'Founder Stream (Ep0 20%' + (st.founder_enforced ? ' · Enforced' : '') + '): ' + st.founder_minted_qtp;
-    document.getElementById('st-vault').textContent = 'Fee Smoothing Vault: ' + st.fee_vault_qtp;
+    document.getElementById('st-height').textContent = '#' + Number(st.height).toLocaleString('en-US');
+    const rootEl = document.getElementById('st-root');
+    rootEl.textContent = 'Poseidon Root: ' + (st.state_root || '').slice(0, 12) + '…';
+    rootEl.title = st.state_root || '';
+
+    const mintedEl = document.getElementById('st-minted');
+    mintedEl.textContent = fmtCompactQTP(st.total_minted_qtp, 2);
+    mintedEl.title = st.total_minted_qtp || '';
+
+    const founderEl = document.getElementById('st-founder');
+    founderEl.textContent = 'Founder (20% Ep0' + (st.founder_enforced ? ' · Locked' : '') + '): ' + fmtCompactQTP(st.founder_minted_qtp, 2);
+    founderEl.title = st.founder_minted_qtp || '';
+
+    const vaultEl = document.getElementById('st-vault');
+    vaultEl.textContent = 'Fee Smoothing Vault: ' + fmtCompactQTP(st.fee_vault_qtp, 4);
+    vaultEl.title = st.fee_vault_qtp || '';
+
     document.getElementById('st-runtime').textContent = 'v' + st.runtime_version + ' (' + st.min_tx_fee + ' fee)';
-    document.getElementById('st-algos').textContent = st.active_pq_algorithms.map(a => a.name.split(' ')[0]).join(', ');
+    document.getElementById('st-algos').textContent = (st.active_pq_algorithms || []).map(a => a.name.split(' ')[0]).join(', ');
     document.getElementById('st-peers').textContent = st.peer_count + ' peers';
     document.getElementById('st-mempool').textContent = (st.consensus_mode || 'Single-Validator') + ' | Mempool: ' + st.mempool_size;
     document.getElementById('tls-badge').textContent = 'TLS: ' + st.pq_tls_curve;
@@ -230,7 +259,7 @@ async function refresh() {
       const qcLabel = b.quorum_votes > 0
         ? `<span style="color:var(--green)">${b.quorum_votes}/${valCount || b.quorum_votes}</span>`
         : '<span style="color:var(--muted)">1/1</span>';
-      return `<tr><td>#${b.height}${b.round > 0 ? '<span style="color:var(--amber)"> r' + b.round + '</span>' : ''}</td><td>${b.proposer || '-'}</td><td>${qcLabel}</td><td>${b.new_root}</td><td>${b.tx_count}</td><td>${b.validator_pay}</td><td>${b.founder_pay}</td></tr>`;
+      return `<tr><td>#${b.height}${b.round > 0 ? ' <span style="color:var(--amber)">r' + b.round + '</span>' : ''}</td><td>${b.proposer || '-'}</td><td>${qcLabel}</td><td>${b.new_root}</td><td>${b.tx_count}</td><td>${b.validator_pay}</td><td>${b.founder_pay}</td></tr>`;
     }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Waiting for first block...</td></tr>';
 
     const pl = document.getElementById('prop-list');
@@ -266,7 +295,7 @@ async function refresh() {
       const col = s.status === 'CLAIMED' ? 'var(--green)' : (s.status === 'REFUNDED' ? 'var(--muted)' : 'var(--amber)');
       const pre = s.revealed_preimage ? `<span style="color:var(--green)">${s.revealed_preimage.slice(0, 18)}...</span>` : '<span style="color:var(--muted)">hidden</span>';
       return `<tr><td>${(s.id || '').slice(0, 12)}...</td><td>${s.qtp_amount} ⇄ ${s.evm_amount || '?'} ${s.evm_token}</td><td>${s.evm_chain}</td><td>0x${(s.hash_lock || '').slice(0, 14)}...</td><td>#${s.refund_height}</td><td style="color:${col}">${s.status}</td><td>${pre}</td></tr>`;
-    }).join('') || '<tr><td colspan="7" style="color:var(--muted)">No cross-chain HTLC swaps yet — initiate one at wallet.quantapay.org → Swap (USDC/USDT)</td></tr>';
+    }).join('') || '<tr><td colspan="7" style="color:var(--muted)">No cross-chain HTLC swaps yet — initiate one at wallet.quantapay.org → Swap</td></tr>';
   } catch (e) {}
 }
 

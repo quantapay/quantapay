@@ -183,6 +183,30 @@ JS_AUDIT_EXPR = r"""
     }
   }
 
+  for (const valEl of document.querySelectorAll('.val, .tel-v')) {
+    if (!isVisible(valEl)) continue;
+    if (valEl.scrollWidth > valEl.clientWidth + 2) {
+      issues.push({
+        rule: 'KPI_OVERFLOW',
+        selector: desc(valEl),
+        text: `scrollWidth=${valEl.scrollWidth} > clientWidth=${valEl.clientWidth} :: ${preview(valEl)}`,
+      });
+    }
+  }
+
+  if (vw >= 1024) {
+    for (const tw of document.querySelectorAll('.table-scroll, .table-wrap')) {
+      if (!isVisible(tw)) continue;
+      if (tw.scrollWidth > tw.clientWidth + 2) {
+        issues.push({
+          rule: 'DESKTOP_TABLE_SCROLL',
+          selector: desc(tw),
+          text: `scrollWidth=${tw.scrollWidth} > clientWidth=${tw.clientWidth} :: ${preview(tw)}`,
+        });
+      }
+    }
+  }
+
   // Deduplicate identical selector+rule hits
   const seen = new Set();
   return issues.filter(it => {
@@ -234,6 +258,9 @@ class AuditHTTPHandler(http.server.SimpleHTTPRequestHandler):
         if parsed.startswith("/wallet/"):
             rel = parsed[len("/wallet/"):] or "index.html"
             base = ROOT_DIR / "wallet-web"
+        elif parsed.startswith("/explorer/"):
+            rel = parsed[len("/explorer/"):] or "index.html"
+            base = ROOT_DIR / "pkg" / "node" / "web"
         elif parsed.startswith("/site/"):
             rel = parsed[len("/site/"):] or "index.html"
             base = ROOT_DIR / "site"
@@ -245,20 +272,71 @@ class AuditHTTPHandler(http.server.SimpleHTTPRequestHandler):
         return str(base.joinpath(*parts))
 
     def do_GET(self) -> None:
-        if self.path.startswith("/api/"):
-            payload = json.dumps({
-                "height": 81000,
-                "active_validators": 4,
-                "quorum_required": 3,
-                "total_minted_qtp": "4050000.00 QTP",
-                "fee_vault_qtp": "0.0001 QTP",
-                "peer_count": 3,
-                "node_version": "v0.23.6-testnet",
-                "chain_id": "quantapay-testnet-1",
-                "state_root": "00000000000000000000000000000000",
-                "offers": [],
-                "validators": [],
-            }).encode("utf-8")
+        p = urllib.parse.urlparse(self.path).path
+        if p == "/api/wallet":
+            payload = json.dumps({"error": "unauthorized"}).encode("utf-8")
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if p.startswith("/api/"):
+            if p == "/api/blocks":
+                body = {
+                    "blocks": [
+                        {
+                            "height": 101113 - i,
+                            "round": 2 if i % 3 == 0 else 0,
+                            "proposer": "b688103a91b3",
+                            "quorum_votes": 3,
+                            "new_root": "d3a3845930e3",
+                            "tx_count": 0,
+                            "validator_pay": "40.00000000 QTP",
+                            "founder_pay": "10.00000000 QTP",
+                        }
+                        for i in range(10)
+                    ]
+                }
+            elif p == "/api/validators":
+                body = {
+                    "next_epoch_height": 101120,
+                    "min_stake_qtp": "100.00000000 QTP",
+                    "validators": [
+                        {"moniker": m, "validator_id": "27bcd5ce3b9bb08ceb56", "stake_qtp": "1000.00000000 QTP", "status": "ACTIVE", "slashed_count": 0}
+                        for m in ("qtp-se-01", "qtp-ro-01", "Danbo", "qtp-ap-01")
+                    ],
+                }
+            elif p == "/api/proposals":
+                body = {"proposals": []}
+            elif p == "/api/vaults":
+                body = {"count": 0, "vaults": []}
+            elif p == "/api/swaps":
+                body = {"count": 0, "swaps": []}
+            else:
+                body = {
+                    "height": 101113,
+                    "active_validators": 4,
+                    "quorum_required": 3,
+                    "total_minted_qtp": "5055650.00000000 QTP",
+                    "founder_minted_qtp": "1011130.00000000 QTP",
+                    "founder_enforced": True,
+                    "fee_vault_qtp": "0.00000309 QTP",
+                    "peer_count": 3,
+                    "runtime_version": 1,
+                    "min_tx_fee": 10000,
+                    "node_version": "v0.23.6-testnet",
+                    "chain_id": "quantapay-testnet-1",
+                    "state_root": "d3a3845930e38025abcd1234567890abcdef",
+                    "consensus_mode": "HotStuff Linear O(N) BFT (3/4 ML-DSA-65 QC)",
+                    "mempool_size": 0,
+                    "pq_tls_curve": "X25519MLKEM768",
+                    "auth_required": True,
+                    "validator_set": ["a", "b", "c", "d"],
+                    "active_pq_algorithms": [{"name": "ML-DSA-87"}, {"name": "ML-DSA-65"}],
+                    "offers": [],
+                }
+            payload = json.dumps(body).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -481,6 +559,21 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
                             slug = page.strip("/").replace(".", "_")
                             cdp.screenshot(screenshots_dir / f"site_{slug}_{vp_name}.png")
 
+                # Explorer UI audit (with populated blocks/validators mock)
+                explorer_url = f"http://127.0.0.1:{http_port}/explorer/index.html"
+                cdp.navigate_and_wait(explorer_url)
+                time.sleep(0.15)
+                issues = cdp.eval_js(JS_AUDIT_EXPR) or []
+                if isinstance(issues, list) and issues:
+                    all_findings.append({
+                        "target": "explorer/index.html",
+                        "viewport": f"{vp_name} ({w}x{h})",
+                        "issues": issues,
+                    })
+                    if screenshots_dir:
+                        screenshots_dir.mkdir(parents=True, exist_ok=True)
+                        cdp.screenshot(screenshots_dir / f"explorer_{vp_name}.png")
+
                 # Wallet web tabs audit
                 wallet_url = f"http://127.0.0.1:{http_port}/wallet/index.html"
                 cdp.navigate_and_wait(wallet_url)
@@ -523,7 +616,7 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None) -> int:
             server.shutdown()
             server.server_close()
 
-    total_checks = len(VIEWPORTS) * (len(SITE_PAGES) + len(WALLET_TABS))
+    total_checks = len(VIEWPORTS) * (len(SITE_PAGES) + 1 + len(WALLET_TABS))
     if not all_findings:
         print(f"VISUAL_AUDIT_OK: {total_checks}/{total_checks} page/tab viewports passed with 0 layout violations.")
         return 0
