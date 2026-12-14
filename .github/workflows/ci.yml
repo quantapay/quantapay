@@ -43,6 +43,9 @@ jobs:
           sys.exit(0 if not inline_scripts and not inline_handlers else 1)
           '
 
+      - name: Run headless browser visual & layout audit
+        run: python3 scripts/visual_audit.py
+
       - name: Run independent Python 21M supply & STARK verifier
         run: make audit-verify
 

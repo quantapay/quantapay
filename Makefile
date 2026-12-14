@@ -1,4 +1,4 @@
-.PHONY: test audit-verify build-oci build-arm64 build-amd64 build-darwin build-wasm build-desktop release clean
+.PHONY: test audit-verify visual-audit build-oci build-arm64 build-amd64 build-darwin build-wasm build-desktop release clean
 
 DIST_DIR := dist
 VERSION  ?= $(shell git describe --tags --exact-match 2>/dev/null || echo dev)
@@ -13,6 +13,9 @@ audit-verify:
 	go test -race -v ./pkg/stark -run TestIndependentPythonSecondImplementationVerifier
 	go test -race -v ./pkg/node -run TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery
 	GOMAXPROCS=2 go test -p 1 -race -count=1 ./...
+
+visual-audit:
+	python3 scripts/visual_audit.py
 
 build-oci: build-arm64 build-amd64
 
