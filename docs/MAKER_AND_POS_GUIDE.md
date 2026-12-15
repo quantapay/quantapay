@@ -2,6 +2,8 @@
 
 Zero-custody 3-second retail payments for merchants, paired with 24/7 peer-to-peer cross-chain liquidity makers (`USDC`, `EURC`, `USDT`, `LUSD`, `DAI`, `XMR`, `BTC`, `ZEC`, `ETH`).
 
+> **Experimental Swap Warning (`GHSA-w724-mmcx-95fc`):** The `/api/swaps/*` HTLC coordination endpoints are **disabled by default (`--enable-experimental-swaps=false`) and always disabled on Mainnet**, because they record signed preimage/predicate coordination state **without attaching a live shielded QTP note escrow transaction on L1** (statuses report `UNESCROWED_INTENT` / `UNESCROWED_PREIMAGE_REVEALED`, `escrow_backed: false`). Do **not** lock real external-chain funds relying solely on `/api/swaps/*` until native L1 shielded note-escrow integration is active.
+
 ---
 
 ## Part 1: Merchants — 3-Second Checkout & Auto-Hedge Split POS
@@ -55,9 +57,9 @@ pqpay swap maker \
 - **One-Shot Smoke Test (`--once`)**: Pass `--once` to post and check one poll cycle cleanly before running continuously.
 - **Tor Privacy**: Route RPC traffic through a local Tor SOCKS5 proxy via `HTTP_PROXY=socks5h://127.0.0.1:9050 HTTPS_PROXY=socks5h://127.0.0.1:9050 pqpay swap maker ...`.
 
-### 2.2 How Each Side Executes (Zero Custody)
-1. **`SELL_QTP` Fills (On-Ramp Buyers)**: When a buyer reserves your `SELL_QTP` offer, `pqpay swap maker` automatically constructs, signs (`ML-DSA-87`), locks the shielded QTP HTLC escrow (`POST /api/swaps/create`), and links the `SwapID` back onto the orderbook fill. After you verify the buyer's counter-chain lock, claiming with their revealed preimage settles both legs atomically.
-2. **`BUY_QTP` Fills (POS Auto-Hedgers / Sellers)**: When a merchant or seller reserves your `BUY_QTP` bid, the bot prints the incoming fill (`INCOMING BUY_QTP POS/Taker Fill <id>`) with the counterparty address, amount, and SHA-256 `HashLock` so you lock the stablecoin leg (`QuantaPayEphemeralEscrow` `CREATE2` proxy / XMR split-key / BTC P2WSH) while the seller locks QTP.
+### 2.2 How Each Side Executes (Experimental Coordination Notice)
+1. **`SELL_QTP` Fills (On-Ramp Buyers)**: When a buyer reserves your `SELL_QTP` offer, `pqpay swap maker` constructs and signs (`ML-DSA-87`) a swap coordination intent (`POST /api/swaps/create`, requires non-mainnet opt-in `--enable-experimental-swaps`) and links the `SwapID` back onto the orderbook fill (`SWAP_INTENT_LINKED`). Because `/api/swaps/create` records coordination state **without locking shielded QTP on-chain (`escrow_backed: false`)**, verify real L1 QTP settlement directly before releasing external assets.
+2. **`BUY_QTP` Fills (POS Auto-Hedgers / Sellers)**: When a merchant or seller reserves your `BUY_QTP` bid, the bot prints the incoming fill (`INCOMING BUY_QTP POS/Taker Fill <id>`) with the counterparty address, amount, and SHA-256 `HashLock` for external-chain escrow (`QuantaPayEphemeralEscrow` `CREATE2` proxy / XMR split-key / BTC P2WSH) alongside explicit experimental QTP leg verification.
 
 ### 2.3 Minimal `systemd` Service Template
 ```ini

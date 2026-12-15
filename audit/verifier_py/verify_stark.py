@@ -51,6 +51,8 @@ ZK_TREE_DEPTH = 32
 NULLIFIER_DOMAIN_TAG = 0x50514E46  # "PQNF"
 MAX_SHIELDED_VALUE_BITS = 56
 MAX_SHIELDED_VALUE = (1 << MAX_SHIELDED_VALUE_BITS) - 1
+MAX_SHIELDED_SPENDS = 64
+MAX_SHIELDED_OUTPUTS = 64
 MAX_BLOCK_AGG_TXS = 1024
 
 
@@ -882,8 +884,12 @@ class ShieldedAIR:
             raise ValueError("binding_digest must be 32 bytes")
         if not self.anchor_roots or len(self.anchor_roots) != len(self.nullifiers):
             raise ValueError("spends mismatch")
+        if len(self.anchor_roots) > MAX_SHIELDED_SPENDS:
+            raise ValueError("spends exceed MAX_SHIELDED_SPENDS")
         if not self.out_commitments:
             raise ValueError("outputs must be non-empty")
+        if len(self.out_commitments) > MAX_SHIELDED_OUTPUTS:
+            raise ValueError("outputs exceed MAX_SHIELDED_OUTPUTS")
         if self.total_fee < 0 or self.total_fee > MAX_SHIELDED_VALUE:
             raise ValueError("total_fee exceeds 56-bit range bound")
         used = len(self.anchor_roots) * self.SPEND_ROWS + len(self.out_commitments) * self.OUTPUT_ROWS + 1

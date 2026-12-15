@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"path/filepath"
 	goruntime "runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +59,7 @@ type Config struct {
 	DirectoryPolicy             directory.Policy                      // Optional Mainnet @handle anti-squatting fee policy
 	MaxBlockTxs                 int                                   // Per-block shielded tx cap (default 512 under Phase 10.3) for fee market & spam defense
 	ArchiveProofs               bool                                  // If true, retain raw per-tx STARK ProofBytes in persisted WAL/snapshots (default false = Segregated Witness Pruning)
+	EnableExperimentalSwaps     bool                                  // Non-mainnet opt-in for unescrowed /api/swaps/* HTLC coordination (always disabled on Mainnet)
 	WeakSubjectivityCheckpoints []zkpool.WeakSubjectivityCheckpoint   // Pinned (Height, Root) anchors rejecting Long-Range Attack forks
 	TorProxy                    string                                // Optional Tor SOCKS5 proxy address (e.g. 127.0.0.1:9050) for .onion peering
 	TorAll                      bool                                  // If true and TorProxy is set, route ALL outbound P2P peering through Tor SOCKS5
@@ -148,6 +150,12 @@ func Start(cfg Config) (*Daemon, error) {
 	}
 	if cfg.MaxBlockTxs <= 0 {
 		cfg.MaxBlockTxs = DefaultMaxBlockTxs
+	}
+	if cfg.ChainID == zkpool.MainnetChainID {
+		if cfg.EnableExperimentalSwaps {
+			log.Printf("[pqpayd] WARN: disabling EnableExperimentalSwaps on Mainnet (%s): swaps require live on-chain L1 escrow", cfg.ChainID)
+		}
+		cfg.EnableExperimentalSwaps = false
 	}
 
 	store, err := storage.Open(cfg.DataDir)
@@ -795,6 +803,10 @@ func (d *Daemon) persistLocked() {
 		}
 		d.hasCheckpoint = true
 		d.lastCheckpointHeight = st.Pool.Height
+		st = nil
+		if d.pool != nil && d.pool.DiskKVStats().Enabled {
+			debug.FreeOSMemory()
+		}
 		return
 	}
 	meta := &storage.MetaState{
@@ -836,6 +848,10 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 		}
 		d.hasCheckpoint = true
 		d.lastCheckpointHeight = st.Pool.Height
+		st = nil
+		if d.pool != nil && d.pool.DiskKVStats().Enabled {
+			debug.FreeOSMemory()
+		}
 		return
 	}
 	toWrite := b
@@ -982,6 +998,13 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 			log.Printf("[pqpayd] Rejected premature sync Genesis Block #1 (ts=%d < genesis_time_unix=%d)", b.TimestampUnix, d.cfg.GenesisTimeUnix)
 			break
 		}
+		if d.bft.enabled() {
+			weights, _, _ := d.bft.snapshotWeights()
+			if err := zkpool.VerifyWeightedQuorumCert(b, weights); err != nil {
+				log.Printf("[pqpayd] Rejected sync block #%d without valid stake-weighted ML-DSA-65 QuorumCert: %v", b.Height, err)
+				break
+			}
+		}
 		if err := d.pool.ApplyReplicatedBlock(b); err != nil {
 			log.Printf("[pqpayd] Rejected sync block #%d: %v", b.Height, err)
 			break
@@ -1094,11 +1117,22 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 	}
 	d.syncMu.Lock()
 
+	if !d.bft.enabled() {
+		log.Printf("[pqpayd] Rejected remote state snapshot #%d: BFT trusted validator set not configured", snap.Height)
+		d.syncMu.Unlock()
+		return
+	}
+	trustedWeights, _, _ := d.bft.snapshotWeights()
+	if len(trustedWeights) == 0 {
+		log.Printf("[pqpayd] Rejected remote state snapshot #%d: empty trusted validator weights", snap.Height)
+		d.syncMu.Unlock()
+		return
+	}
 	if snap.Height <= d.pool.Height() {
 		d.syncMu.Unlock()
 		return
 	}
-	if err := d.pool.ReplaceFromSnapshot(snap); err != nil {
+	if err := d.pool.ReplaceFromSnapshot(snap, trustedWeights); err != nil {
 		log.Printf("[pqpayd] Rejected remote state snapshot #%d: %v", snap.Height, err)
 		d.syncMu.Unlock()
 		return
@@ -1108,9 +1142,14 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 		if err := json.Unmarshal(snap.AuxStateJSON, &aux); err != nil {
 			log.Printf("[pqpayd] WARN: failed to decode snapshot aux_state_json at #%d: %v", snap.Height, err)
 		} else {
+			stakingAccepted := false
 			if aux.Staking != nil && d.staking != nil {
-				if err := d.staking.ReplaceFromSnapshot(aux.Staking); err != nil {
+				if err := d.verifySnapshotAuxStaking(snap, aux.Staking, trustedWeights); err != nil {
+					log.Printf("[pqpayd] REJECTED unverified snapshot staking/BFT aux state at #%d: %v", snap.Height, err)
+				} else if err := d.staking.ReplaceFromSnapshot(aux.Staking); err != nil {
 					log.Printf("[pqpayd] WARN: failed to apply snapshot staking state #%d: %v", snap.Height, err)
+				} else {
+					stakingAccepted = true
 				}
 			}
 			if aux.Directory != nil && d.directory != nil {
@@ -1134,17 +1173,21 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 				d.vaults.ReplaceFromSnapshot(aux.Vaults)
 			}
 			if aux.Runtime != nil {
-				mr := aux.Runtime.Clone()
-				if mr.Crypto.ActiveSTARKVersion < 4 {
-					mr.Crypto.ActiveSTARKVersion = 4
+				if aux.Runtime.Policy.MaxSupply == 0 || aux.Runtime.Policy.MaxSupply > monetary.DefaultMaxSupply {
+					log.Printf("[pqpayd] REJECTED snapshot runtime policy at #%d: MaxSupply=%d exceeds 21M cap", snap.Height, aux.Runtime.Policy.MaxSupply)
+				} else {
+					mr := aux.Runtime.Clone()
+					if mr.Crypto.ActiveSTARKVersion < 4 {
+						mr.Crypto.ActiveSTARKVersion = 4
+					}
+					if mr.Policy.RewardBatchEpochBlocks == 0 && d.cfg.Policy.RewardBatchEpochBlocks > 1 {
+						mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks
+						mr.Policy.RewardBatchActivationHeight = d.cfg.Policy.RewardBatchActivationHeight
+					}
+					d.pool.SetPolicy(mr.Policy)
 				}
-				if mr.Policy.RewardBatchEpochBlocks == 0 && d.cfg.Policy.RewardBatchEpochBlocks > 1 {
-					mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks
-					mr.Policy.RewardBatchActivationHeight = d.cfg.Policy.RewardBatchActivationHeight
-				}
-				d.pool.SetPolicy(mr.Policy)
 			}
-			if d.staking != nil {
+			if stakingAccepted && d.staking != nil {
 				if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 {
 					if d.bft.enabled() || (!d.cfg.Validator && len(activeWeights) > 1) {
 						d.bft.UpdateWeightedRoster(activeWeights)
@@ -1170,6 +1213,90 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 	if d.net != nil {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(newHeight)
 	}
+}
+
+func (d *Daemon) verifySnapshotAuxStaking(
+	snap *zkpool.PoolSnapshot,
+	stSnap *staking.Snapshot,
+	trustedWeights map[pqcrypto.Hash]uint64,
+) error {
+	if stSnap == nil {
+		return errors.New("nil staking snapshot")
+	}
+	if len(trustedWeights) == 0 {
+		return errors.New("empty trusted validator weights")
+	}
+	var maxTrustedStake uint64
+	for _, w := range trustedWeights {
+		if w > maxTrustedStake {
+			maxTrustedStake = w
+		}
+	}
+
+	qcProposers := make(map[pqcrypto.Hash]struct{}, len(trustedWeights)+2)
+	for _, b := range snap.RecentBlocks {
+		if b == nil || b.ProposerSig == nil {
+			continue
+		}
+		hd := b.HeaderDigest()
+		if err := pqcrypto.VerifyMessage(b.ProposerSig, pqcrypto.CtxBlockPropose, hd[:]); err != nil {
+			continue
+		}
+		if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
+			continue
+		}
+		if err := zkpool.VerifySnapshotTipWeightedQC(b, trustedWeights); err == nil {
+			qcProposers[b.ProposerPKHash] = struct{}{}
+		}
+	}
+
+	byID := make(map[pqcrypto.Hash]*staking.ValidatorRecord, len(stSnap.Validators))
+	for _, rec := range stSnap.Validators {
+		if rec == nil || rec.ValidatorID.IsZero() {
+			continue
+		}
+		byID[rec.ValidatorID] = rec
+	}
+
+	// Ensure every locally trusted validator remains present and un-evicted unless genuinely slashed.
+	for tid, tw := range trustedWeights {
+		rec, ok := byID[tid]
+		if !ok || rec.Status != staking.StatusActive {
+			return fmt.Errorf("snapshot aux staking omits or deactivates trusted validator %s", tid.Short())
+		}
+		if !rec.BondVerified && rec.StakeAtomic > tw {
+			return fmt.Errorf("snapshot aux staking inflates unbonded trusted validator %s stake (%d > %d)",
+				tid.Short(), rec.StakeAtomic, tw)
+		}
+	}
+
+	requireBond := d.staking != nil && d.staking.Policy().RequireOnChainBond
+	for _, rec := range stSnap.Validators {
+		if rec == nil || rec.ValidatorID.IsZero() || rec.Status != staking.StatusActive {
+			continue
+		}
+		if rec.StakeAtomic == 0 {
+			return fmt.Errorf("snapshot aux staking has zero-stake active validator %s", rec.ValidatorID.Short())
+		}
+		if _, isTrusted := trustedWeights[rec.ValidatorID]; isTrusted {
+			continue
+		}
+		// Non-genesis / non-trusted entrants must be proven in-roster by at least one block
+		// proposed by that validator and signed by >= 2/3 of trustedWeights.
+		if _, confirmed := qcProposers[rec.ValidatorID]; !confirmed {
+			return fmt.Errorf("snapshot aux staking promotes unattested active validator %s without trusted QC block",
+				rec.ValidatorID.Short())
+		}
+		if requireBond && (!rec.BondVerified || rec.BondTxHash.IsZero()) {
+			return fmt.Errorf("snapshot aux staking promotes unbonded active validator %s when on-chain bond is required",
+				rec.ValidatorID.Short())
+		}
+		if !rec.BondVerified && maxTrustedStake > 0 && rec.StakeAtomic > maxTrustedStake {
+			return fmt.Errorf("snapshot aux staking grants unbonded validator %s excessive weight (%d > %d)",
+				rec.ValidatorID.Short(), rec.StakeAtomic, maxTrustedStake)
+		}
+	}
+	return nil
 }
 
 // SubmitRawZKTransaction validates a client-proved (cold wallet) Goldilocks zk-STARK
@@ -1208,6 +1335,17 @@ func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
 	blk, err := d.pool.ProduceBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps)
 	if err != nil {
 		return nil, err
+	}
+	if d.bft != nil && d.bft.enabled() {
+		d.bft.mu.Lock()
+		selfW := d.bft.weights[d.bft.selfID]
+		qStake := d.bft.quorumStake
+		d.bft.mu.Unlock()
+		if selfW > 0 && selfW >= qStake {
+			if vote, verr := zkpool.SignZKVote(d.identity, blk.Height, blk.Round, blk.HeaderDigest()); verr == nil {
+				blk.QuorumCert = []*zkpool.ZKVote{vote}
+			}
+		}
 	}
 	d.onBlockCommitted(blk)
 	_ = d.net.BroadcastZKBlock(blk)

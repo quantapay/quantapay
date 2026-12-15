@@ -171,6 +171,9 @@ type ZKTransaction struct {
 // SigHash canonically binds every public transaction field into the STARK Fiat-Shamir transcript,
 // turning the zk-STARK itself into a post-quantum Signature of Knowledge (SoK).
 func (tx *ZKTransaction) SigHash() [32]byte {
+	if tx == nil {
+		return [32]byte{}
+	}
 	h := sha3.New256()
 	h.Write([]byte("pqpay.zktx.sighash.v2"))
 	h.Write([]byte{tx.Version})
@@ -669,6 +672,9 @@ type ZKVote struct {
 
 // VoteDigest computes the canonical SHA3-256 digest signed by a validator's ML-DSA-65 key.
 func (v *ZKVote) VoteDigest() pqcrypto.Hash {
+	if v == nil {
+		return pqcrypto.Hash{}
+	}
 	var buf [16]byte
 	binary.LittleEndian.PutUint64(buf[0:8], v.Height)
 	binary.LittleEndian.PutUint64(buf[8:16], v.Round)
@@ -773,9 +779,14 @@ type ZKBlock struct {
 
 // HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig and QuorumCert votes.
 func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
+	if b == nil {
+		return pqcrypto.Hash{}
+	}
 	hashes := make([]pqcrypto.Hash, len(b.Txs))
 	for i, tx := range b.Txs {
-		hashes[i] = pqcrypto.Hash(tx.SigHash())
+		if tx != nil {
+			hashes[i] = pqcrypto.Hash(tx.SigHash())
+		}
 	}
 	return b.HeaderDigestWithTxHashes(hashes)
 }
@@ -783,6 +794,9 @@ func (b *ZKBlock) HeaderDigest() pqcrypto.Hash {
 // HeaderDigestWithTxHashes computes the exact same canonical SHA3-256 block digest given
 // pre-extracted transaction SigHashes (used by BIP-152 Compact Blocks before tx reconstruction).
 func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Hash {
+	if b == nil {
+		return pqcrypto.Hash{}
+	}
 	var buf [56]byte
 	binary.LittleEndian.PutUint64(buf[0:8], b.Height)
 	binary.LittleEndian.PutUint64(buf[8:16], uint64(b.TimestampUnix))
@@ -844,7 +858,7 @@ func VerifyQuorumCert(b *ZKBlock, activeSet map[pqcrypto.Hash]struct{}, quorum i
 		return errors.New("nil ZKBlock")
 	}
 	if quorum <= 0 || len(activeSet) == 0 {
-		return nil
+		return errors.New("cannot verify quorum: empty active validator set or non-positive threshold")
 	}
 	hd := b.HeaderDigest()
 	seen := make(map[pqcrypto.Hash]struct{}, len(b.QuorumCert))
@@ -1222,21 +1236,61 @@ func (p *ZKPool) VerifyZKTransaction(tx *ZKTransaction) error {
 	return p.verifyTxLocked(tx)
 }
 
-func (p *ZKPool) verifyTxStatefulLocked(tx *ZKTransaction) error {
+// ValidateZKTxBasic performs stateless structural & range-bound validation on a ZKTransaction,
+// enforcing MaxShieldedSpends, MaxShieldedOutputs, and 56-bit Fee limits before STARK/wire work.
+func ValidateZKTxBasic(tx *ZKTransaction) error {
 	if tx == nil {
 		return errors.New("nil ZKTransaction")
 	}
 	if tx.Version != 2 {
 		return fmt.Errorf("unsupported ZK tx version: %d", tx.Version)
 	}
-	if err := p.checkTxChainIDLocked(tx); err != nil {
-		return err
-	}
 	if len(tx.Nullifiers) == 0 || len(tx.AnchorRoots) != len(tx.Nullifiers) {
 		return errors.New("invalid spend nullifier/anchor count")
 	}
+	if len(tx.Nullifiers) > stark.MaxShieldedSpends {
+		return fmt.Errorf("spend count %d exceeds MaxShieldedSpends (%d)", len(tx.Nullifiers), stark.MaxShieldedSpends)
+	}
 	if len(tx.OutCommitments) == 0 || len(tx.OutCommitments) != len(tx.EncryptedNotes) {
 		return errors.New("invalid output commitment/encrypted note count")
+	}
+	if len(tx.OutCommitments) > stark.MaxShieldedOutputs {
+		return fmt.Errorf("output count %d exceeds MaxShieldedOutputs (%d)", len(tx.OutCommitments), stark.MaxShieldedOutputs)
+	}
+	if tx.Fee > stark.MaxShieldedValue {
+		return fmt.Errorf("tx fee %d exceeds 56-bit range bound", tx.Fee)
+	}
+	for i, enc := range tx.EncryptedNotes {
+		if enc == nil {
+			return fmt.Errorf("output %d has nil encrypted note", i)
+		}
+	}
+	return nil
+}
+
+// ValidateZKBlockBasic performs stateless structural validation on a ZKBlock and its transactions,
+// rejecting nil blocks, nil transactions, oversized tx batches, and malformed tx bounds.
+func ValidateZKBlockBasic(b *ZKBlock) error {
+	if b == nil {
+		return errors.New("nil ZKBlock")
+	}
+	if len(b.Txs) > stark.MaxBlockAggTxs {
+		return fmt.Errorf("block tx count %d exceeds MaxBlockAggTxs (%d)", len(b.Txs), stark.MaxBlockAggTxs)
+	}
+	for i, tx := range b.Txs {
+		if err := ValidateZKTxBasic(tx); err != nil {
+			return fmt.Errorf("tx %d invalid: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func (p *ZKPool) verifyTxStatefulLocked(tx *ZKTransaction) error {
+	if err := ValidateZKTxBasic(tx); err != nil {
+		return err
+	}
+	if err := p.checkTxChainIDLocked(tx); err != nil {
+		return err
 	}
 	seen := make(map[stark.Digest]struct{}, len(tx.Nullifiers))
 	for i, nf := range tx.Nullifiers {
@@ -1930,18 +1984,23 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 }
 
 // pruneInMemoryBlocksLocked trims raw per-tx STARK ProofBytes from historical blocks
-// outside RecentFullWitnessWindow when archive mode is disabled, keeping RAM & snapshots lean
-// while retaining full raw witnesses for recent P2P sync blocks and 128-bit BlockAggProofs forever.
+// outside RecentFullWitnessWindow when archive mode is disabled, and caps the in-memory
+// block ring at MaxInMemoryBlocks so RSS stays flat over multi-week daemon runs.
 func (p *ZKPool) pruneInMemoryBlocksLocked() {
-	if p.archiveProofs || len(p.blocks) <= RecentFullWitnessWindow {
-		return
+	if !p.archiveProofs && len(p.blocks) > RecentFullWitnessWindow {
+		idx := len(p.blocks) - RecentFullWitnessWindow - 1
+		pruned, saved := PruneBlockWitnesses(p.blocks[idx])
+		if saved > 0 {
+			p.blocks[idx] = pruned
+			p.witnessBlocksPruned.Add(1)
+			p.witnessBytesPruned.Add(saved)
+		}
 	}
-	idx := len(p.blocks) - RecentFullWitnessWindow - 1
-	pruned, saved := PruneBlockWitnesses(p.blocks[idx])
-	if saved > 0 {
-		p.blocks[idx] = pruned
-		p.witnessBlocksPruned.Add(1)
-		p.witnessBytesPruned.Add(saved)
+	if len(p.blocks) > MaxInMemoryBlocks {
+		drop := len(p.blocks) - MaxInMemoryBlocks
+		copy(p.blocks, p.blocks[drop:])
+		clear(p.blocks[MaxInMemoryBlocks:])
+		p.blocks = p.blocks[:MaxInMemoryBlocks]
 	}
 }
 
@@ -1962,6 +2021,19 @@ func (p *ZKPool) ApplyWALBlock(b *ZKBlock) error {
 func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
+	}
+	if len(b.Txs) > stark.MaxBlockAggTxs {
+		return fmt.Errorf("replicated block carries %d txs (max %d)", len(b.Txs), stark.MaxBlockAggTxs)
+	}
+	for i, tx := range b.Txs {
+		if tx == nil {
+			return fmt.Errorf("replicated block contains nil tx at %d", i)
+		}
+		if !allowPrunedWAL {
+			if err := ValidateZKTxBasic(tx); err != nil {
+				return fmt.Errorf("replicated block tx %d invalid: %w", i, err)
+			}
+		}
 	}
 	if len(b.StateOps) > MaxStateOpsPerBlock {
 		return fmt.Errorf("replicated block carries %d state ops (max %d)", len(b.StateOps), MaxStateOpsPerBlock)
@@ -2052,22 +2124,21 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 		return err
 	}
 
-	// Verify exact Merkle root transition on a cloned tree before mutating live state.
-	sim := p.tree.Clone()
+	// Verify exact Merkle root transition via zero-copy overlay without cloning the entire tree.
+	var pending []stark.Digest
 	if b.ValOutput != nil {
-		sim.Append(b.ValOutput.Commitment)
+		pending = append(pending, b.ValOutput.Commitment)
 	}
 	if b.FounderOutput != nil {
-		sim.Append(b.FounderOutput.Commitment)
+		pending = append(pending, b.FounderOutput.Commitment)
 	}
 	for _, tx := range b.Txs {
-		for _, cm := range tx.OutCommitments {
-			sim.Append(cm)
-		}
+		pending = append(pending, tx.OutCommitments...)
 	}
-	if sim.Root() != b.NewRoot {
+	gotRoot := p.tree.PreviewAppendRoot(pending)
+	if gotRoot != b.NewRoot {
 		return fmt.Errorf("replicated block Poseidon root mismatch: got %s, want %s",
-			sim.Root().Short(), b.NewRoot.Short())
+			gotRoot.Short(), b.NewRoot.Short())
 	}
 	if err := p.verifyWeakSubjectivityBlockLocked(b.Height, b.NewRoot); err != nil {
 		return err
@@ -2217,12 +2288,25 @@ func RestoreFromSnapshot(policy monetary.Policy, founderAddr *ZKAddress, snap *P
 
 // ReplaceFromSnapshot atomically verifies and installs a remote PoolSnapshot under lock,
 // enabling thread-safe fast-sync when joining a chain whose earliest blocks were pruned.
-func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot) error {
+// Requires valid block continuity, ChainID binding, ML-DSA proposer signature, and a
+// valid >= 2/3 stake-weighted ML-DSA-65 Commit QuorumCert over trustedWeights.
+func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot, trustedWeights map[pqcrypto.Hash]uint64) error {
 	if snap == nil {
 		return errors.New("nil snapshot")
 	}
 	if len(snap.RecentBlocks) == 0 {
 		return errors.New("snapshot missing signed tip block for verification")
+	}
+	for i, b := range snap.RecentBlocks {
+		if err := ValidateZKBlockBasic(b); err != nil {
+			return fmt.Errorf("snapshot recent block %d invalid: %w", i, err)
+		}
+		if i > 0 {
+			prev := snap.RecentBlocks[i-1]
+			if b.Height != prev.Height+1 || b.ParentRoot != prev.NewRoot {
+				return fmt.Errorf("snapshot block continuity broken at #%d", b.Height)
+			}
+		}
 	}
 	tip := snap.RecentBlocks[len(snap.RecentBlocks)-1]
 	if tip == nil || tip.Height != snap.Height || tip.NewRoot != snap.StateRoot {
@@ -2238,9 +2322,17 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot) error {
 	if pqcrypto.PubKeyHash(tip.ProposerSig) != tip.ProposerPKHash {
 		return errors.New("snapshot tip proposer PK hash mismatch")
 	}
+	if err := VerifySnapshotTipWeightedQC(tip, trustedWeights); err != nil {
+		return fmt.Errorf("snapshot tip failed weighted quorum cert: %w", err)
+	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for _, b := range snap.RecentBlocks {
+		if err := p.checkBlockChainIDLocked(b); err != nil {
+			return fmt.Errorf("snapshot block #%d ChainID rejected: %w", b.Height, err)
+		}
+	}
 	if snap.Height <= p.height {
 		return nil
 	}

@@ -17,6 +17,10 @@ func (d *Daemon) handleDirectoryRegister(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
+	if d.directory == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "directory service unavailable"})
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	var req directory.RegisterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -93,9 +97,21 @@ func (d *Daemon) handleDirectoryRegister(w http.ResponseWriter, r *http.Request)
 // handleDirectoryResolve resolves a 69-char qtp1s... short pointer OR @handle into its
 // full ML-KEM-1024 qtpzk1... stealth address plus ML-DSA-87 ownership proof.
 func (d *Daemon) handleDirectoryResolve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.directory == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "directory service unavailable"})
+		return
+	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "q query parameter required (qtp1s... or @handle)"})
+		return
+	}
+	if len(q) > 128 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "q query parameter exceeds max 128 bytes"})
 		return
 	}
 	rec, ok := d.directory.Resolve(q)
@@ -124,9 +140,20 @@ func (d *Daemon) handleDirectoryResolve(w http.ResponseWriter, r *http.Request) 
 
 // handleDirectoryList returns registered @handles and short pointer counts.
 func (d *Daemon) handleDirectoryList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.directory == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "directory service unavailable"})
+		return
+	}
 	limit := 100
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			if v > 500 {
+				v = 500
+			}
 			limit = v
 		}
 	}

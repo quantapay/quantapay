@@ -21,15 +21,30 @@ import (
 )
 
 const (
-	StatusLocked   = "LOCKED"
-	StatusClaimed  = "CLAIMED"
-	StatusRefunded = "REFUNDED"
-	StatusPunished = "PUNISHED"
+	StatusLocked   = "UNESCROWED_INTENT"
+	StatusClaimed  = "UNESCROWED_PREIMAGE_REVEALED"
+	StatusRefunded = "UNESCROWED_REFUND_RECORDED"
+	StatusPunished = "UNESCROWED_PUNISH_RECORDED"
 
 	MinRefundBlocks uint64 = 4
 	MinPunishGap    uint64 = 4
 	MaxSwaps               = 2048
 )
+
+func normalizeSwapStatus(s string) string {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "", "LOCKED", StatusLocked:
+		return StatusLocked
+	case "CLAIMED", StatusClaimed:
+		return StatusClaimed
+	case "REFUNDED", StatusRefunded:
+		return StatusRefunded
+	case "PUNISHED", StatusPunished:
+		return StatusPunished
+	default:
+		return s
+	}
+}
 
 // Swap tracks a trustless cross-chain atomic swap between QTP and EVM (LUSD/DAI/ETH/POL/USDC/USDT),
 // Bitcoin (BTC P2WSH), Zcash (ZEC P2SH t3/t2), or Monero (XMR Ed25519 split-key Cancel/Punish).
@@ -56,6 +71,7 @@ type Swap struct {
 	PunishHeight         uint64        `json:"punish_height,omitempty"` // For XMR_ED25519: height after which recipient can seize QTP if initiator fails to reveal s_B
 	Nonce                uint64        `json:"nonce"`
 	Status               string        `json:"status"`
+	EscrowBacked         bool          `json:"escrow_backed"` // False until an on-chain L1 note/HTLC transaction backs the QTP leg
 	RevealedPreimage     string        `json:"revealed_preimage,omitempty"`      // Revealed 32-byte secret (or XMR s_A) upon Claim
 	RevealedRefundSecret string        `json:"revealed_refund_secret,omitempty"` // Revealed XMR s_B upon Refund-Reveal
 	ClaimedHeight        uint64        `json:"claimed_height,omitempty"`
@@ -139,6 +155,8 @@ func Restore(snap *Snapshot) *Registry {
 	for _, s := range snap.Swaps {
 		if s != nil && !s.ID.IsZero() {
 			cp := *s
+			cp.Status = normalizeSwapStatus(cp.Status)
+			cp.EscrowBacked = false
 			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 			r.swaps[cp.ID] = &cp
 		}
@@ -171,6 +189,8 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 	for _, s := range snap.Swaps {
 		if s != nil && !s.ID.IsZero() {
 			cp := *s
+			cp.Status = normalizeSwapStatus(cp.Status)
+			cp.EscrowBacked = false
 			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 			nextSwaps[cp.ID] = &cp
 		}
@@ -235,6 +255,8 @@ func (r *Registry) List() []*Swap {
 	out := make([]*Swap, 0, len(r.swaps))
 	for _, s := range r.swaps {
 		cp := *s
+		cp.Status = normalizeSwapStatus(cp.Status)
+		cp.EscrowBacked = false
 		cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 		out = append(out, &cp)
 	}
@@ -559,7 +581,7 @@ func (r *Registry) Claim(req *ClaimSwapRequest, currentHeight uint64) (*Swap, er
 		return nil, errors.New("swap not found")
 	}
 	if s.Status != StatusLocked {
-		return nil, fmt.Errorf("swap is not LOCKED (status=%s)", s.Status)
+		return nil, fmt.Errorf("swap is not open for claim (status=%s)", s.Status)
 	}
 
 	prog := swapPredicate(s)
@@ -598,7 +620,7 @@ func (r *Registry) Refund(req *RefundSwapRequest, currentHeight uint64) (*Swap, 
 		return nil, errors.New("swap not found")
 	}
 	if s.Status != StatusLocked {
-		return nil, fmt.Errorf("swap is not LOCKED (status=%s)", s.Status)
+		return nil, fmt.Errorf("swap is not open for refund (status=%s)", s.Status)
 	}
 
 	prog := swapPredicate(s)
@@ -654,7 +676,7 @@ func (r *Registry) Punish(req *PunishSwapRequest, currentHeight uint64) (*Swap, 
 		return nil, errors.New("punish branch applies only to XMR_ED25519 split-key swaps")
 	}
 	if s.Status != StatusLocked {
-		return nil, fmt.Errorf("swap is not LOCKED (status=%s)", s.Status)
+		return nil, fmt.Errorf("swap is not open for punish (status=%s)", s.Status)
 	}
 
 	prog := swapPredicate(s)

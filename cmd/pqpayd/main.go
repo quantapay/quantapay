@@ -50,6 +50,7 @@ func main() {
 	wsCheckpointRaw := flag.String("weak-subjectivity-checkpoint", os.Getenv("PQPAY_WS_CHECKPOINT"), "comma-separated trusted height:roothex weak subjectivity checkpoints blocking Long-Range Attacks")
 	oracleEpochBlksRaw := flag.String("oracle-epoch-blocks", os.Getenv("PQPAY_ORACLE_EPOCH_BLOCKS"), "Phase 10.5B BFT 2/3 TWAP oracle epoch length in blocks (default 60 testnet / 600 mainnet)")
 	oraclePriceUSDRaw := flag.String("oracle-price-usd", os.Getenv("PQPAY_ORACLE_PRICE_USD"), "optional validator QTP/USD reference price feed (e.g. 50.00; 0=disabled)")
+	enableExperimentalSwapsRaw := flag.String("enable-experimental-swaps", os.Getenv("PQPAY_EXPERIMENTAL_SWAPS"), "set true/1 on non-mainnet nodes to enable unescrowed /api/swaps/* HTLC coordination endpoints (default false)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("pqpayd %s\n", buildinfo.Version)
@@ -61,6 +62,7 @@ func main() {
 	mainnetStaking := strings.EqualFold(strings.TrimSpace(*mainnetStakingRaw), "true") || strings.TrimSpace(*mainnetStakingRaw) == "1"
 	mainnetMonetary := strings.EqualFold(strings.TrimSpace(*mainnetMonetaryRaw), "true") || strings.TrimSpace(*mainnetMonetaryRaw) == "1"
 	archiveProofs := strings.EqualFold(strings.TrimSpace(*archiveProofsRaw), "true") || strings.TrimSpace(*archiveProofsRaw) == "1"
+	enableExperimentalSwaps := strings.EqualFold(strings.TrimSpace(*enableExperimentalSwapsRaw), "true") || strings.TrimSpace(*enableExperimentalSwapsRaw) == "1"
 	stakePol := staking.DefaultTestnetPolicy()
 	dirPol := directory.DefaultTestnetPolicy()
 	if mainnetStaking {
@@ -162,6 +164,7 @@ func main() {
 		DirectoryPolicy:             dirPol,
 		MaxBlockTxs:                 maxBlockTxs,
 		ArchiveProofs:               archiveProofs,
+		EnableExperimentalSwaps:     enableExperimentalSwaps,
 		WeakSubjectivityCheckpoints: wsCheckpoints,
 		TimelockBlks:     *timelockBlks,
 		FaucetAmountQTP:  faucetAmountQTP,

@@ -13,7 +13,7 @@ import (
 	"pqpay/pkg/zkpool"
 )
 
-func buildPrunedTestSnapshot(t *testing.T, numBlocks int) (*zkpool.ZKPool, *zkpool.PoolSnapshot) {
+func buildPrunedTestSnapshot(t *testing.T, numBlocks int) (*zkpool.ZKPool, *zkpool.PoolSnapshot, map[pqcrypto.Hash]uint64) {
 	t.Helper()
 	founderID, err := pqcrypto.GenerateIdentity()
 	if err != nil {
@@ -36,11 +36,18 @@ func buildPrunedTestSnapshot(t *testing.T, numBlocks int) (*zkpool.ZKPool, *zkpo
 	if len(snap.RecentBlocks) > 2 {
 		snap.RecentBlocks = snap.RecentBlocks[len(snap.RecentBlocks)-2:]
 	}
-	return pool, snap
+	tip := snap.RecentBlocks[len(snap.RecentBlocks)-1]
+	vote, err := zkpool.SignZKVote(valID, tip.Height, tip.Round, tip.HeaderDigest())
+	if err != nil {
+		t.Fatalf("SignZKVote: %v", err)
+	}
+	tip.QuorumCert = []*zkpool.ZKVote{vote}
+	trusted := map[pqcrypto.Hash]uint64{vote.VoterID: 1}
+	return pool, snap, trusted
 }
 
 func TestChunkedGzippedSnapshotSyncEndToEnd(t *testing.T) {
-	srcPool, snap := buildPrunedTestSnapshot(t, 12)
+	srcPool, snap, trusted := buildPrunedTestSnapshot(t, 12)
 	expectedHeight := snap.Height
 	expectedRoot := snap.StateRoot
 	expectedOutputs := len(snap.Outputs)
@@ -112,7 +119,7 @@ func TestChunkedGzippedSnapshotSyncEndToEnd(t *testing.T) {
 	// Cryptographically verify full Depth-32 Poseidon tree restoration from the streamed snapshot.
 	founderAddr := zkpool.NewZKWallet(seedID).Address()
 	restored := zkpool.NewZKPool(monetary.DevnetFullEconomicsPolicy(), founderAddr)
-	if err := restored.ReplaceFromSnapshot(received); err != nil {
+	if err := restored.ReplaceFromSnapshot(received, trusted); err != nil {
 		t.Fatalf("ReplaceFromSnapshot failed: %v", err)
 	}
 	if restored.Root() != srcPool.Root() || restored.Height() != srcPool.Height() {
@@ -130,7 +137,7 @@ func TestChunkedGzippedSnapshotSyncEndToEnd(t *testing.T) {
 }
 
 func TestChunkedSnapshotRejectsTamperingAndGzipBomb(t *testing.T) {
-	_, snap := buildPrunedTestSnapshot(t, 6)
+	_, snap, _ := buildPrunedTestSnapshot(t, 6)
 	snapID, compressed, err := compressSnapshot(snap)
 	if err != nil {
 		t.Fatalf("compressSnapshot: %v", err)

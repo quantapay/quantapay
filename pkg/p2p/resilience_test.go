@@ -61,7 +61,7 @@ func TestP2PKeepaliveAndIdleReadTimeoutDisconnectsStalledPeer(t *testing.T) {
 }
 
 func TestResumableChunkedSnapshotSyncSkipsAlreadyReceivedChunks(t *testing.T) {
-	srcPool, snap := buildPrunedTestSnapshot(t, 12)
+	srcPool, snap, _ := buildPrunedTestSnapshot(t, 12)
 	_, compressed, err := compressSnapshot(snap)
 	if err != nil {
 		t.Fatalf("compressSnapshot: %v", err)
@@ -210,7 +210,7 @@ func TestChunkBitmapRoundTripAndScale(t *testing.T) {
 }
 
 func TestSnapshotCacheAutoEvictsAfterTTL(t *testing.T) {
-	_, snap := buildPrunedTestSnapshot(t, 8)
+	_, snap, _ := buildPrunedTestSnapshot(t, 8)
 	seedID, _ := pqcrypto.GenerateIdentity()
 	joinerID, _ := pqcrypto.GenerateIdentity()
 

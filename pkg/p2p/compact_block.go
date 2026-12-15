@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/stark"
 	"pqpay/pkg/zkpool"
 )
 
@@ -126,6 +127,18 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "nil compact block header", false)
 		return
 	}
+	if len(cb.TxHashes) > stark.MaxBlockAggTxs {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "compact block exceeds MaxBlockAggTxs", false)
+		return
+	}
+	if len(cb.HeaderOnly.Txs) != 0 {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "compact block header must not embed full txs", false)
+		return
+	}
+	if err := validateZKBlockWire(cb.HeaderOnly); err != nil {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid compact block header: "+err.Error(), false)
+		return
+	}
 	digest := cb.HeaderOnly.HeaderDigestWithTxHashes(cb.TxHashes)
 	if !isProposal && n.peekBlockSeen(digest) {
 		return
@@ -161,6 +174,10 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 			delete(n.compact.pending, k)
 		}
 	}
+	if _, exists := n.compact.pending[digest]; exists {
+		n.compact.mu.Unlock()
+		return
+	}
 	if len(n.compact.pending) >= maxPendingCompactBlocks {
 		n.compact.mu.Unlock()
 		return
@@ -189,6 +206,10 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 
 func (n *Node) handleCompactTxReq(from pqcrypto.Hash, req *CompactBlockTxReq) {
 	if req == nil || len(req.MissingIndices) == 0 {
+		return
+	}
+	if len(req.MissingIndices) > stark.MaxBlockAggTxs {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "compact block tx req exceeds MaxBlockAggTxs", false)
 		return
 	}
 	full := n.compact.getFull(req.BlockDigest)
@@ -226,7 +247,7 @@ func (n *Node) handleCompactTxReq(from pqcrypto.Hash, req *CompactBlockTxReq) {
 }
 
 func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp) {
-	if resp == nil || len(resp.Indices) != len(resp.Txs) {
+	if resp == nil || len(resp.Indices) != len(resp.Txs) || len(resp.Indices) > stark.MaxBlockAggTxs {
 		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKBlockTxResp", false)
 		return
 	}
@@ -236,11 +257,20 @@ func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp)
 		n.compact.mu.Unlock()
 		return
 	}
+	if pc.from != from {
+		n.compact.mu.Unlock()
+		return
+	}
 	for i, idx := range resp.Indices {
 		tx := resp.Txs[i]
 		if int(idx) >= len(pc.txHashes) || tx == nil {
 			n.compact.mu.Unlock()
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid tx slot in MsgZKBlockTxResp", false)
+			return
+		}
+		if err := validateZKTxWire(tx); err != nil {
+			n.compact.mu.Unlock()
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid tx bounds in MsgZKBlockTxResp", false)
 			return
 		}
 		if pqcrypto.Hash(tx.SigHash()) != pc.txHashes[idx] {
@@ -267,6 +297,10 @@ func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp)
 	delete(n.compact.pending, resp.BlockDigest)
 	n.compact.mu.Unlock()
 
+	if err := validateZKBlockWire(&full); err != nil {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid reconstructed compact block: "+err.Error(), false)
+		return
+	}
 	n.deliverReconstructedBlock(from, &full, isProposal)
 }
 

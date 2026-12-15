@@ -15,6 +15,8 @@ import (
 	"pqpay/pkg/zkpool"
 )
 
+const maxFaucetTrackedEntries = 16384
+
 type faucetLimiter struct {
 	mu          sync.Mutex
 	amountQTP   float64
@@ -45,9 +47,40 @@ func (f *faucetLimiter) enabled() bool {
 	return f != nil && f.amountQTP > 0
 }
 
+func (f *faucetLimiter) pruneLocked(now time.Time) {
+	for k, ts := range f.byRecipient {
+		if now.Sub(ts) >= f.cooldown {
+			delete(f.byRecipient, k)
+		}
+	}
+	for k, ts := range f.byIP {
+		if now.Sub(ts) >= f.cooldown {
+			delete(f.byIP, k)
+		}
+	}
+}
+
+func evictOldestTimeEntry(m map[string]time.Time) {
+	var oldestK string
+	var oldestTS time.Time
+	for k, ts := range m {
+		if oldestK == "" || ts.Before(oldestTS) {
+			oldestK = k
+			oldestTS = ts
+		}
+	}
+	if oldestK != "" {
+		delete(m, oldestK)
+	}
+}
+
 func (f *faucetLimiter) reserve(ip, recipientKey string, now time.Time) (retryAfter time.Duration, reason string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if len(f.byIP) > 256 || len(f.byRecipient) > 256 {
+		f.pruneLocked(now)
+	}
 
 	// Prune global 1-hour rolling window.
 	hourCutoff := now.Add(-time.Hour)
@@ -80,8 +113,20 @@ func (f *faucetLimiter) reserve(ip, recipientKey string, now time.Time) (retryAf
 	}
 
 	// Tentatively mark claimed before proving so concurrent bursts cannot double-claim.
+	if _, exists := f.byRecipient[recipientKey]; !exists && len(f.byRecipient) >= maxFaucetTrackedEntries {
+		f.pruneLocked(now)
+		if len(f.byRecipient) >= maxFaucetTrackedEntries {
+			evictOldestTimeEntry(f.byRecipient)
+		}
+	}
 	f.byRecipient[recipientKey] = now
 	if ip != "" {
+		if _, exists := f.byIP[ip]; !exists && len(f.byIP) >= maxFaucetTrackedEntries {
+			f.pruneLocked(now)
+			if len(f.byIP) >= maxFaucetTrackedEntries {
+				evictOldestTimeEntry(f.byIP)
+			}
+		}
 		f.byIP[ip] = now
 	}
 	f.recent = append(f.recent, now)
@@ -108,20 +153,39 @@ func (f *faucetLimiter) rollback(ip, recipientKey string, ts time.Time) {
 }
 
 func clientIPFromRequest(r *http.Request) string {
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
 	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
-			return first
+	parsed := net.ParseIP(host)
+	remoteLoopback := parsed != nil && parsed.IsLoopback()
+
+	// Only trust reverse-proxy IP headers when the TCP peer is local loopback (e.g. Caddy / nginx).
+	if remoteLoopback {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			if cp := net.ParseIP(cf); cp != nil {
+				return cp.String()
+			}
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if cp := net.ParseIP(cand); cp != nil {
+					return cp.String()
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if cp := net.ParseIP(xri); cp != nil {
+				return cp.String()
+			}
 		}
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil {
-		return host
+	if parsed != nil {
+		return parsed.String()
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return host
 }
 
 // handleFaucet dispenses rate-limited private testnet QTP via a real Goldilocks zk-STARK

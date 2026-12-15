@@ -77,7 +77,7 @@ func verifyWeightedVotesParallel(
 	activeWeights map[pqcrypto.Hash]uint64,
 ) error {
 	if len(activeWeights) == 0 {
-		return nil
+		return errors.New("cannot verify weighted quorum: empty active validator weights")
 	}
 	var totalStake uint64
 	for _, w := range activeWeights {
@@ -87,7 +87,7 @@ func verifyWeightedVotesParallel(
 		totalStake += w
 	}
 	if totalStake == 0 {
-		return nil
+		return errors.New("cannot verify weighted quorum: zero total active stake")
 	}
 	needed := WeightedQuorumThreshold(totalStake)
 
@@ -154,6 +154,99 @@ func verifyWeightedVotesParallel(
 				if err := VerifyZKVote(unique[idx]); err != nil {
 					errOnce.Do(func() {
 						firstErr = fmt.Errorf("invalid QC vote: %w", err)
+					})
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// VerifySnapshotTipWeightedQC verifies that a snapshot block carries valid ML-DSA-65
+// Commit signatures and that voters belonging to trustedWeights contribute at least
+// ceil(2/3) of total trusted stake. This blocks self-signed snapshot forks (GHSA-3wjx-7q6x-h57r)
+// while allowing honest epoch-rotated blocks co-signed by >= 2/3 of the node's known validators.
+func VerifySnapshotTipWeightedQC(b *ZKBlock, trustedWeights map[pqcrypto.Hash]uint64) error {
+	if b == nil {
+		return errors.New("nil ZKBlock")
+	}
+	if len(trustedWeights) == 0 {
+		return errors.New("cannot verify snapshot quorum: empty trusted validator weights")
+	}
+	var totalTrusted uint64
+	for _, w := range trustedWeights {
+		if totalTrusted+w < totalTrusted {
+			return errors.New("trusted validator stake overflow")
+		}
+		totalTrusted += w
+	}
+	if totalTrusted == 0 {
+		return errors.New("cannot verify snapshot quorum: zero total trusted stake")
+	}
+	if len(b.QuorumCert) == 0 {
+		return errors.New("snapshot tip block missing ML-DSA-65 QuorumCert")
+	}
+
+	needed := WeightedQuorumThreshold(totalTrusted)
+	hd := b.HeaderDigest()
+	seen := make(map[pqcrypto.Hash]struct{}, len(b.QuorumCert))
+	validVotes := make([]*ZKVote, 0, len(b.QuorumCert))
+	var trustedVoted uint64
+	for _, v := range b.QuorumCert {
+		if v == nil || v.Sig == nil {
+			return errors.New("invalid snapshot QC vote: nil vote or signature")
+		}
+		if v.Phase != VotePhaseCommit {
+			return fmt.Errorf("snapshot QC vote phase mismatch: got %d, want %d", v.Phase, VotePhaseCommit)
+		}
+		if v.Height != b.Height || v.Round != b.Round || v.BlockDigest != hd {
+			return errors.New("snapshot QC vote height/round/digest mismatch")
+		}
+		if _, dup := seen[v.VoterID]; dup {
+			continue
+		}
+		seen[v.VoterID] = struct{}{}
+		validVotes = append(validVotes, v)
+		if w := trustedWeights[v.VoterID]; w > 0 {
+			trustedVoted += w
+		}
+	}
+	if trustedVoted < needed {
+		return fmt.Errorf("insufficient trusted ML-DSA-65 quorum on snapshot tip: got %d, need %d (totalTrusted=%d)",
+			trustedVoted, needed, totalTrusted)
+	}
+
+	workers := runtime.NumCPU()
+	if workers <= 1 || len(validVotes) < 4 {
+		for _, v := range validVotes {
+			if err := VerifyZKVote(v); err != nil {
+				return fmt.Errorf("invalid snapshot QC vote: %w", err)
+			}
+		}
+		return nil
+	}
+	if workers > len(validVotes) {
+		workers = len(validVotes)
+	}
+	jobs := make(chan int, len(validVotes))
+	for i := range validVotes {
+		jobs <- i
+	}
+	close(jobs)
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if err := VerifyZKVote(validVotes[idx]); err != nil {
+					errOnce.Do(func() {
+						firstErr = fmt.Errorf("invalid snapshot QC vote: %w", err)
 					})
 				}
 			}

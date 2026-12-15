@@ -17,12 +17,13 @@ import (
 func TestPhase6CrossChainHTLCAtomicSwapRPCAndPersistence(t *testing.T) {
 	dir := t.TempDir()
 	d, err := Start(Config{
-		DataDir:       dir,
-		P2PListen:     "127.0.0.1:0",
-		RPCListen:     "127.0.0.1:0",
-		Validator:     false,
-		BlockInterval: time.Hour,
-		Policy:        monetary.DevnetStreamingPolicy(),
+		DataDir:                 dir,
+		P2PListen:               "127.0.0.1:0",
+		RPCListen:               "127.0.0.1:0",
+		Validator:               false,
+		BlockInterval:           time.Hour,
+		Policy:                  monetary.DevnetStreamingPolicy(),
+		EnableExperimentalSwaps: true,
 	})
 	if err != nil {
 		t.Fatalf("start daemon: %v", err)
@@ -76,6 +77,10 @@ func TestPhase6CrossChainHTLCAtomicSwapRPCAndPersistence(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || createRes.Swap == nil || createRes.Swap.Status != swap.StatusLocked {
 		t.Fatalf("unexpected create response: code=%d err=%s status=%s", resp.StatusCode, createRes.Error, createRes.Status)
 	}
+	if createRes.Swap.Status == "LOCKED" || createRes.Swap.EscrowBacked {
+		t.Fatalf("GHSA-w724-mmcx-95fc regression: unescrowed swap reported Status=%q EscrowBacked=%v",
+			createRes.Swap.Status, createRes.Swap.EscrowBacked)
+	}
 	swapID := createRes.Swap.ID
 
 	// 3. Wrong preimage MUST be rejected by OpSHA256 contracts VM.
@@ -115,6 +120,9 @@ func TestPhase6CrossChainHTLCAtomicSwapRPCAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected claim response: code=%d revealed=%s want=%s gas=%d",
 			claimResp.StatusCode, claimRes.RevealedPreimage, wantPre, claimRes.VMGas)
 	}
+	if claimRes.Status == "swap_claimed" || (claimRes.Swap != nil && claimRes.Swap.Status == "CLAIMED") {
+		t.Fatalf("GHSA-w724-mmcx-95fc regression: unescrowed claim reported misleading status=%q", claimRes.Status)
+	}
 
 	// 5. Create a second swap (QTP -> USDT on Arbitrum) and verify timelock Refund + restart persistence!
 	_, hashLock2, _ := swap.GenerateSecret()
@@ -153,12 +161,13 @@ func TestPhase6CrossChainHTLCAtomicSwapRPCAndPersistence(t *testing.T) {
 	// Restart daemon from disk and confirm both swaps persisted across reboot!
 	d.Stop()
 	d2, err := Start(Config{
-		DataDir:       dir,
-		P2PListen:     "127.0.0.1:0",
-		RPCListen:     "127.0.0.1:0",
-		Validator:     false,
-		BlockInterval: time.Hour,
-		Policy:        monetary.DevnetStreamingPolicy(),
+		DataDir:                 dir,
+		P2PListen:               "127.0.0.1:0",
+		RPCListen:               "127.0.0.1:0",
+		Validator:               false,
+		BlockInterval:           time.Hour,
+		Policy:                  monetary.DevnetStreamingPolicy(),
+		EnableExperimentalSwaps: true,
 	})
 	if err != nil {
 		t.Fatalf("restart daemon: %v", err)
@@ -212,5 +221,48 @@ func TestPhase6CrossChainHTLCAtomicSwapRPCAndPersistence(t *testing.T) {
 	stResp.Body.Close()
 	if int(st["swap_count"].(float64)) != 2 {
 		t.Fatalf("expected swap_count=2 in /api/status, got %v", st["swap_count"])
+	}
+}
+
+func TestExperimentalSwapsDisabledByDefaultAndMainnetRejected(t *testing.T) {
+	// Default Config must return HTTP 501 for mutating unescrowed swap endpoints.
+	dDefault, err := Start(Config{
+		DataDir:       t.TempDir(),
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		BlockInterval: time.Hour,
+		Policy:        monetary.DevnetStreamingPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start default daemon: %v", err)
+	}
+	defer dDefault.Stop()
+
+	// Even if explicitly enabled, MainnetChainID must forcibly disable experimental unescrowed swaps.
+	dMainnet, err := Start(Config{
+		DataDir:                 t.TempDir(),
+		ChainID:                 zkpool.MainnetChainID,
+		P2PListen:               "127.0.0.1:0",
+		RPCListen:               "127.0.0.1:0",
+		BlockInterval:           time.Hour,
+		Policy:                  monetary.MainnetPolicy(),
+		EnableExperimentalSwaps: true,
+	})
+	if err != nil {
+		t.Fatalf("start mainnet daemon: %v", err)
+	}
+	defer dMainnet.Stop()
+
+	for _, base := range []string{"http://" + dDefault.RPCAddr(), "http://" + dMainnet.RPCAddr()} {
+		for _, ep := range []string{"/api/swaps/create", "/api/swaps/claim", "/api/swaps/refund", "/api/swaps/punish"} {
+			resp, err := http.Post(base+ep, "application/json", bytes.NewReader([]byte(`{}`)))
+			if err != nil {
+				t.Fatalf("POST %s%s: %v", base, ep, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNotImplemented {
+				t.Fatalf("expected 501 Not Implemented for %s%s, got %d", base, ep, resp.StatusCode)
+			}
+		}
 	}
 }

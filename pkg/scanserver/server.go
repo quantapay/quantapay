@@ -1068,6 +1068,7 @@ func (s *Server) startHTTP() error {
 		Addr:              s.listenAddr,
 		Handler:           withScanSecurityHeaders(mux),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
 		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -1121,11 +1122,19 @@ func (s *Server) authorizeAdmin(r *http.Request) bool {
 	if s.cfg.APIToken == "" {
 		return s.cfg.AllowPublicRegister
 	}
-	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	return subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.APIToken)) == 1
+	const bearerPrefix = "Bearer "
+	hdr := r.Header.Get("Authorization")
+	if !strings.HasPrefix(hdr, bearerPrefix) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(hdr[len(bearerPrefix):]), []byte(s.cfg.APIToken)) == 1
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeScanJSON(w, r, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	writeScanJSON(w, r, http.StatusOK, s.Status())
 }
 
@@ -1166,6 +1175,10 @@ func (s *Server) handleUnregister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeScanJSON(w, r, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	tok := strings.TrimSpace(r.Header.Get("X-Scan-Token"))
 	var since uint64
 	if raw := strings.TrimSpace(r.URL.Query().Get("since")); raw != "" {
@@ -1192,6 +1205,10 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAccountEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeScanJSON(w, r, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeScanJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
@@ -1236,6 +1253,9 @@ func (s *Server) handleAccountEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 	}()
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")

@@ -109,3 +109,37 @@ func TestPoseidonSBoxInvertibilityAndMerkleTree(t *testing.T) {
 		t.Fatalf("post-bulk Append root mismatch: %s vs %s", bulkRootAfter.Short(), seqRootAfter.Short())
 	}
 }
+
+func TestPoseidonTreePreviewAppendRootMatchesClone(t *testing.T) {
+	base := NewPoseidonTree()
+	for i := 0; i < 17; i++ {
+		base.Append(DigestFromBytes("base.leaf", []byte{byte(i)}))
+	}
+	origSize := base.Size()
+	origRoot := base.Root()
+
+	// Empty preview returns exact current root without mutating tree.
+	if got := base.PreviewAppendRoot(nil); got != origRoot {
+		t.Fatalf("empty PreviewAppendRoot = %s, want %s", got.Short(), origRoot.Short())
+	}
+
+	batch := []Digest{
+		DigestFromBytes("preview.1"),
+		DigestFromBytes("preview.2"),
+		DigestFromBytes("preview.3"),
+		DigestFromBytes("preview.4"),
+		DigestFromBytes("preview.5"),
+	}
+	gotPreview := base.PreviewAppendRoot(batch)
+
+	cloned := base.Clone()
+	for _, d := range batch {
+		cloned.Append(d)
+	}
+	if gotPreview != cloned.Root() {
+		t.Fatalf("PreviewAppendRoot mismatch: got %s, want %s", gotPreview.Short(), cloned.Root().Short())
+	}
+	if base.Size() != origSize || base.Root() != origRoot {
+		t.Fatal("PreviewAppendRoot unexpectedly mutated the original tree")
+	}
+}

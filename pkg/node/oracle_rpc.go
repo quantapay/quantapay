@@ -11,6 +11,7 @@ import (
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/oracle"
 	"pqpay/pkg/qusd"
+	"pqpay/pkg/stark"
 	"pqpay/pkg/swap"
 )
 
@@ -103,7 +104,7 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 	var targetOut float64
 	if raw := strings.TrimSpace(q.Get("amount_qtp")); raw != "" {
 		v, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) {
+		if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) || v > 21_000_000 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid amount_qtp"})
 			return
 		}
@@ -112,7 +113,7 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 	for _, key := range []string{"exact_out", "amount_usd"} {
 		if raw := strings.TrimSpace(q.Get(key)); raw != "" {
 			v, err := strconv.ParseFloat(raw, 64)
-			if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) {
+			if err != nil || !(v > 0) || math.IsNaN(v) || math.IsInf(v, 0) || v > 1e12 {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid " + key})
 				return
 			}
@@ -180,11 +181,20 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 			if ceiled < 1 {
 				ceiled = 1
 			}
+			if math.IsNaN(ceiled) || math.IsInf(ceiled, 0) || ceiled > float64(stark.MaxShieldedValue) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "quoted QTP amount exceeds 56-bit shielded range"})
+				return
+			}
 			qtpAtomic = uint64(ceiled)
 		}
 		estStable = targetOut
 	} else if amountQTP > 0 {
-		qtpAtomic = uint64(math.Round(amountQTP * float64(monetary.AtomicUnitsPerCoin)))
+		scaled := math.Round(amountQTP * float64(monetary.AtomicUnitsPerCoin))
+		if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled > float64(stark.MaxShieldedValue) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount_qtp exceeds 56-bit shielded range"})
+			return
+		}
+		qtpAtomic = uint64(scaled)
 		if effectiveRate > 0 {
 			estStable = amountQTP * effectiveRate
 		}

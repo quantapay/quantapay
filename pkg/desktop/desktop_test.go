@@ -155,4 +155,36 @@ func TestDesktopServerSecurityCSPAndEncryptedVaultPersistence(t *testing.T) {
 	if delResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on vault DELETE, got %d", delResp.StatusCode)
 	}
+
+	// 8. Tor RPC proxy MUST reject path traversal (/api/../secret) and embedded credentials.
+	srv3, err := Start(Config{
+		DataDir:   dataDir,
+		WalletDir: walletDir,
+		TorProxy:  "127.0.0.1:9050",
+		Version:   "v0.22.0-test",
+	})
+	if err != nil {
+		t.Fatalf("start desktop server with tor proxy: %v", err)
+	}
+	defer srv3.Stop()
+	jar3, _ := cookiejar.New(nil)
+	client3 := &http.Client{Jar: jar3}
+	if r3, err := client3.Get(srv3.LaunchURL()); err != nil {
+		t.Fatalf("tor desktop handshake: %v", err)
+	} else {
+		r3.Body.Close()
+	}
+	for _, badTarget := range []string{
+		"http://127.0.0.1:8080/api/../secret",
+		"http://user:pass@127.0.0.1:8080/api/status",
+	} {
+		pxResp, err := client3.Get(srv3.BaseURL() + "/desktop-api/rpc-proxy?target=" + badTarget)
+		if err != nil {
+			t.Fatalf("rpc-proxy test: %v", err)
+		}
+		pxResp.Body.Close()
+		if pxResp.StatusCode != http.StatusForbidden && pxResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("SECURITY FAILURE: rpc-proxy accepted %q with status %d", badTarget, pxResp.StatusCode)
+		}
+	}
 }

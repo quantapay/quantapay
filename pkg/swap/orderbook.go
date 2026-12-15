@@ -24,7 +24,7 @@ const (
 	OfferStatusExpired  = "EXPIRED"
 
 	FillStatusRequested = "REQUESTED"
-	FillStatusLocked    = "SWAP_LOCKED"
+	FillStatusLocked    = "SWAP_INTENT_LINKED"
 	FillStatusCompleted = "COMPLETED"
 
 	MaxOffers           = 512

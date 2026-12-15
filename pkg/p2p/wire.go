@@ -6,10 +6,13 @@ import (
 	"encoding/binary"
 	"encoding/gob"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sync/atomic"
 	"time"
+
+	"pqpay/pkg/zkpool"
 )
 
 const (
@@ -97,6 +100,9 @@ func encodeGobPayload(v any) ([]byte, uint8, error) {
 }
 
 func decodeEnvelopePayload(env *Envelope, dst any) error {
+	if env == nil {
+		return errors.New("nil envelope")
+	}
 	switch env.wireFlags {
 	case wireFlagGob:
 		return gob.NewDecoder(bytes.NewReader(env.Payload)).Decode(dst)
@@ -106,17 +112,29 @@ func decodeEnvelopePayload(env *Envelope, dst any) error {
 			return fmt.Errorf("gunzip binary payload: %w", err)
 		}
 		defer gz.Close()
-		raw, err := io.ReadAll(io.LimitReader(gz, int64(MaxFrameBytes)+1))
+		limit := payloadLimitFor(env.Type)
+		if limit <= 0 || limit > MaxFrameBytes {
+			limit = MaxFrameBytes
+		}
+		raw, err := io.ReadAll(io.LimitReader(gz, int64(limit)+1))
 		if err != nil {
 			return fmt.Errorf("read gunzipped binary payload: %w", err)
 		}
-		if len(raw) > MaxFrameBytes {
-			return fmt.Errorf("gunzipped binary payload exceeds MaxFrameBytes (%d)", MaxFrameBytes)
+		if len(raw) > limit {
+			return fmt.Errorf("gunzipped binary payload exceeds limit (%d)", limit)
 		}
 		return gob.NewDecoder(bytes.NewReader(raw)).Decode(dst)
 	default:
 		return json.Unmarshal(env.Payload, dst)
 	}
+}
+
+func validateZKTxWire(tx *zkpool.ZKTransaction) error {
+	return zkpool.ValidateZKTxBasic(tx)
+}
+
+func validateZKBlockWire(b *zkpool.ZKBlock) error {
+	return zkpool.ValidateZKBlockBasic(b)
 }
 
 func marshalBinaryFrame(msgType MsgType, ttl uint8, flags uint8, payload []byte) ([]byte, error) {

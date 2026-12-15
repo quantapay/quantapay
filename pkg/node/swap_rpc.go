@@ -9,18 +9,42 @@ import (
 	"pqpay/pkg/swap"
 )
 
+func (d *Daemon) requireExperimentalSwaps(w http.ResponseWriter) bool {
+	if d.cfg.EnableExperimentalSwaps {
+		return true
+	}
+	writeJSON(w, http.StatusNotImplemented, map[string]any{
+		"error":         "experimental QTP swap coordination endpoints are disabled by default (no on-chain QTP escrow attached; opt in on non-mainnet nodes with --enable-experimental-swaps)",
+		"escrow_backed": false,
+	})
+	return false
+}
+
 func (d *Daemon) handleListSwaps(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.swaps == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "swap manager unavailable"})
+		return
+	}
 	list := d.swaps.List()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"height": d.pool.Height(),
-		"count":  len(list),
-		"swaps":  list,
+		"height":                    d.pool.Height(),
+		"count":                     len(list),
+		"experimental_swaps_enabled": d.cfg.EnableExperimentalSwaps,
+		"escrow_backed":             false,
+		"swaps":                     list,
 	})
 }
 
 func (d *Daemon) handleCreateSwap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -36,14 +60,19 @@ func (d *Daemon) handleCreateSwap(w http.ResponseWriter, r *http.Request) {
 	}
 	d.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "swap_locked",
-		"swap":   s,
+		"status":        "coordination_recorded_unescrowed",
+		"escrow_backed": false,
+		"warning":       "EXPERIMENTAL COORDINATION ONLY — no on-chain QTP is locked or transferred",
+		"swap":          s,
 	})
 }
 
 func (d *Daemon) handleClaimSwap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -59,7 +88,8 @@ func (d *Daemon) handleClaimSwap(w http.ResponseWriter, r *http.Request) {
 	}
 	d.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":            "swap_claimed",
+		"status":            "preimage_revealed_unescrowed",
+		"escrow_backed":     false,
 		"revealed_preimage": s.RevealedPreimage,
 		"vm_gas":            s.VMGasUsed,
 		"swap":              s,
@@ -69,6 +99,9 @@ func (d *Daemon) handleClaimSwap(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleRefundSwap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -84,7 +117,8 @@ func (d *Daemon) handleRefundSwap(w http.ResponseWriter, r *http.Request) {
 	}
 	d.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                 "swap_refunded",
+		"status":                 "refund_recorded_unescrowed",
+		"escrow_backed":          false,
 		"revealed_refund_secret": s.RevealedRefundSecret,
 		"vm_gas":                 s.VMGasUsed,
 		"swap":                   s,
@@ -94,6 +128,9 @@ func (d *Daemon) handleRefundSwap(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handlePunishSwap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -109,13 +146,22 @@ func (d *Daemon) handlePunishSwap(w http.ResponseWriter, r *http.Request) {
 	}
 	d.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "swap_punished",
-		"vm_gas": s.VMGasUsed,
-		"swap":   s,
+		"status":        "punish_recorded_unescrowed",
+		"escrow_backed": false,
+		"vm_gas":        s.VMGasUsed,
+		"swap":          s,
 	})
 }
 
 func (d *Daemon) handleListSwapOffers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.swaps == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "swap manager unavailable"})
+		return
+	}
 	q := r.URL.Query()
 	asset := strings.TrimSpace(q.Get("asset"))
 	side := strings.TrimSpace(q.Get("side"))

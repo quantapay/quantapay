@@ -23,6 +23,11 @@ const (
 	// RecentFullWitnessWindow keeps raw per-tx STARK proofs in memory for the latest 32 finalized
 	// blocks on non-archive nodes so catching-up P2P peers receive full raw proofs seamlessly.
 	RecentFullWitnessWindow = 32
+
+	// MaxInMemoryBlocks bounds the in-memory ZKBlock ring in ZKPool so multi-week daemon uptime
+	// keeps constant RSS (~10 MB instead of accumulating ~500 MB/day of ML-DSA-65 QCs & Sigs);
+	// older history stays persisted in blocks.wal / snapshot checkpoints and syncs via fast-sync.
+	MaxInMemoryBlocks = 512
 )
 
 // BlockAggStats exposes live Phase 10.3 block-level STARK aggregation, verified-tx cache,

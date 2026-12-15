@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quantapay-vault-4725fa27';
+const CACHE_NAME = 'quantapay-vault-450fb823';
 const APP_SHELL = [
   './',
   './index.html',

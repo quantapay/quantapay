@@ -326,7 +326,7 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if snap.Policy.MinStakeAtomic > 0 {
+	if r.policy.MinStakeAtomic == 0 && snap.Policy.MinStakeAtomic > 0 {
 		pol := snap.Policy
 		if pol.MaxActivationsPerEpoch <= 0 {
 			pol.MaxActivationsPerEpoch = r.policy.MaxActivationsPerEpoch

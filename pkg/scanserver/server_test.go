@@ -88,7 +88,8 @@ func TestScanServer_EndToEndTrustlessSyncSSEAuthAndRestart(t *testing.T) {
 		t.Fatalf("expected scan server SSEConnected=true")
 	}
 
-	// Security check 1: unauthenticated /api/scan/register MUST fail with 401 when APIToken is set.
+	// Security check 1: unauthenticated /api/scan/register MUST fail with 401 when APIToken is set,
+	// including Authorization headers missing the mandatory "Bearer " prefix.
 	regBody, _ := json.Marshal(RegisterRequest{ViewingKey: alice.ExportViewingKey().Encode()})
 	resp, err := http.Post(baseURL+"/api/scan/register", "application/json", bytes.NewReader(regBody))
 	if err != nil {
@@ -97,6 +98,27 @@ func TestScanServer_EndToEndTrustlessSyncSSEAuthAndRestart(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for unauthenticated register, got %d", resp.StatusCode)
+	}
+
+	rawAuthReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/scan/register", bytes.NewReader(regBody))
+	rawAuthReq.Header.Set("Content-Type", "application/json")
+	rawAuthReq.Header.Set("Authorization", adminToken)
+	rawAuthResp, err := http.DefaultClient.Do(rawAuthReq)
+	if err != nil {
+		t.Fatalf("raw auth register call: %v", err)
+	}
+	rawAuthResp.Body.Close()
+	if rawAuthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when Bearer prefix is omitted, got %d", rawAuthResp.StatusCode)
+	}
+
+	postNotesResp, err := http.Post(baseURL+"/api/scan/notes", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST notes call: %v", err)
+	}
+	postNotesResp.Body.Close()
+	if postNotesResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on POST /api/scan/notes, got %d", postNotesResp.StatusCode)
 	}
 
 	// Register Alice & Bob read-only qtpvk1... keys with admin Bearer token.

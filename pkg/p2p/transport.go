@@ -27,6 +27,7 @@ import (
 	"pqpay/pkg/consensus"
 	"pqpay/pkg/ledger"
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/stark"
 	"pqpay/pkg/zkpool"
 )
 
@@ -174,13 +175,20 @@ func (p *peerConn) send(env *Envelope) error {
 }
 
 func readEnvelope(r io.Reader) (*Envelope, error) {
+	return readEnvelopeMax(r, MaxFrameBytes)
+}
+
+func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
+	if maxBytes <= 0 || maxBytes > MaxFrameBytes {
+		maxBytes = MaxFrameBytes
+	}
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
 	n := binary.BigEndian.Uint32(hdr[:])
-	if n == 0 || n > MaxFrameBytes {
-		return nil, fmt.Errorf("invalid frame length: %d", n)
+	if n == 0 || int(n) > maxBytes {
+		return nil, fmt.Errorf("invalid frame length: %d (max %d)", n, maxBytes)
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {
@@ -228,6 +236,7 @@ type Node struct {
 	seenVotes        map[pqcrypto.Hash]struct{}
 	seenQCs          map[pqcrypto.Hash]struct{}
 	seenStateOps     map[pqcrypto.Hash]struct{}
+	pendingSyncReq   map[pqcrypto.Hash]time.Time
 	stemPeerID    pqcrypto.Hash
 	stemProbPct   int // 0..100 probability of continuing stem phase
 	socks5Proxy       string
@@ -292,6 +301,7 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		seenVotes:        make(map[pqcrypto.Hash]struct{}),
 		seenQCs:          make(map[pqcrypto.Hash]struct{}),
 		seenStateOps:     make(map[pqcrypto.Hash]struct{}),
+		pendingSyncReq:   make(map[pqcrypto.Hash]time.Time),
 		stemProbPct:       75,
 		keepaliveInterval: DefaultKeepaliveInterval,
 		idleReadTimeout:   DefaultIdleReadTimeout,
@@ -508,7 +518,7 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	}()
 
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	env, err := readEnvelope(conn)
+	env, err := readEnvelopeMax(conn, MaxPeerAuthPayloadBytes)
 	sendErr := <-sendErrCh
 	if err != nil {
 		_ = conn.Close()
@@ -527,6 +537,10 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	if err := json.Unmarshal(env.Payload, &remoteAuth); err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("decode peer auth: %w", err)
+	}
+	if len(remoteAuth.ChainID) > 64 {
+		_ = conn.Close()
+		return errors.New("peer auth chain_id exceeds max length")
 	}
 	if remoteAuth.PeerID == n.peerID {
 		_ = conn.Close()
@@ -723,6 +737,7 @@ func (n *Node) readLoop(pc *peerConn) {
 				delete(n.peersByValidator, pc.validatorID)
 			}
 		}
+		delete(n.pendingSyncReq, pc.id)
 		n.mu.Unlock()
 		_ = pc.conn.Close()
 		n.notePeerDisconnectedSnapshot(pc.id)
@@ -757,7 +772,15 @@ func (n *Node) readLoop(pc *peerConn) {
 		if dropFn := n.chaosDrop.Load(); dropFn != nil && (*dropFn)(pc.validatorID, env.Type) {
 			continue
 		}
-		n.handleEnvelope(pc.id, env)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[p2p] RECOVERED panic handling frame from peer %s (type=%d): %v", pc.id.Short(), env.Type, r)
+					n.recordPeerMisbehavior(pc.id, StrikeInvalidFrame, "peer frame caused panic", true)
+				}
+			}()
+			n.handleEnvelope(pc.id, env)
+		}()
 	}
 }
 
@@ -839,6 +862,20 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKTxStem payload", false)
 			return
 		}
+		if len(tx.Nullifiers) > stark.MaxShieldedSpends ||
+			len(tx.AnchorRoots) > stark.MaxShieldedSpends ||
+			len(tx.OutCommitments) > stark.MaxShieldedOutputs ||
+			len(tx.EncryptedNotes) > stark.MaxShieldedOutputs ||
+			tx.Fee > stark.MaxShieldedValue {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "MsgZKTxStem exceeds shielded spend/output/fee limits", true)
+			return
+		}
+		if n.handlers.ValidateZKTx == nil {
+			if err := validateZKTxWire(&tx); err != nil {
+				n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKTxStem bounds: "+err.Error(), false)
+				return
+			}
+		}
 		txID := pqcrypto.Hash(tx.SigHash())
 		alreadyStem, alreadyFluffed := n.peekTxSeen(txID)
 		if alreadyFluffed {
@@ -882,6 +919,20 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKTxFluff payload", false)
 			return
 		}
+		if len(tx.Nullifiers) > stark.MaxShieldedSpends ||
+			len(tx.AnchorRoots) > stark.MaxShieldedSpends ||
+			len(tx.OutCommitments) > stark.MaxShieldedOutputs ||
+			len(tx.EncryptedNotes) > stark.MaxShieldedOutputs ||
+			tx.Fee > stark.MaxShieldedValue {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "MsgZKTxFluff exceeds shielded spend/output/fee limits", true)
+			return
+		}
+		if n.handlers.ValidateZKTx == nil {
+			if err := validateZKTxWire(&tx); err != nil {
+				n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKTxFluff bounds: "+err.Error(), false)
+				return
+			}
+		}
 		txID := pqcrypto.Hash(tx.SigHash())
 		alreadyStem, alreadyFluffed := n.peekTxSeen(txID)
 		if alreadyFluffed {
@@ -908,6 +959,11 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 	case MsgZKBlock:
 		var b zkpool.ZKBlock
 		if err := decodeEnvelopePayload(env, &b); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKBlock payload", false)
+			return
+		}
+		if err := validateZKBlockWire(&b); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKBlock: "+err.Error(), false)
 			return
 		}
 		if !n.markBlockSeen(b.HeaderDigest()) {
@@ -993,23 +1049,44 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		n.handleSnapshotChunk(from, env.Payload)
 
 	case MsgZKSyncResp:
+		if !n.consumeSyncReq(from) {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "unsolicited MsgZKSyncResp", false)
+			return
+		}
 		var resp ZKSyncResponse
 		if err := decodeEnvelopePayload(env, &resp); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKSyncResp payload", false)
+			return
+		}
+		if len(resp.Blocks) > MaxSyncBatchBlocks {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "MsgZKSyncResp exceeds MaxSyncBatchBlocks", false)
+			return
+		}
+		if resp.Snapshot != nil && len(resp.Snapshot.RecentBlocks) > zkpool.MaxInMemoryBlocks {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "MsgZKSyncResp snapshot RecentBlocks exceeds limit", false)
 			return
 		}
 		if resp.Snapshot != nil && n.handlers.OnZKSyncSnapshot != nil {
-			for _, b := range resp.Snapshot.RecentBlocks {
-				if b != nil {
-					n.markBlockSeen(b.HeaderDigest())
+			for i, b := range resp.Snapshot.RecentBlocks {
+				if err := validateZKBlockWire(b); err != nil {
+					n.recordPeerMisbehavior(from, StrikeInvalidFrame, fmt.Sprintf("invalid sync snapshot block %d: %v", i, err), false)
+					return
 				}
+			}
+			for _, b := range resp.Snapshot.RecentBlocks {
+				n.markBlockSeen(b.HeaderDigest())
 			}
 			n.handlers.OnZKSyncSnapshot(resp.Snapshot)
 			return
 		}
-		for _, b := range resp.Blocks {
-			if b != nil {
-				n.markBlockSeen(b.HeaderDigest())
+		for i, b := range resp.Blocks {
+			if err := validateZKBlockWire(b); err != nil {
+				n.recordPeerMisbehavior(from, StrikeInvalidFrame, fmt.Sprintf("invalid sync block %d: %v", i, err), false)
+				return
 			}
+		}
+		for _, b := range resp.Blocks {
+			n.markBlockSeen(b.HeaderDigest())
 		}
 		if n.handlers.OnZKSyncBatch != nil {
 			n.handlers.OnZKSyncBatch(resp.Blocks, resp.HasMore)
@@ -1019,14 +1096,17 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			return
 		}
 		for _, b := range resp.Blocks {
-			if b != nil {
-				n.handlers.OnZKBlock(b)
-			}
+			n.handlers.OnZKBlock(b)
 		}
 
 	case MsgZKBlockProposal:
 		var b zkpool.ZKBlock
 		if err := decodeEnvelopePayload(env, &b); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKBlockProposal payload", false)
+			return
+		}
+		if err := validateZKBlockWire(&b); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKBlockProposal: "+err.Error(), false)
 			return
 		}
 		n.compact.putFull(&b)
@@ -1066,6 +1146,14 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 	case MsgZKBlockVote:
 		var v zkpool.ZKVote
 		if err := decodeEnvelopePayload(env, &v); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKBlockVote payload", false)
+			return
+		}
+		if n.peekVoteSeen(v.VoteDigest()) {
+			return
+		}
+		if v.Sig == nil || zkpool.VerifyZKVote(&v) != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or unsigned MsgZKBlockVote", true)
 			return
 		}
 		if n.handlers.OnZKVote != nil {
@@ -1082,6 +1170,10 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKVoteDirect payload", false)
 			return
 		}
+		if v.Sig == nil || zkpool.VerifyZKVote(&v) != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or unsigned MsgZKVoteDirect", true)
+			return
+		}
 		if n.handlers.OnZKVote != nil {
 			n.handlers.OnZKVote(&v)
 		}
@@ -1094,6 +1186,16 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		if err := decodeEnvelopePayload(env, &qc); err != nil {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKQuorumCert payload", false)
 			return
+		}
+		if len(qc.Votes) == 0 || len(qc.Votes) > MaxQCVotesPerCert {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "MsgZKQuorumCert vote count out of bounds", false)
+			return
+		}
+		for _, qv := range qc.Votes {
+			if qv == nil || qv.Sig == nil {
+				n.recordPeerMisbehavior(from, StrikeInvalidFrame, "MsgZKQuorumCert contains nil or unsigned vote", false)
+				return
+			}
 		}
 		valid, relay := true, true
 		if n.handlers.OnZKQuorumCert != nil {
@@ -1148,6 +1250,9 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 
 // SubmitZKTxDandelion originates a Phase 2 ZK-STARK transaction via Dandelion++ stem routing.
 func (n *Node) SubmitZKTxDandelion(tx *zkpool.ZKTransaction) error {
+	if tx == nil {
+		return errors.New("nil transaction")
+	}
 	n.recordStem(pqcrypto.Hash(tx.SigHash()))
 	if stem := n.pickStemPeer(pqcrypto.Hash{}); stem != nil {
 		return stem.sendTyped(MsgZKTxStem, DefaultStemTTL, tx, &n.wire)
@@ -1158,6 +1263,9 @@ func (n *Node) SubmitZKTxDandelion(tx *zkpool.ZKTransaction) error {
 // BroadcastZKBlock gossips a finalized Phase 2 ZKBlock to all connected peers,
 // using BIP-152 Compact Blocks + binary framing for upgraded peers and JSON fallback for legacy peers.
 func (n *Node) BroadcastZKBlock(b *zkpool.ZKBlock) error {
+	if b == nil {
+		return errors.New("nil block")
+	}
 	n.markBlockSeen(b.HeaderDigest())
 	n.broadcastBlockAdaptive(pqcrypto.Hash{}, b, false)
 	return nil
@@ -1166,6 +1274,9 @@ func (n *Node) BroadcastZKBlock(b *zkpool.ZKBlock) error {
 // BroadcastZKProposal gossips a candidate ZKBlock proposal to peers for ML-DSA-65 BFT voting,
 // using Compact Blocks + binary framing whenever transactions are already in peers' mempools.
 func (n *Node) BroadcastZKProposal(b *zkpool.ZKBlock) error {
+	if b == nil {
+		return errors.New("nil block proposal")
+	}
 	n.markProposalSeen(b.HeaderDigest())
 	n.broadcastBlockAdaptive(pqcrypto.Hash{}, b, true)
 	return nil
@@ -1173,6 +1284,9 @@ func (n *Node) BroadcastZKProposal(b *zkpool.ZKBlock) error {
 
 // BroadcastZKVote gossips an ML-DSA-65 validator finality vote to all connected peers.
 func (n *Node) BroadcastZKVote(v *zkpool.ZKVote) error {
+	if v == nil {
+		return errors.New("nil vote")
+	}
 	n.markVoteSeen(v.VoteDigest())
 	n.broadcastTypedExcept(pqcrypto.Hash{}, MsgZKBlockVote, 0, v)
 	return nil
@@ -1343,6 +1457,19 @@ func (n *Node) RequestZKSync(afterHeight uint64) error {
 	if n.snapshotSyncBusy() {
 		return nil
 	}
+	now := time.Now()
+	exp := now.Add(60 * time.Second)
+	n.mu.Lock()
+	for id, t := range n.pendingSyncReq {
+		if now.After(t) {
+			delete(n.pendingSyncReq, id)
+		}
+	}
+	for id := range n.peers {
+		n.pendingSyncReq[id] = exp
+	}
+	n.mu.Unlock()
+
 	resumeID, have := n.incompleteSnapshotResumeInfo()
 	var legacyHave []uint32
 	if len(have) > 0 && len(have) <= 64 {
@@ -1355,6 +1482,17 @@ func (n *Node) RequestZKSync(afterHeight uint64) error {
 		HaveChunksBitmap: encodeChunkBitmap(have),
 	})
 	return nil
+}
+
+func (n *Node) consumeSyncReq(from pqcrypto.Hash) bool {
+	now := time.Now()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	exp, ok := n.pendingSyncReq[from]
+	if ok {
+		delete(n.pendingSyncReq, from)
+	}
+	return ok && now.Before(exp)
 }
 
 // PeerAddrs returns currently connected peer network addresses.
@@ -1595,6 +1733,13 @@ func (n *Node) markProposalSeen(id pqcrypto.Hash) bool {
 	}
 	n.seenProposals[id] = struct{}{}
 	return true
+}
+
+func (n *Node) peekVoteSeen(id pqcrypto.Hash) bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	_, ok := n.seenVotes[id]
+	return ok
 }
 
 func (n *Node) markVoteSeen(id pqcrypto.Hash) bool {

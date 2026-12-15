@@ -117,6 +117,17 @@ func (p *ZKPool) verifyWeakSubjectivitySnapshotLocked(snap *PoolSnapshot) error 
 	if snap == nil || len(p.wsCheckpoints) == 0 {
 		return nil
 	}
+	for i, b := range snap.RecentBlocks {
+		if b == nil {
+			return fmt.Errorf("weak subjectivity violation: nil block at index %d", i)
+		}
+		if i > 0 {
+			prev := snap.RecentBlocks[i-1]
+			if b.Height != prev.Height+1 || b.ParentRoot != prev.NewRoot {
+				return fmt.Errorf("weak subjectivity violation: non-contiguous block #%d in snapshot", b.Height)
+			}
+		}
+	}
 	for h, want := range p.wsCheckpoints {
 		if snap.Height < h {
 			return fmt.Errorf("weak subjectivity violation: remote snapshot height #%d is below pinned checkpoint #%d (possible Long-Range Attack)",
@@ -126,10 +137,21 @@ func (p *ZKPool) verifyWeakSubjectivitySnapshotLocked(snap *PoolSnapshot) error 
 			return fmt.Errorf("weak subjectivity violation: remote snapshot root %s != pinned checkpoint %s at height #%d",
 				snap.StateRoot.Short(), want.Short(), h)
 		}
-		for _, b := range snap.RecentBlocks {
-			if b != nil && b.Height == h && b.NewRoot != want {
-				return fmt.Errorf("weak subjectivity violation: remote snapshot block #%d root %s != pinned checkpoint %s",
-					h, b.NewRoot.Short(), want.Short())
+		if snap.Height > h {
+			found := false
+			for _, b := range snap.RecentBlocks {
+				if b != nil && b.Height == h {
+					found = true
+					if b.NewRoot != want {
+						return fmt.Errorf("weak subjectivity violation: remote snapshot block #%d root %s != pinned checkpoint %s",
+							h, b.NewRoot.Short(), want.Short())
+					}
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("weak subjectivity violation: remote snapshot height #%d exceeds pinned checkpoint #%d without proving checkpoint block in RecentBlocks",
+					snap.Height, h)
 			}
 		}
 	}

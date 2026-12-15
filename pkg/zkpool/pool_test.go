@@ -223,8 +223,131 @@ func TestRestoreFromLegacyDepth16SnapshotMigratesToDepth32(t *testing.T) {
 		t.Fatalf("SignMessage: %v", err)
 	}
 	tipCopy.ProposerSig = sig
+	vVote, err := SignZKVote(proposer, tipCopy.Height, tipCopy.Round, hd)
+	if err != nil {
+		t.Fatalf("SignZKVote: %v", err)
+	}
+	tipCopy.QuorumCert = []*ZKVote{vVote}
 	badRemote.RecentBlocks = []*ZKBlock{&tipCopy}
-	if err := remotePool.ReplaceFromSnapshot(&badRemote); err == nil {
+	trusted := map[pqcrypto.Hash]uint64{vVote.VoterID: 1}
+	if err := remotePool.ReplaceFromSnapshot(&badRemote, trusted); err == nil {
 		t.Fatalf("SECURITY FAILURE: ReplaceFromSnapshot accepted remote legacy depth-16 snapshot!")
+	}
+}
+
+func TestSecurityGatingEmptyWeightsNilTxAndModPCaps(t *testing.T) {
+	pol := monetary.DevnetFullEconomicsPolicy()
+	prop, _ := pqcrypto.GenerateIdentity()
+	propW := NewZKWallet(prop)
+	pool := NewZKPool(pol, nil)
+	b1, err := pool.ProduceBlock(prop, propW.Address(), nil)
+	if err != nil {
+		t.Fatalf("ProduceBlock 1: %v", err)
+	}
+	b2, err := pool.ProduceBlock(prop, propW.Address(), nil)
+	if err != nil {
+		t.Fatalf("ProduceBlock 2: %v", err)
+	}
+
+	// 1. GHSA-8w74-9p2w-735x: ZKPool must reject 256-output, 65-spend, and >=2^56-fee txs before STARK decode.
+	if err := pool.VerifyZKTransaction(&ZKTransaction{
+		Version:        2,
+		AnchorRoots:    []stark.Digest{b1.NewRoot},
+		Nullifiers:     []stark.Digest{stark.DigestFromBytes("nf.wrap")},
+		OutCommitments: make([]stark.Digest, 256),
+		EncryptedNotes: make([]*pqcrypto.EncryptedNote, 256),
+		ProofBytes:     []byte{1},
+	}); err == nil {
+		t.Fatal("expected 256-output ZKTransaction to be rejected")
+	}
+	if err := pool.VerifyZKTransaction(&ZKTransaction{
+		Version:        2,
+		AnchorRoots:    make([]stark.Digest, stark.MaxShieldedSpends+1),
+		Nullifiers:     make([]stark.Digest, stark.MaxShieldedSpends+1),
+		OutCommitments: []stark.Digest{b1.NewRoot},
+		EncryptedNotes: []*pqcrypto.EncryptedNote{{}},
+		ProofBytes:     []byte{1},
+	}); err == nil {
+		t.Fatal("expected >MaxShieldedSpends ZKTransaction to be rejected")
+	}
+	if err := pool.VerifyZKTransaction(&ZKTransaction{
+		Version:        2,
+		AnchorRoots:    []stark.Digest{b1.NewRoot},
+		Nullifiers:     []stark.Digest{stark.DigestFromBytes("nf.fee")},
+		OutCommitments: []stark.Digest{b1.NewRoot},
+		EncryptedNotes: []*pqcrypto.EncryptedNote{{}},
+		Fee:            stark.MaxShieldedValue + 1,
+		ProofBytes:     []byte{1},
+	}); err == nil {
+		t.Fatal("expected >=2^56 fee ZKTransaction to be rejected")
+	}
+
+	// 2. GHSA-96xr-cr7f-4mj7: HeaderDigest / ApplyReplicatedBlock must never panic on nil tx entries.
+	nilTxBlk := &ZKBlock{
+		Height:         3,
+		ParentRoot:     b2.NewRoot,
+		NewRoot:        b2.NewRoot,
+		ProposerPKHash: prop.SpendPKHash,
+		Txs:            []*ZKTransaction{nil},
+	}
+	_ = nilTxBlk.HeaderDigest()
+	if err := ValidateZKBlockBasic(nilTxBlk); err == nil {
+		t.Fatal("expected ValidateZKBlockBasic to reject nil tx")
+	}
+	if err := pool.ApplyReplicatedBlock(nilTxBlk); err == nil {
+		t.Fatal("expected ApplyReplicatedBlock to reject nil tx")
+	}
+
+	// 3. GHSA-366f-2wcp-278v: Empty activeWeights or zero totalStake MUST fail QC verification.
+	if err := VerifyWeightedQuorumCert(b2, nil); err == nil {
+		t.Fatal("expected VerifyWeightedQuorumCert to fail on empty activeWeights")
+	}
+	if err := VerifyWeightedQuorumCert(b2, map[pqcrypto.Hash]uint64{prop.SpendPKHash: 0}); err == nil {
+		t.Fatal("expected VerifyWeightedQuorumCert to fail on zero totalStake")
+	}
+	if err := VerifyQuorumCert(b2, nil, 0); err == nil {
+		t.Fatal("expected VerifyQuorumCert to fail on empty activeSet / zero quorum")
+	}
+
+	// 4. GHSA-3wjx-7q6x-h57r: Self-signed snapshot without trusted QC & truncated checkpoint history must be rejected.
+	snap := pool.Snapshot()
+	vote2, _ := SignZKVote(prop, b2.Height, b2.Round, b2.HeaderDigest())
+	trusted := map[pqcrypto.Hash]uint64{vote2.VoterID: 100}
+
+	selfOnlyPool := NewZKPool(pol, nil)
+	if err := selfOnlyPool.ReplaceFromSnapshot(snap, trusted); err == nil {
+		t.Fatal("expected ReplaceFromSnapshot to reject snapshot tip without QuorumCert")
+	}
+
+	// With valid QC on b2, checkpoint at height #1 missing from RecentBlocks (only [b2]) MUST fail!
+	b2.QuorumCert = []*ZKVote{vote2}
+	snapOnlyTip := pool.Snapshot()
+	snapOnlyTip.RecentBlocks = []*ZKBlock{b2}
+	wsPool := NewZKPool(pol, nil)
+	if err := wsPool.AddWeakSubjectivityCheckpoint(1, b1.NewRoot); err != nil {
+		t.Fatalf("AddWeakSubjectivityCheckpoint: %v", err)
+	}
+	if err := wsPool.ReplaceFromSnapshot(snapOnlyTip, trusted); err == nil {
+		t.Fatal("expected ReplaceFromSnapshot to reject snapshot skipping pinned checkpoint height #1 in RecentBlocks")
+	}
+}
+
+func TestInMemoryBlocksBounded(t *testing.T) {
+	pol := monetary.DevnetFullEconomicsPolicy()
+	prop, _ := pqcrypto.GenerateIdentity()
+	propAddr := NewZKWallet(prop).Address()
+	pool := NewZKPool(pol, nil)
+	total := MaxInMemoryBlocks + 25
+	for i := 0; i < total; i++ {
+		if _, err := pool.ProduceBlock(prop, propAddr, nil); err != nil {
+			t.Fatalf("ProduceBlock %d: %v", i+1, err)
+		}
+	}
+	retained := pool.BlocksSince(0)
+	if len(retained) > MaxInMemoryBlocks {
+		t.Fatalf("in-memory blocks leaked past cap: got %d, want <= %d", len(retained), MaxInMemoryBlocks)
+	}
+	if pool.Height() != uint64(total) {
+		t.Fatalf("height = %d, want %d", pool.Height(), total)
 	}
 }

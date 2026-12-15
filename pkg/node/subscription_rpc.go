@@ -80,6 +80,10 @@ func (d *Daemon) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
 		return
 	}
+	if d.subscriptions == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "subscription manager unavailable"})
+		return
+	}
 	q := r.URL.Query()
 	height := d.pool.Height()
 	twap, stale := d.oracleTWAPSnapshot()

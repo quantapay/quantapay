@@ -271,9 +271,21 @@ func TestStateSnapshotFastSyncAfterPrunedHistory(t *testing.T) {
 	dir2 := t.TempDir()
 	founder, _ := zkpool.GenerateZKWallet()
 
+	st1, err := storage.Open(dir1)
+	if err != nil {
+		t.Fatalf("storage.Open dir1: %v", err)
+	}
+	id1, _, err := st1.LoadOrCreateIdentity()
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity dir1: %v", err)
+	}
+	trustedVal := []string{consensus.ValidatorID(id1).Hex()}
+	_ = st1.Close()
+
 	n1, err := Start(Config{
 		DataDir:     dir1,
 		P2PListen:   "127.0.0.1:0",
+		Validators:  trustedVal,
 		FounderAddr: founder.Address().Encode(),
 		Policy:      monetary.DevnetFullEconomicsPolicy(),
 	})
@@ -293,6 +305,7 @@ func TestStateSnapshotFastSyncAfterPrunedHistory(t *testing.T) {
 	n1Rebooted, err := Start(Config{
 		DataDir:     dir1,
 		P2PListen:   "127.0.0.1:0",
+		Validators:  trustedVal,
 		FounderAddr: founder.Address().Encode(),
 		Policy:      monetary.DevnetFullEconomicsPolicy(),
 	})
@@ -301,11 +314,12 @@ func TestStateSnapshotFastSyncAfterPrunedHistory(t *testing.T) {
 	}
 	defer n1Rebooted.Stop()
 
-	// Fresh Node 2 joins at height 0 -> must fast-sync verified snapshot to height 70!
+	// Fresh Node 2 joins at height 0 -> must fast-sync QC-verified snapshot to height 70!
 	n2, err := Start(Config{
 		DataDir:     dir2,
 		P2PListen:   "127.0.0.1:0",
 		Peers:       []string{n1Rebooted.P2PAddr()},
+		Validators:  trustedVal,
 		FounderAddr: founder.Address().Encode(),
 		Policy:      monetary.DevnetFullEconomicsPolicy(),
 	})

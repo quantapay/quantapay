@@ -14,6 +14,12 @@ const (
 	// MaxShieldedValue = 2^56 - 1 (~720 million PQP in atomic units, >34x the 21M cap).
 	MaxShieldedValue uint64 = (1 << MaxShieldedValueBits) - 1
 
+	// MaxShieldedSpends and MaxShieldedOutputs cap spends/outputs per transaction proof so that
+	// sum(inputs) <= 64*(2^56-1) < 2^62 << ModP and sum(outputs)+TotalFee <= 65*(2^56-1) < 2^63 << ModP,
+	// mathematically preventing Goldilocks ModP wraparound inflation across all valid STARKs.
+	MaxShieldedSpends  = 64
+	MaxShieldedOutputs = 64
+
 	// Row geometry per spend & output gadget (aligned to clean 32-row Poseidon blocks,
 	// parameterized dynamically by ZKTreeDepth = 32):
 	// Spend gadget:
@@ -103,8 +109,14 @@ func NewShieldedAIR(pub ShieldedPublicInputs) (*ShieldedAIR, error) {
 	if len(pub.AnchorRoots) == 0 || len(pub.AnchorRoots) != len(pub.Nullifiers) {
 		return nil, errors.New("spends must be non-empty with matching anchor roots and nullifiers")
 	}
+	if len(pub.AnchorRoots) > MaxShieldedSpends {
+		return nil, fmt.Errorf("spend count %d exceeds MaxShieldedSpends (%d)", len(pub.AnchorRoots), MaxShieldedSpends)
+	}
 	if len(pub.OutCommitments) == 0 {
 		return nil, errors.New("outputs must be non-empty")
+	}
+	if len(pub.OutCommitments) > MaxShieldedOutputs {
+		return nil, fmt.Errorf("output count %d exceeds MaxShieldedOutputs (%d)", len(pub.OutCommitments), MaxShieldedOutputs)
 	}
 	if pub.TotalFee > MaxShieldedValue {
 		return nil, errors.New("fee exceeds 56-bit range bound")
@@ -587,6 +599,12 @@ func ProveShielded(
 ) (*ShieldedProof, error) {
 	if len(spends) == 0 || len(outputs) == 0 {
 		return nil, errors.New("spends and outputs must be non-empty")
+	}
+	if len(spends) > MaxShieldedSpends {
+		return nil, fmt.Errorf("spend count %d exceeds MaxShieldedSpends (%d)", len(spends), MaxShieldedSpends)
+	}
+	if len(outputs) > MaxShieldedOutputs {
+		return nil, fmt.Errorf("output count %d exceeds MaxShieldedOutputs (%d)", len(outputs), MaxShieldedOutputs)
 	}
 	if totalFee > MaxShieldedValue {
 		return nil, errors.New("totalFee exceeds 56-bit range bound")

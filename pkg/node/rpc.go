@@ -107,6 +107,7 @@ func (d *Daemon) startRPC() error {
 		Addr:              ln.Addr().String(),
 		Handler:           withSecurityHeaders(d.rpcLimiter.Middleware(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
 		if err := d.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -144,8 +145,9 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 func (d *Daemon) requireBearer(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if d.cfg.APIToken != "" {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(d.cfg.APIToken)) != 1 {
+			const bearerPrefix = "Bearer "
+			hdr := r.Header.Get("Authorization")
+			if !strings.HasPrefix(hdr, bearerPrefix) || subtle.ConstantTimeCompare([]byte(hdr[len(bearerPrefix):]), []byte(d.cfg.APIToken)) != 1 {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing Bearer API token"})
 				return
 			}
@@ -185,6 +187,10 @@ func (d *Daemon) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	rt := d.host.ActiveRuntime()
 	curves := d.net.NegotiatedCurves()
 	curveName := "PQ-TLS-1.3 (waiting for peers)"
@@ -305,6 +311,10 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	blocks := d.pool.RecentBlocks(20)
 	type blockDTO struct {
 		Height             uint64 `json:"height"`
@@ -322,6 +332,9 @@ func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]blockDTO, 0, len(blocks))
 	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
 		witRoot := ""
 		if !b.WitnessRoot.IsZero() {
 			witRoot = b.WitnessRoot.Short()
@@ -346,6 +359,10 @@ func (d *Daemon) handleBlocks(w http.ResponseWriter, r *http.Request) {
 
 // handleOutputs serves paginated public encrypted shielded outputs for standalone cold wallets.
 func (d *Daemon) handleOutputs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	var since uint64
 	if s := r.URL.Query().Get("since"); s != "" {
 		v, err := strconv.ParseUint(s, 10, 64)
@@ -455,6 +472,14 @@ func (d *Daemon) handleSubmitRawTx(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleWallet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.wallet == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "wallet unavailable"})
+		return
+	}
 	_, _ = d.wallet.Scan(d.pool)
 	notes := d.wallet.UnspentNotes()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -479,6 +504,11 @@ func (d *Daemon) handleNewWallet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleSendTx(w http.ResponseWriter, r *http.Request) {
+	if d.wallet == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "wallet unavailable"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
 		To        string  `json:"to"`
 		AmountQTP float64 `json:"amount_qtp"`
@@ -493,11 +523,20 @@ func (d *Daemon) handleSendTx(w http.ResponseWriter, r *http.Request) {
 	if amt <= 0 {
 		amt = req.AmountPQP
 	}
-	if amt <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount_qtp must be > 0"})
+	if math.IsNaN(amt) || math.IsInf(amt, 0) || amt <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount_qtp must be a finite positive number"})
 		return
 	}
-	atomic := uint64(math.Round(amt * float64(monetary.AtomicUnitsPerCoin)))
+	scaled := math.Round(amt * float64(monetary.AtomicUnitsPerCoin))
+	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled < 1 || scaled > float64(stark.MaxShieldedValue) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount_qtp out of 56-bit shielded value range"})
+		return
+	}
+	if len(req.Memo) > pqcrypto.MaxMemoSize {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("memo exceeds max %d bytes", pqcrypto.MaxMemoSize)})
+		return
+	}
+	atomic := uint64(scaled)
 	tx, proveDur, err := d.SendPrivatePayment(req.To, atomic, []byte(req.Memo))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -516,6 +555,10 @@ func (d *Daemon) handleSendTx(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleProposals(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	type propDTO struct {
 		ID               uint64 `json:"id"`
 		Title            string `json:"title"`
@@ -530,8 +573,14 @@ func (d *Daemon) handleProposals(w http.ResponseWriter, r *http.Request) {
 	out := make([]propDTO, 0)
 	for id := uint64(1); id <= 100; id++ {
 		p, ok := d.gov.GetProposal(id)
-		if !ok {
+		if !ok || p == nil {
 			break
+		}
+		var targetVer uint32
+		var targetFee uint64
+		if p.Bundle != nil {
+			targetVer = p.Bundle.Version
+			targetFee = p.Bundle.MinTxFee
 		}
 		out = append(out, propDTO{
 			ID:               p.ID,
@@ -541,14 +590,15 @@ func (d *Daemon) handleProposals(w http.ResponseWriter, r *http.Request) {
 			NoWeight:         p.NoWeight,
 			EndHeight:        p.EndHeight,
 			ActivationHeight: p.ActivationHeight,
-			TargetVersion:    p.Bundle.Version,
-			TargetMinFee:     p.Bundle.MinTxFee,
+			TargetVersion:    targetVer,
+			TargetMinFee:     targetFee,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"proposals": out})
 }
 
 func (d *Daemon) handlePropose(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
 		Title        string `json:"title"`
 		NewMinFee    uint64 `json:"new_min_fee"`
@@ -557,6 +607,10 @@ func (d *Daemon) handlePropose(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	if len(strings.TrimSpace(req.Title)) > 256 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "proposal title exceeds max 256 bytes"})
 		return
 	}
 	next := d.host.ActiveRuntime()
@@ -586,6 +640,7 @@ func (d *Daemon) handlePropose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleVote(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var req struct {
 		ProposalID uint64 `json:"proposal_id"`
 		Choice     string `json:"choice"` // "yes", "no", "abstain"
@@ -614,6 +669,7 @@ func (d *Daemon) handleVote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleTally(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var req struct {
 		ProposalID uint64 `json:"proposal_id"`
 	}
@@ -626,7 +682,11 @@ func (d *Daemon) handleTally(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	p, _ := d.gov.GetProposal(req.ProposalID)
+	p, ok := d.gov.GetProposal(req.ProposalID)
+	if !ok || p == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "proposal not found"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"proposal_id":       p.ID,
 		"status":            st.String(),

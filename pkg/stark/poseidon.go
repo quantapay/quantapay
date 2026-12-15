@@ -445,3 +445,49 @@ func (t *PoseidonTree) Clone() *PoseidonTree {
 	}
 	return cp
 }
+
+// PreviewAppendRoot computes the exact Poseidon Merkle root after appending commitments
+// using a tiny transient overlay instead of cloning the full Depth-32 tree.
+func (t *PoseidonTree) PreviewAppendRoot(commitments []Digest) Digest {
+	if len(commitments) == 0 {
+		return t.Root()
+	}
+	var overlay [ZKTreeDepth + 1]map[uint64]Digest
+	getNode := func(level int, index uint64) Digest {
+		if m := overlay[level]; m != nil {
+			if h, ok := m[index]; ok {
+				return h
+			}
+		}
+		return t.nodeAt(level, index)
+	}
+	setNode := func(level int, index uint64, val Digest) {
+		if overlay[level] == nil {
+			overlay[level] = make(map[uint64]Digest, len(commitments))
+		}
+		overlay[level][index] = val
+	}
+	curSize := t.size
+	var curRoot Digest
+	for _, leaf := range commitments {
+		pos := curSize
+		curSize++
+		cur := leaf
+		setNode(0, pos, cur)
+		for lvl := 0; lvl < ZKTreeDepth; lvl++ {
+			var left, right Digest
+			if pos&1 == 0 {
+				left = cur
+				right = getNode(lvl, pos+1)
+			} else {
+				left = getNode(lvl, pos-1)
+				right = cur
+			}
+			cur = PoseidonCompress(left, right)
+			pos >>= 1
+			setNode(lvl+1, pos, cur)
+		}
+		curRoot = cur
+	}
+	return curRoot
+}

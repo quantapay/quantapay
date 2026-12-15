@@ -587,11 +587,18 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "corrupt or oversized gzipped snapshot", false)
 			return
 		}
-		for _, b := range snap.RecentBlocks {
-			if b != nil {
-				n.markBlockSeen(b.HeaderDigest())
+		for i, b := range snap.RecentBlocks {
+			if err := validateZKBlockWire(b); err != nil {
+				log.Printf("[p2p] Rejected chunked snapshot #%d from peer %s (invalid block %d): %v", height, from.Short(), i, err)
+				n.recordPeerMisbehavior(from, StrikeInvalidFrame, "snapshot contains invalid block", false)
+				return
 			}
 		}
-		n.handlers.OnZKSyncSnapshot(snap)
+		for _, b := range snap.RecentBlocks {
+			n.markBlockSeen(b.HeaderDigest())
+		}
+		if n.handlers.OnZKSyncSnapshot != nil {
+			n.handlers.OnZKSyncSnapshot(snap)
+		}
 	}(completed, chunk.SnapshotID, chunk.Height, maxUncompressed)
 }

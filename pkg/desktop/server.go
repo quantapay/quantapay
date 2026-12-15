@@ -135,6 +135,7 @@ func Start(cfg Config) (*Server, error) {
 		Addr:              ln.Addr().String(),
 		Handler:           s.withSecurity(mux),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	go func() {
 		if err := s.httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -342,12 +343,17 @@ func (s *Server) handleRPCProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawTarget := strings.TrimSpace(r.URL.Query().Get("target"))
+	if len(rawTarget) > 2048 {
+		writeDesktopJSON(w, http.StatusBadRequest, map[string]string{"error": "target URL exceeds max length"})
+		return
+	}
 	u, err := url.Parse(rawTarget)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		writeDesktopJSON(w, http.StatusBadRequest, map[string]string{"error": "valid target RPC URL required"})
 		return
 	}
-	if !strings.HasPrefix(u.Path, "/api/") {
+	cleanPath := path.Clean(u.Path)
+	if !strings.HasPrefix(cleanPath, "/api/") || cleanPath != u.Path || strings.Contains(u.RawPath, "..") {
 		writeDesktopJSON(w, http.StatusForbidden, map[string]string{"error": "proxy restricted to /api/* endpoints"})
 		return
 	}

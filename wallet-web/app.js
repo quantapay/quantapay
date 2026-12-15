@@ -1475,10 +1475,10 @@ async function doCreateCrossChainSwap() {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    okEl.innerHTML = `<strong>QuantaPay HTLC Locked!</strong> <span class="mono" style="font-size:12px;">Swap ID: ${escapeHtml(data.swap.id)} · Mode: ${escapeHtml(data.swap.evm_mode || 'EPHEMERAL_CREATE2')} · Refund at #${data.swap.refund_height}</span>`;
+    okEl.innerHTML = `<strong>Experimental Swap Intent Recorded (Unescrowed — No On-Chain QTP Locked)</strong> <span class="mono" style="font-size:12px;">Swap ID: ${escapeHtml(data.swap.id)} · Status: ${escapeHtml(data.swap.status || 'UNESCROWED_INTENT')} · Mode: ${escapeHtml(data.swap.evm_mode || 'EPHEMERAL_CREATE2')} · Refund ref #${data.swap.refund_height}</span>`;
     okEl.classList.remove('hidden');
     state.lastQtpSwapId = data.swap.id;
-    showToast('Cross-chain QTP HTLC locked!');
+    showToast('Experimental swap intent recorded (unescrowed — no QTP locked on-chain)');
     refreshCrossChainSwaps();
   } catch (e) {
     errEl.textContent = e.message;
@@ -1497,17 +1497,18 @@ function formatBlocksEta(blocks) {
 }
 
 function renderSwapStepper(status, isXMR) {
-  const st = String(status || 'LOCKED').toUpperCase();
+  const st = String(status || 'UNESCROWED_INTENT').toUpperCase();
   let s1 = 'done', s2 = 'done', s3 = 'active', s4 = '';
-  let l3 = isXMR ? '3. Claim / Reveal' : '3. Claim Preimage';
-  let l4 = '4. Settled';
-  if (st === 'CLAIMED') {
+  let l3 = isXMR ? '3. Reveal Share (Unescrowed)' : '3. Reveal Preimage (Unescrowed)';
+  let l4 = '4. Intent Settled';
+  if (st === 'CLAIMED' || st === 'UNESCROWED_PREIMAGE_REVEALED') {
     s3 = 'done';
     s4 = 'done';
-  } else if (st === 'REFUNDED' || st === 'PUNISHED') {
+    l4 = '4. Preimage Revealed (Unescrowed)';
+  } else if (st === 'REFUNDED' || st === 'PUNISHED' || st === 'UNESCROWED_REFUND_RECORDED' || st === 'UNESCROWED_PUNISH_RECORDED') {
     s3 = 'err';
     s4 = 'err';
-    l3 = st === 'PUNISHED' ? '3. Punished' : '3. Refunded';
+    l3 = (st === 'PUNISHED' || st === 'UNESCROWED_PUNISH_RECORDED') ? '3. Punish Recorded' : '3. Refund Recorded';
     l4 = st === 'PUNISHED' ? '4. Seized' : '4. Returned';
   }
   return `

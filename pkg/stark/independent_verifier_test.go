@@ -187,4 +187,14 @@ func TestIndependentPythonSecondImplementationVerifier(t *testing.T) {
 	if out, err := runIndependentPythonVerifier(t, "block_agg", makeBlockAggPayload(badBaPub, baProof)); err == nil {
 		t.Fatalf("SECURITY FAILURE: independent verifier accepted +1 atomic inflated BlockAgg TotalFees: %s", out)
 	}
+
+	// Adversarial 5 (GHSA-8w74-9p2w-735x): 256 outputs attempting Goldilocks ModP wraparound MUST BE REJECTED!
+	wrapPub := sp.Public
+	wrapPub.OutCommitments = make([]Digest, 256)
+	for i := range wrapPub.OutCommitments {
+		wrapPub.OutCommitments[i] = sp.Public.OutCommitments[0]
+	}
+	if out, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(wrapPub, proofBin)); err == nil {
+		t.Fatalf("SECURITY FAILURE: independent Python verifier accepted 256-output ModP wraparound payload: %s", out)
+	}
 }

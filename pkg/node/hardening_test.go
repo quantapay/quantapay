@@ -3,10 +3,14 @@ package node
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"pqpay/pkg/consensus"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
@@ -224,8 +228,12 @@ func TestDynamicFeeMarketPriorityMempoolAndWeakSubjectivity(t *testing.T) {
 	}
 	forkPool := zkpool.NewZKPool(monetary.DevnetFullEconomicsPolicy(), nil)
 	_, _ = forkPool.ProduceBlock(valID, valW.Address(), nil)
-	_, _ = forkPool.ProduceBlock(valID, valW.Address(), nil)
-	if err := syncPool.ReplaceFromSnapshot(forkPool.Snapshot()); err == nil {
+	forkB2, _ := forkPool.ProduceBlock(valID, valW.Address(), nil)
+	forkVote, _ := zkpool.SignZKVote(valID, forkB2.Height, forkB2.Round, forkB2.HeaderDigest())
+	forkB2.QuorumCert = []*zkpool.ZKVote{forkVote}
+	forkSnap := forkPool.Snapshot()
+	trusted := map[pqcrypto.Hash]uint64{forkVote.VoterID: 1}
+	if err := syncPool.ReplaceFromSnapshot(forkSnap, trusted); err == nil {
 		t.Fatal("SECURITY FAILURE: ReplaceFromSnapshot accepted snapshot below pinned Weak Subjectivity checkpoint!")
 	}
 
@@ -270,4 +278,236 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, desc strin
 		time.Sleep(60 * time.Millisecond)
 	}
 	t.Fatalf("timed out after %v waiting for: %s", timeout, desc)
+}
+
+func TestSyncBatchRequiresWeightedQCAndSnapshotRejectsRogueAuxRoster(t *testing.T) {
+	id, _ := pqcrypto.GenerateIdentity()
+	valID := consensus.ValidatorID(id)
+
+	d, err := Start(Config{
+		DataDir:       t.TempDir(),
+		P2PListen:     "127.0.0.1:0",
+		Validators:    []string{valID.Hex()},
+		Validator:     false,
+		BlockInterval: time.Hour,
+		Policy:        monetary.DevnetFullEconomicsPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("Start BFT follower: %v", err)
+	}
+	defer d.Stop()
+
+	// Build a valid proposer-signed block on a parallel pool WITHOUT Commit QC.
+	forkPool := zkpool.NewZKPool(monetary.DevnetFullEconomicsPolicy(), nil)
+	b1, err := forkPool.ProduceBlock(id, zkpool.NewZKWallet(id).Address(), nil)
+	if err != nil {
+		t.Fatalf("ProduceBlock 1: %v", err)
+	}
+
+	// 1. GHSA-366f-2wcp-278v: handleRemoteSyncBatch on BFT node MUST reject blocks without QuorumCert.
+	d.handleRemoteSyncBatch([]*zkpool.ZKBlock{b1}, false)
+	if d.Pool().Height() != 0 {
+		t.Fatalf("SECURITY FAILURE: handleRemoteSyncBatch applied height #%d without BFT QuorumCert!", d.Pool().Height())
+	}
+
+	// 2. GHSA-3wjx-7q6x-h57r: self-signed snapshot by an arbitrary key MUST be rejected.
+	rogueID, _ := pqcrypto.GenerateIdentity()
+	rogueAddr := zkpool.NewZKWallet(rogueID).Address()
+	evilPool := zkpool.NewZKPool(monetary.DevnetFullEconomicsPolicy(), nil)
+	evilB1, _ := evilPool.ProduceBlock(rogueID, rogueAddr, nil)
+	evilVote, _ := zkpool.SignZKVote(rogueID, evilB1.Height, evilB1.Round, evilB1.HeaderDigest())
+	evilB1.QuorumCert = []*zkpool.ZKVote{evilVote}
+	evilSnap := evilPool.Snapshot()
+	d.handleRemoteSnapshot(evilSnap)
+	if d.Pool().Height() != 0 {
+		t.Fatalf("SECURITY FAILURE: handleRemoteSnapshot accepted self-signed rogue snapshot!")
+	}
+
+	// 3. GHSA-3wjx-7q6x-h57r: Snapshot with trusted QC tip BUT tampered AuxStateJSON injecting
+	// an unattested rogue active validator into d.staking / d.bft roster MUST be rejected!
+	rogueValID := consensus.ValidatorID(rogueID)
+	trustedPool := zkpool.NewZKPool(monetary.DevnetFullEconomicsPolicy(), nil)
+	tb1, err := trustedPool.ProduceBlock(id, zkpool.NewZKWallet(id).Address(), nil)
+	if err != nil {
+		t.Fatalf("trusted ProduceBlock 1: %v", err)
+	}
+	trustedVote, _ := zkpool.SignZKVote(id, tb1.Height, tb1.Round, tb1.HeaderDigest())
+	tb1.QuorumCert = []*zkpool.ZKVote{trustedVote}
+	goodSnap := trustedPool.Snapshot()
+
+	rogueStaking := &staking.Snapshot{
+		Policy: staking.DefaultTestnetPolicy(),
+		Validators: []*staking.ValidatorRecord{
+			{
+				ValidatorID: valID,
+				Moniker:     "genesis-1",
+				StakeAtomic: 1000 * monetary.AtomicUnitsPerCoin,
+				Status:      staking.StatusActive,
+				Genesis:     true,
+			},
+			{
+				ValidatorID:  rogueValID,
+				Moniker:      "rogue-hijacker",
+				StakeAtomic:  999_999 * monetary.AtomicUnitsPerCoin,
+				BondVerified: false,
+				Status:       staking.StatusActive,
+			},
+		},
+	}
+	rawAux, _ := json.Marshal(&poolAuxSnapshot{Staking: rogueStaking})
+	goodSnap.AuxStateJSON = rawAux
+	d.handleRemoteSnapshot(goodSnap)
+
+	weights, _, _ := d.bft.snapshotWeights()
+	if weights[rogueValID] != 0 || d.staking.ActiveWeights()[rogueValID] != 0 {
+		t.Fatalf("SECURITY FAILURE: tampered snapshot AuxStateJSON hijacked BFT/staking roster with %s!", rogueValID.Short())
+	}
+}
+
+func TestRPCAuditHardeningAuthBoundsNilAndFaucet(t *testing.T) {
+	founder, _ := zkpool.GenerateZKWallet()
+	const token = "audit-bearer-secret-token"
+	d, err := Start(Config{
+		DataDir:     t.TempDir(),
+		P2PListen:   "127.0.0.1:0",
+		RPCListen:   "127.0.0.1:0",
+		FounderAddr: founder.Address().Encode(),
+		APIToken:    token,
+		Policy:      monetary.DevnetStreamingPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("Start daemon: %v", err)
+	}
+	defer d.Stop()
+
+	base := "http://" + d.RPCAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. requireBearer MUST reject raw token missing "Bearer " prefix, and accept exact "Bearer " prefix.
+	reqRaw, _ := http.NewRequest(http.MethodGet, base+"/api/wallet", nil)
+	reqRaw.Header.Set("Authorization", token)
+	respRaw, err := client.Do(reqRaw)
+	if err != nil {
+		t.Fatalf("raw auth request: %v", err)
+	}
+	respRaw.Body.Close()
+	if respRaw.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("SECURITY FAILURE: raw Authorization without 'Bearer ' prefix returned %d", respRaw.StatusCode)
+	}
+
+	reqOK, _ := http.NewRequest(http.MethodGet, base+"/api/wallet", nil)
+	reqOK.Header.Set("Authorization", "Bearer "+token)
+	respOK, err := client.Do(reqOK)
+	if err != nil {
+		t.Fatalf("bearer auth request: %v", err)
+	}
+	respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with valid Bearer prefix, got %d", respOK.StatusCode)
+	}
+
+	// 2. GET-only endpoints MUST reject POST with 405 Method Not Allowed.
+	for _, ep := range []string{"/api/status", "/api/blocks", "/api/validators", "/api/directory/list", "/api/outputs/compact"} {
+		r, err := client.Post(base+ep, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("POST %s: %v", ep, err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 405 Method Not Allowed for POST %s, got %d", ep, r.StatusCode)
+		}
+	}
+
+	// 3. handleSendTx MUST reject float overflow, oversized body (>64KiB), and oversized memo.
+	sendCases := []string{
+		`{"to":"` + founder.Address().Encode() + `","amount_qtp":1e30}`,
+		`{"to":"` + founder.Address().Encode() + `","amount_qtp":1.0,"memo":"` + strings.Repeat("m", pqcrypto.MaxMemoSize+1) + `"}`,
+		`{"to":"` + founder.Address().Encode() + `","amount_qtp":1.0,"memo":"` + strings.Repeat("x", 70<<10) + `"}`,
+	}
+	for idx, body := range sendCases {
+		req, _ := http.NewRequest(http.MethodPost, base+"/api/tx/send", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("send case %d: %v", idx, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("send case %d expected 400, got %d", idx, resp.StatusCode)
+		}
+	}
+
+	// 4. handleTally on non-existent proposal MUST return 400/404 and NEVER panic on nil proposal.
+	tallyReq, _ := http.NewRequest(http.MethodPost, base+"/api/gov/tally", strings.NewReader(`{"proposal_id":9999}`))
+	tallyReq.Header.Set("Authorization", "Bearer "+token)
+	tallyResp, err := client.Do(tallyReq)
+	if err != nil {
+		t.Fatalf("tally request: %v", err)
+	}
+	tallyResp.Body.Close()
+	if tallyResp.StatusCode != http.StatusBadRequest && tallyResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 400/404 for unknown proposal tally, got %d", tallyResp.StatusCode)
+	}
+
+	// 5. handleStableQuote MUST reject out-of-range QTP/USD amounts.
+	for _, q := range []string{"?amount_qtp=1e30", "?amount_usd=1e20"} {
+		r, err := client.Get(base + "/api/commerce/stable-quote" + q)
+		if err != nil {
+			t.Fatalf("stable-quote %s: %v", q, err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("stable-quote %s expected 400, got %d", q, r.StatusCode)
+		}
+	}
+
+	// 6. handleDirectoryList clamps extreme ?limit values safely and handleDirectoryResolve rejects >128 char q.
+	dirResp, err := client.Get(base + "/api/directory/list?limit=99999999")
+	if err != nil {
+		t.Fatalf("directory list: %v", err)
+	}
+	dirResp.Body.Close()
+	if dirResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on clamped directory list, got %d", dirResp.StatusCode)
+	}
+	longQResp, err := client.Get(base + "/api/directory/resolve?q=" + strings.Repeat("a", 130))
+	if err != nil {
+		t.Fatalf("directory resolve long q: %v", err)
+	}
+	longQResp.Body.Close()
+	if longQResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on oversized directory resolve query, got %d", longQResp.StatusCode)
+	}
+
+	// 7. clientIPFromRequest MUST ignore spoofed proxy headers when RemoteAddr is non-loopback,
+	//    and honor valid proxy IP headers when RemoteAddr is loopback.
+	extReq := httptest.NewRequest(http.MethodPost, "/api/faucet", nil)
+	extReq.RemoteAddr = "198.51.100.55:44321"
+	extReq.Header.Set("CF-Connecting-IP", "203.0.113.1")
+	extReq.Header.Set("X-Forwarded-For", "not-an-ip, 203.0.113.2")
+	if got := clientIPFromRequest(extReq); got != "198.51.100.55" {
+		t.Fatalf("SECURITY FAILURE: non-loopback client spoofed faucet IP to %q", got)
+	}
+
+	lbReq := httptest.NewRequest(http.MethodPost, "/api/faucet", nil)
+	lbReq.RemoteAddr = "127.0.0.1:44321"
+	lbReq.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	if got := clientIPFromRequest(lbReq); got != "203.0.113.9" {
+		t.Fatalf("expected loopback reverse proxy to resolve CF-Connecting-IP 203.0.113.9, got %q", got)
+	}
+
+	// 8. faucetLimiter MUST prune expired entries rather than growing unboundedly.
+	fl := newFaucetLimiter(10, time.Minute, 1000)
+	t0 := time.Now()
+	for i := 0; i < 300; i++ {
+		fl.reserve(fmt.Sprintf("198.51.%d.%d", i/250, i%250), fmt.Sprintf("pk-%d", i), t0)
+	}
+	fl.reserve("198.0.2.1", "fresh-pk", t0.Add(2*time.Minute))
+	fl.mu.Lock()
+	ipCount, recCount := len(fl.byIP), len(fl.byRecipient)
+	fl.mu.Unlock()
+	if ipCount != 1 || recCount != 1 {
+		t.Fatalf("expected expired faucet entries to prune down to 1, got ip=%d rec=%d", ipCount, recCount)
+	}
 }

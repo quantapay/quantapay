@@ -48,6 +48,10 @@ type compactOutputDTO struct {
 // handleCompactOutputs serves gzipped, compact-field paginated shielded outputs for
 // lightweight mobile & browser wallets (up to 4,000 outputs per request).
 func (d *Daemon) handleCompactOutputs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	var since uint64
 	if s := r.URL.Query().Get("since"); s != "" {
 		v, err := strconv.ParseUint(s, 10, 64)
@@ -106,6 +110,10 @@ func (d *Daemon) handleCompactOutputs(w http.ResponseWriter, r *http.Request) {
 // for a leaf index so light clients can generate Depth-32 spend zk-STARKs without downloading
 // or rebuilding the entire shielded note tree!
 func (d *Daemon) handleMerklePath(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
 	leafStr := strings.TrimSpace(r.URL.Query().Get("leaf"))
 	if leafStr == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "leaf query parameter required"})

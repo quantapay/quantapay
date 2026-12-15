@@ -15,6 +15,14 @@ import (
 )
 
 func (d *Daemon) handleListVaults(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.vaults == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "vault manager unavailable"})
+		return
+	}
 	list := d.vaults.List()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"height": d.pool.Height(),
@@ -119,6 +127,14 @@ func (d *Daemon) handleExecuteVaultRecovery(w http.ResponseWriter, r *http.Reque
 }
 
 func (d *Daemon) handleListValidators(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.staking == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "staking registry unavailable"})
+		return
+	}
 	h := d.pool.Height()
 	pol := d.staking.Policy()
 	list := d.staking.List()
@@ -281,6 +297,14 @@ func (d *Daemon) handleUnbondValidator(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleListDelegations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	if d.staking == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "staking registry unavailable"})
+		return
+	}
 	var filter pqcrypto.Hash
 	if q := strings.TrimSpace(r.URL.Query().Get("delegator")); q != "" {
 		h, err := pqcrypto.ParseHash(strings.TrimPrefix(q, "0x"))
