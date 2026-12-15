@@ -35,9 +35,13 @@ Please include:
 
 ---
 
-## Public Research Testnet Bug Bounty Program ($3,000 Pool)
+## Public Research Testnet Bug Bounty Program (Phase 1 Closed — $3,550 Allocated)
 
-To reward independent security researchers prior to Mainnet launch, QuantaPay operates a pre-Mainnet success-based bug bounty program capped at a **`$3,000 USD` equivalent pool**:
+> **Status (2026-12-15)**: **Phase 1 is now closed / pool exhausted.** The original `$3,000 USD` equivalent pool was expanded to **`$3,550 USD`** to fairly reward all qualifying first-reporter findings patched in `v0.23.7-testnet`.
+>
+> We continue to welcome responsible private disclosures via GitHub **Private Vulnerability Reporting** for public **GHSA credit / Security Hall of Fame recognition**. Paid **Phase 2** bounty rounds (e.g., ahead of Mainnet code freeze) will be announced separately with dedicated scope and caps.
+
+For reference, the Phase 1 severity tiers were:
 
 | Severity | Reward | Qualifying Scope Examples |
 | :--- | :---: | :--- |
