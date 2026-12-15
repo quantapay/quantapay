@@ -54,6 +54,9 @@ MAX_SHIELDED_VALUE = (1 << MAX_SHIELDED_VALUE_BITS) - 1
 MAX_SHIELDED_SPENDS = 64
 MAX_SHIELDED_OUTPUTS = 64
 MAX_BLOCK_AGG_TXS = 1024
+MAX_BLOCK_AGG_V1_TXS = 255
+MAX_BLOCK_AGG_FEE_BITS = 52
+MAX_BLOCK_AGG_FEE = (1 << MAX_BLOCK_AGG_FEE_BITS) - 1
 
 
 def fp_inv(a: int) -> int:
@@ -1123,7 +1126,6 @@ class ShieldedAIR:
 
 class BlockAggAIR:
     TX_ROWS = 32
-    FEE_STEPS = 28
 
     COL_S0 = 0
     COL_Y0 = 8
@@ -1159,8 +1161,16 @@ class BlockAggAIR:
             raise ValueError("witness_root must be 32 bytes")
         if self.tx_count <= 0 or self.tx_count > MAX_BLOCK_AGG_TXS:
             raise ValueError("invalid BlockAgg tx_count")
-        if self.total_fees < 0 or self.total_fees > MAX_SHIELDED_VALUE:
-            raise ValueError("BlockAgg total_fees out of 56-bit range")
+        if self.tx_count <= MAX_BLOCK_AGG_V1_TXS:
+            self._fee_steps = 28
+            self._max_fee = MAX_SHIELDED_VALUE
+            self._name = "pqpay.block.agg.stark.v1"
+        else:
+            self._fee_steps = 26
+            self._max_fee = MAX_BLOCK_AGG_FEE
+            self._name = "pqpay.block.agg.stark.v2"
+        if self.total_fees < 0 or self.total_fees > self._max_fee:
+            raise ValueError("BlockAgg total_fees out of range")
         used = self.tx_count * self.TX_ROWS
         h = 256
         while h < used:
@@ -1168,7 +1178,7 @@ class BlockAggAIR:
         self._height = h
 
     def name(self) -> str:
-        return "pqpay.block.agg.stark.v1"
+        return self._name
 
     def trace_width(self) -> int:
         return self.COL_COUNT
@@ -1206,12 +1216,12 @@ class BlockAggAIR:
             base = t * self.TX_ROWS
             cols[self.PER_ABSORB][base] = 1
             cols[self.PER_RESET_ACC][base] = 1
-            for r in range(self.FEE_STEPS):
+            for r in range(self._fee_steps):
                 cols[self.PER_FEE_STEP][base + r] = 1
                 cols[self.PER_HOLD_FEE][base + r] = 1
-            cols[self.PER_BIND_FEE][base + self.FEE_STEPS] = 1
-            cols[self.PER_ADD_FEE][base + self.FEE_STEPS] = 1
-            cols[self.PER_HOLD_FEE_SUM][base + self.FEE_STEPS] = 0
+            cols[self.PER_BIND_FEE][base + self._fee_steps] = 1
+            cols[self.PER_ADD_FEE][base + self._fee_steps] = 1
+            cols[self.PER_HOLD_FEE_SUM][base + self._fee_steps] = 0
             for r in range(POSEIDON_ROUNDS):
                 row = base + 1 + r
                 is_full = r < POSEIDON_HALF_FULL or r >= POSEIDON_HALF_FULL + POSEIDON_PARTIAL

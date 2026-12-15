@@ -74,8 +74,8 @@ type VoteAIR struct {
 
 // NewVoteAIR validates public inputs and creates the 2048-row depth-32 quadratic voting AIR.
 func NewVoteAIR(pub VotePublicInputs) (*VoteAIR, error) {
-	if pub.ProposalID == 0 {
-		return nil, errors.New("proposal ID must be > 0")
+	if pub.ProposalID == 0 || pub.ProposalID >= ModP {
+		return nil, errors.New("proposal ID must be in [1, ModP)")
 	}
 	if pub.VoteWeight == 0 || pub.VoteWeight > MaxQuadraticVoteWeight {
 		return nil, fmt.Errorf("vote weight %d out of bounds [1, %d]", pub.VoteWeight, MaxQuadraticVoteWeight)
@@ -321,6 +321,9 @@ func (a *VoteAIR) EvalTransitions(curr, next, p []ExtElem) []ExtElem {
 func MaxQuadraticWeightFor(value uint64) uint64 {
 	if value == 0 {
 		return 0
+	}
+	if value > MaxShieldedValue {
+		value = MaxShieldedValue
 	}
 	w := uint64(math.Sqrt(float64(value)))
 	for (w+1)*(w+1) <= value && w < MaxQuadraticVoteWeight {

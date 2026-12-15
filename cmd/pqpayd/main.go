@@ -26,6 +26,7 @@ func main() {
 	dataDir := flag.String("data-dir", "./pqpay-data", "persistent directory for node.key and state.json")
 	p2pListen := flag.String("p2p-listen", "0.0.0.0:9000", "PQ TLS 1.3 P2P listen address")
 	rpcListen := flag.String("rpc-listen", "127.0.0.1:8080", "HTTP JSON-RPC & Web Explorer listen address (bind 127.0.0.1 behind SSH tunnel or Caddy HTTPS)")
+	chainIDFlag := flag.String("chain-id", os.Getenv("PQPAY_CHAIN_ID"), "network ChainID (defaults to quantapay-testnet-1 for roster-less full nodes or quantapay-mainnet-1 when --mainnet-* is set)")
 	peersCSV := flag.String("peers", "", "comma-separated peer P2P addresses (e.g. seed1.quantapay.org:9000,seed2.quantapay.org:9000)")
 	validatorsCSV := flag.String("validators", os.Getenv("PQPAY_VALIDATORS"), "comma-separated 64-char hex ML-DSA-65 ValidatorIDs for rotating-leader BFT")
 	validator := flag.Bool("validator", false, "enable single-node block production when --validators is empty")
@@ -102,6 +103,14 @@ func main() {
 			validators = append(validators, trimmed)
 		}
 	}
+	chainID := strings.TrimSpace(*chainIDFlag)
+	if chainID == "" {
+		if mainnetMonetary || mainnetStaking {
+			chainID = zkpool.MainnetChainID
+		} else if !*validator && len(validators) == 0 {
+			chainID = zkpool.TestnetChainID
+		}
+	}
 
 	var fastBlockDelay time.Duration
 	if s := strings.TrimSpace(*fastBlockDelayRaw); s != "" {
@@ -149,6 +158,7 @@ func main() {
 
 	d, err := node.Start(node.Config{
 		DataDir:                     *dataDir,
+		ChainID:                     chainID,
 		P2PListen:                   *p2pListen,
 		RPCListen:                   *rpcListen,
 		Peers:                       peers,

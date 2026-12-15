@@ -2,6 +2,9 @@
 # Usage:
 #   PQPAY_API_TOKEN=change-me docker compose -f deploy/oci/docker-compose.yml up -d --build
 #   Open Web Explorer: http://<OCI_PUBLIC_IP>:8080
+# Set PQPAY_VALIDATORS to node1's ML-DSA-65 ValidatorID for authenticated >512-block
+# fast-sync on private clusters, or set PQPAY_CHAIN_ID=quantapay-testnet-1 with public
+# seed peers to sync the public Testnet. Default runs a local 3-node quantapay-local-dev net.
 services:
   node1:
     build:
@@ -11,8 +14,12 @@ services:
     restart: unless-stopped
     environment:
       - PQPAY_API_TOKEN=${PQPAY_API_TOKEN:-}
+      - PQPAY_CHAIN_ID=${PQPAY_CHAIN_ID:-quantapay-local-dev}
+      - PQPAY_VALIDATORS=${PQPAY_VALIDATORS:-}
     command:
       - "--data-dir=/var/lib/pqpay"
+      - "--chain-id=${PQPAY_CHAIN_ID:-quantapay-local-dev}"
+      - "--validators=${PQPAY_VALIDATORS:-}"
       - "--p2p-listen=0.0.0.0:9000"
       - "--rpc-listen=0.0.0.0:8080"
       - "--validator"
@@ -34,8 +41,12 @@ services:
       - node1
     environment:
       - PQPAY_API_TOKEN=${PQPAY_API_TOKEN:-}
+      - PQPAY_CHAIN_ID=${PQPAY_CHAIN_ID:-quantapay-local-dev}
+      - PQPAY_VALIDATORS=${PQPAY_VALIDATORS:-}
     command:
       - "--data-dir=/var/lib/pqpay"
+      - "--chain-id=${PQPAY_CHAIN_ID:-quantapay-local-dev}"
+      - "--validators=${PQPAY_VALIDATORS:-}"
       - "--p2p-listen=0.0.0.0:9000"
       - "--rpc-listen=0.0.0.0:8080"
       - "--peers=node1:9000"
@@ -56,8 +67,12 @@ services:
       - node1
     environment:
       - PQPAY_API_TOKEN=${PQPAY_API_TOKEN:-}
+      - PQPAY_CHAIN_ID=${PQPAY_CHAIN_ID:-quantapay-local-dev}
+      - PQPAY_VALIDATORS=${PQPAY_VALIDATORS:-}
     command:
       - "--data-dir=/var/lib/pqpay"
+      - "--chain-id=${PQPAY_CHAIN_ID:-quantapay-local-dev}"
+      - "--validators=${PQPAY_VALIDATORS:-}"
       - "--p2p-listen=0.0.0.0:9000"
       - "--rpc-listen=0.0.0.0:8080"
       - "--peers=node1:9000,node2:9000"

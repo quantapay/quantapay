@@ -511,3 +511,96 @@ func TestRPCAuditHardeningAuthBoundsNilAndFaucet(t *testing.T) {
 		t.Fatalf("expected expired faucet entries to prune down to 1, got ip=%d rec=%d", ipCount, recCount)
 	}
 }
+
+func TestGHSA3wqjKnownNetworkAutoLoadsTrustedRosterAndFastSyncs(t *testing.T) {
+	founder, _ := zkpool.GenerateZKWallet()
+
+	// 1. Unknown/private ChainID with NO Validators MUST fail closed on remote snapshots (GHSA-3wjx).
+	privJoiner, err := Start(Config{
+		DataDir:     t.TempDir(),
+		P2PListen:   "127.0.0.1:0",
+		RPCListen:   "127.0.0.1:0",
+		FounderAddr: founder.Address().Encode(),
+		Policy:      monetary.DevnetStreamingPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start private joiner: %v", err)
+	}
+	defer privJoiner.Stop()
+	if privJoiner.bft.enabled() {
+		t.Fatal("private ChainID without Validators should NOT auto-enable BFT roster")
+	}
+
+	// Build a 600-block source chain (> MaxInMemoryBlocks=512) signed by a trusted validator.
+	srcID, _ := pqcrypto.GenerateIdentity()
+	payout, _ := zkpool.GenerateZKWallet()
+	srcPool := zkpool.NewZKPool(monetary.DevnetStreamingPolicy(), founder.Address())
+	srcPool.SetChainID(zkpool.TestnetChainID)
+	var tip *zkpool.ZKBlock
+	for i := 0; i < zkpool.MaxInMemoryBlocks+88; i++ {
+		b, err := srcPool.ProduceBlock(srcID, payout.Address(), nil)
+		if err != nil {
+			t.Fatalf("ProduceBlock %d: %v", i+1, err)
+		}
+		v, err := zkpool.SignZKVote(srcID, b.Height, b.Round, b.HeaderDigest())
+		if err != nil {
+			t.Fatalf("SignZKVote %d: %v", i+1, err)
+		}
+		b.QuorumCert = []*zkpool.ZKVote{v}
+		tip = b
+	}
+	if served := srcPool.BlocksSince(0); len(served) == 0 || served[0].Height <= 1 {
+		t.Fatalf("expected pruned ring > #1 for 600-block chain, got first block #%v", served)
+	}
+	snap := srcPool.Snapshot()
+
+	// Private joiner without roster MUST still refuse unauthenticated snapshot.
+	privJoiner.handleRemoteSnapshot(snap)
+	if privJoiner.Pool().Height() != 0 {
+		t.Fatalf("SECURITY FAILURE: private roster-less node accepted remote snapshot to height %d", privJoiner.Pool().Height())
+	}
+
+	// 2. Reporter PoC parity: quantapay-testnet-1 full node started with NO --validators MUST auto-load
+	//    built-in trusted Testnet validators AND reject forged 0-QC sync batches!
+	testnetJoiner, err := Start(Config{
+		DataDir:     t.TempDir(),
+		ChainID:     zkpool.TestnetChainID,
+		P2PListen:   "127.0.0.1:0",
+		RPCListen:   "127.0.0.1:0",
+		FounderAddr: founder.Address().Encode(),
+		Policy:      monetary.DevnetStreamingPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start testnet joiner: %v", err)
+	}
+	defer testnetJoiner.Stop()
+
+	if !testnetJoiner.bft.enabled() {
+		t.Fatal("expected quantapay-testnet-1 node without --validators to auto-load built-in trusted BFT roster")
+	}
+	weights, _, _ := testnetJoiner.bft.snapshotWeights()
+	if len(weights) != len(zkpool.TestnetTrustedValidators) {
+		t.Fatalf("expected %d built-in Testnet validators loaded, got %d", len(zkpool.TestnetTrustedValidators), len(weights))
+	}
+
+	// Forged 0-QC sync batch MUST be rejected automatically because trusted BFT roster is active!
+	attPool := zkpool.NewZKPool(monetary.DevnetStreamingPolicy(), founder.Address())
+	attPool.SetChainID(zkpool.TestnetChainID)
+	forgedBlk, err := attPool.ProduceBlock(srcID, payout.Address(), nil)
+	if err != nil {
+		t.Fatalf("ProduceBlock forged: %v", err)
+	}
+	testnetJoiner.handleRemoteSyncBatch([]*zkpool.ZKBlock{forgedBlk}, false)
+	if testnetJoiner.Pool().Height() != 0 {
+		t.Fatalf("SECURITY FAILURE: testnet joiner accepted forged 0-QC sync batch to height %d", testnetJoiner.Pool().Height())
+	}
+
+	// 3. Trusted validator fast-sync over >512-block pruned chain succeeds cleanly via snapshot!
+	testnetJoiner.bft.UpdateWeightedRoster(map[pqcrypto.Hash]uint64{
+		consensus.ValidatorID(srcID): 1000 * monetary.AtomicUnitsPerCoin,
+	})
+	testnetJoiner.handleRemoteSnapshot(snap)
+	if testnetJoiner.Pool().Height() != tip.Height || testnetJoiner.Pool().Root() != srcPool.Root() {
+		t.Fatalf("expected 600-block snapshot fast-sync to height #%d, got #%d", tip.Height, testnetJoiner.Pool().Height())
+	}
+}

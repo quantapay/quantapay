@@ -1,6 +1,9 @@
 package stark
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestZKQuadraticVoteSTARKAndSoundness(t *testing.T) {
 	tree := NewPoseidonTree()
@@ -69,5 +72,25 @@ func TestZKQuadraticVoteSTARKAndSoundness(t *testing.T) {
 	replayed.Public.ProposalID = 2
 	if err := VerifyQuadraticVote(&replayed); err == nil {
 		t.Fatalf("expected vote STARK verifier to reject cross-proposal replay")
+	}
+}
+
+func TestVoteAIR_ProposalIDModPAliasingAndWeightOverflow(t *testing.T) {
+	basePub := VotePublicInputs{
+		ProposalID:    ModP,
+		SnapshotRoot:  DigestFromBytes("vote.snap"),
+		VoteNullifier: DigestFromBytes("vote.nf"),
+		VoteWeight:    1,
+		Choice:        VoteYes,
+	}
+	for _, badID := range []uint64{0, ModP, ModP + 1, math.MaxUint64} {
+		p := basePub
+		p.ProposalID = badID
+		if _, err := NewVoteAIR(p); err == nil {
+			t.Fatalf("expected NewVoteAIR to reject out-of-field ProposalID %d", badID)
+		}
+	}
+	if got := MaxQuadraticWeightFor(math.MaxUint64); got != MaxQuadraticVoteWeight {
+		t.Fatalf("MaxQuadraticWeightFor(MaxUint64) = %d, want %d", got, MaxQuadraticVoteWeight)
 	}
 }

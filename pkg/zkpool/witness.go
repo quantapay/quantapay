@@ -372,6 +372,9 @@ func (p *ZKPool) filterValidCandidatesLocked(candidates []*ZKTransaction) ([]*ZK
 		if carry != 0 || newFees > stark.MaxShieldedValue {
 			continue
 		}
+		if len(accepted) >= stark.MaxBlockAggV1Txs && (tx.Fee > stark.MaxBlockAggFee || newFees > stark.MaxBlockAggFee) {
+			continue
+		}
 		totalFees = newFees
 		accepted = append(accepted, tx)
 	}

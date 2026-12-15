@@ -42,12 +42,8 @@ type NetworkProfile struct {
 	RequireWSCheckpoint    bool     `json:"require_ws_checkpoint"`
 }
 
-// TestnetGenesisValidators are the 3 public on-chain Testnet Genesis ML-DSA-65 ValidatorIDs.
-var TestnetGenesisValidators = []string{
-	"b3d7aa61081f2420052746bd3980a5a71ef0a61c6196b71b0da70aeff448f6c9",
-	"d1bc9d10754ca475805135b0589eeb28b92cecd59d1aab7e2c1c5bf8094bdd86",
-	"dc12560293c05450af2a931d84f3da7a9d689b87734049ce626419d32047b4f7",
-}
+// TestnetGenesisValidators are the 4 active public on-chain Testnet ML-DSA-65 ValidatorIDs.
+var TestnetGenesisValidators = zkpool.DefaultTrustedValidatorsForChain(zkpool.TestnetChainID)
 
 // ProfileByName returns the verified bootstrap profile for "testnet" or "mainnet".
 func ProfileByName(name string) (*NetworkProfile, error) {

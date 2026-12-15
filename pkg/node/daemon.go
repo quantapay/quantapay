@@ -275,6 +275,12 @@ func Start(cfg Config) (*Daemon, error) {
 	govCfg.VotingPeriodBlocks = 6
 	gov := governance.NewEngine(govCfg, host, []pqcrypto.Hash{id.SpendPKHash})
 
+	if len(cfg.Validators) == 0 && !cfg.Validator {
+		if defaults := zkpool.DefaultTrustedValidatorsForChain(cfg.ChainID); len(defaults) > 0 {
+			cfg.Validators = defaults
+			log.Printf("[pqpayd] Auto-loaded %d built-in trusted BFT validators for network %s", len(cfg.Validators), cfg.ChainID)
+		}
+	}
 	bft, err := parseValidatorRoster(cfg.Validators, id)
 	if err != nil {
 		return nil, err
@@ -1188,11 +1194,9 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 				}
 			}
 			if stakingAccepted && d.staking != nil {
-				if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 {
-					if d.bft.enabled() || (!d.cfg.Validator && len(activeWeights) > 1) {
-						d.bft.UpdateWeightedRoster(activeWeights)
-						d.ensureBFTLoopRunning()
-					}
+				if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 && d.bft.enabled() {
+					d.bft.UpdateWeightedRoster(activeWeights)
+					d.ensureBFTLoopRunning()
 				}
 			}
 		}
@@ -1233,29 +1237,38 @@ func (d *Daemon) verifySnapshotAuxStaking(
 		}
 	}
 
-	qcProposers := make(map[pqcrypto.Hash]struct{}, len(trustedWeights)+2)
-	for _, b := range snap.RecentBlocks {
-		if b == nil || b.ProposerSig == nil {
-			continue
-		}
-		hd := b.HeaderDigest()
-		if err := pqcrypto.VerifyMessage(b.ProposerSig, pqcrypto.CtxBlockPropose, hd[:]); err != nil {
-			continue
-		}
-		if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
-			continue
-		}
-		if err := zkpool.VerifySnapshotTipWeightedQC(b, trustedWeights); err == nil {
-			qcProposers[b.ProposerPKHash] = struct{}{}
-		}
-	}
-
 	byID := make(map[pqcrypto.Hash]*staking.ValidatorRecord, len(stSnap.Validators))
+	hasUntrustedActive := false
 	for _, rec := range stSnap.Validators {
 		if rec == nil || rec.ValidatorID.IsZero() {
 			continue
 		}
 		byID[rec.ValidatorID] = rec
+		if rec.Status == staking.StatusActive {
+			if _, isTrusted := trustedWeights[rec.ValidatorID]; !isTrusted {
+				hasUntrustedActive = true
+			}
+		}
+	}
+
+	var qcProposers map[pqcrypto.Hash]struct{}
+	if hasUntrustedActive {
+		qcProposers = make(map[pqcrypto.Hash]struct{}, len(trustedWeights)+2)
+		for _, b := range snap.RecentBlocks {
+			if b == nil || b.ProposerSig == nil {
+				continue
+			}
+			hd := b.HeaderDigest()
+			if err := pqcrypto.VerifyMessage(b.ProposerSig, pqcrypto.CtxBlockPropose, hd[:]); err != nil {
+				continue
+			}
+			if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
+				continue
+			}
+			if err := zkpool.VerifySnapshotTipWeightedQC(b, trustedWeights); err == nil {
+				qcProposers[b.ProposerPKHash] = struct{}{}
+			}
+		}
 	}
 
 	// Ensure every locally trusted validator remains present and un-evicted unless genuinely slashed.

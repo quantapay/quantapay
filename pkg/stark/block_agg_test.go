@@ -114,3 +114,53 @@ func TestBlockAggSTARK_256Txs(t *testing.T) {
 		proveDur.Round(time.Millisecond), verifyDur.Round(time.Microsecond),
 		float64(256*82*1024)/float64(len(proofBytes)))
 }
+
+func TestBlockAggSTARK_ModPWraparoundPrevented(t *testing.T) {
+	// Mathematical invariants: neither v1 (<=255 txs @ 56-bit) nor v2 (<=1024 txs @ 52-bit)
+	// can ever overflow uint64 or reach ModP.
+	if MaxShieldedValue > (ModP-1)/uint64(MaxBlockAggV1Txs) {
+		t.Fatalf("SECURITY FAILURE (v1): %d * %d >= ModP (%d)", MaxBlockAggV1Txs, MaxShieldedValue, ModP)
+	}
+	if MaxBlockAggFee > (ModP-1)/uint64(MaxBlockAggTxs) {
+		t.Fatalf("SECURITY FAILURE (v2): %d * %d >= ModP (%d)", MaxBlockAggTxs, MaxBlockAggFee, ModP)
+	}
+
+	// Verify deterministic AIR version selection: v1 for <=255 txs, v2 for >=256 txs.
+	airV1, err := NewBlockAggAIR(BlockAggPublicInputs{
+		BlockHeight:   1,
+		TxCount:       MaxBlockAggV1Txs,
+		TotalFees:     MaxShieldedValue,
+		BlockStmtRoot: DigestFromBytes("v1.root"),
+	})
+	if err != nil || airV1.Name() != "pqpay.block.agg.stark.v1" {
+		t.Fatalf("expected pqpay.block.agg.stark.v1 for <=255 txs, got air=%v err=%v", airV1, err)
+	}
+	airV2, err := NewBlockAggAIR(BlockAggPublicInputs{
+		BlockHeight:   1,
+		TxCount:       MaxBlockAggV1Txs + 1,
+		TotalFees:     MaxBlockAggFee,
+		BlockStmtRoot: DigestFromBytes("v2.root"),
+	})
+	if err != nil || airV2.Name() != "pqpay.block.agg.stark.v2" {
+		t.Fatalf("expected pqpay.block.agg.stark.v2 for 256 txs, got air=%v err=%v", airV2, err)
+	}
+
+	// Attempting to construct a 256-tx BlockAgg block whose fees wrap past MaxBlockAggFee / ModP MUST fail.
+	stmts := make([]Digest, 256)
+	fees := make([]uint64, 256)
+	for i := range stmts {
+		stmts[i] = DigestFromBytes("wrap.stmt", []byte{byte(i)})
+		fees[i] = MaxBlockAggFee // sums way past MaxBlockAggFee on tx #1
+	}
+	if _, _, err := ComputeBlockStmtRoot(stmts, fees); err == nil {
+		t.Fatal("expected ComputeBlockStmtRoot to reject total fees exceeding 52-bit MaxBlockAggFee")
+	}
+	if _, err := NewBlockAggAIR(BlockAggPublicInputs{
+		BlockHeight:   1,
+		TxCount:       256,
+		TotalFees:     MaxBlockAggFee + 1,
+		BlockStmtRoot: DigestFromBytes("wrap.root"),
+	}); err == nil {
+		t.Fatal("expected NewBlockAggAIR to reject TotalFees exceeding 52-bit MaxBlockAggFee")
+	}
+}
