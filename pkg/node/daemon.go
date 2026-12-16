@@ -285,6 +285,7 @@ func Start(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	bft.SetStrictQuorum(pool.StrictChainID())
 
 	var vaultSnap *vault.Snapshot
 	var stakeSnap *staking.Snapshot
@@ -341,6 +342,8 @@ func Start(cfg Config) (*Daemon, error) {
 						_ = oracleEng.ApplyStateOp(op, b.Height, wSnap)
 					case subscription.IsSubscriptionStateOp(op.Kind):
 						_, _ = subReg.ApplyStateOp(op, b.Height, oracleEng.TWAPPriceMicroUSD(), oracleEng.IsStaleFrozen())
+					case swap.IsSwapStateOp(op.Kind):
+						_, _, _ = swapReg.ApplyStateOp(op, b.Height, b.ParentRoot, b.Txs, pool, pool.StrictChainID())
 					default:
 						_, _ = stakeReg.ApplyStateOp(op, b.Height, pool)
 					}
@@ -354,6 +357,7 @@ func Start(cfg Config) (*Daemon, error) {
 						}
 					}
 					stakeReg.AccrueBlockReward(signers, b.ValidatorPay)
+					_, _ = stakeReg.AccrueGenesisAutoBond(b.ProposerPKHash, b.ValidatorPay)
 				}
 				_, _ = stakeReg.AdvanceEpochWeights(b.Height)
 				replayedBlocks++
@@ -939,6 +943,7 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 				}
 			}
 			d.staking.AccrueBlockReward(signers, b.ValidatorPay)
+			_, _ = d.staking.AccrueGenesisAutoBond(b.ProposerPKHash, b.ValidatorPay)
 		}
 		if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
 			d.bft.UpdateWeightedRoster(activeWeights)
@@ -974,8 +979,14 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 	}
 	if d.bft.enabled() {
 		weights, _, _ := d.bft.snapshotWeights()
-		if err := zkpool.VerifyWeightedQuorumCert(b, weights); err != nil {
+		if err := zkpool.VerifyWeightedQuorumCertStrict(b, weights, d.pool.StrictChainID()); err != nil {
 			log.Printf("[pqpayd] Rejected remote block #%d without valid stake-weighted ML-DSA-65 QuorumCert: %v", b.Height, err)
+			return
+		}
+	}
+	if len(b.EscrowReleases) > 0 {
+		if err := d.validateBlockStateOps(b); err != nil {
+			log.Printf("[pqpayd] Rejected remote block #%d with unauthorized EscrowReleases: %v", b.Height, err)
 			return
 		}
 	}
@@ -1010,7 +1021,7 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 		}
 		if d.bft.enabled() {
 			weights, _, _ := d.bft.snapshotWeights()
-			if err := zkpool.VerifyWeightedQuorumCert(b, weights); err != nil {
+			if err := zkpool.VerifyWeightedQuorumCertStrict(b, weights, d.pool.StrictChainID()); err != nil {
 				log.Printf("[pqpayd] Rejected sync block #%d without valid stake-weighted ML-DSA-65 QuorumCert: %v", b.Height, err)
 				break
 			}
@@ -1020,6 +1031,12 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 			if b.AppStateRoot != wantAppRoot {
 				log.Printf("[pqpayd] Rejected sync block #%d: AppStateRoot mismatch got=%s want=%s",
 					b.Height, b.AppStateRoot.Short(), wantAppRoot.Short())
+				break
+			}
+		}
+		if len(b.EscrowReleases) > 0 {
+			if err := d.validateBlockStateOps(b); err != nil {
+				log.Printf("[pqpayd] Rejected sync block #%d with unauthorized EscrowReleases: %v", b.Height, err)
 				break
 			}
 		}
@@ -1052,6 +1069,7 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 					}
 				}
 				d.staking.AccrueBlockReward(signers, b.ValidatorPay)
+				_, _ = d.staking.AccrueGenesisAutoBond(b.ProposerPKHash, b.ValidatorPay)
 			}
 			if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
 				d.bft.UpdateWeightedRoster(activeWeights)
@@ -1277,7 +1295,7 @@ func (d *Daemon) verifySnapshotAuxStaking(
 			if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
 				continue
 			}
-			if err := zkpool.VerifySnapshotTipWeightedQC(b, trustedWeights); err == nil {
+			if err := zkpool.VerifySnapshotTipWeightedQCStrict(b, trustedWeights, d.pool.StrictChainID()); err == nil {
 				qcProposers[b.ProposerPKHash] = struct{}{}
 			}
 		}
@@ -1356,9 +1374,11 @@ func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
 		return nil, fmt.Errorf("genesis fair-launch gate active until UTC unix %d", d.cfg.GenesisTimeUnix)
 	}
 	pending := d.drainMempool()
+	validTxs := d.pool.FilterValidCandidates(pending)
 	pendingOps := d.drainStateOps()
+	validOps, releases := d.planBlockStateOpsAndEscrowReleases(d.pool.Height()+1, d.pool.Root(), validTxs, pendingOps)
 	d.pool.SetAppStateRoot(d.ComputeAppStateRoot())
-	blk, err := d.pool.ProduceBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps)
+	blk, err := d.pool.ProduceBlockWithOpsAndReleases(d.identity, d.rewardAddr, validTxs, validOps, releases)
 	if err != nil {
 		return nil, err
 	}

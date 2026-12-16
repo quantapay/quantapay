@@ -73,7 +73,8 @@ type bftState struct {
 	rosterSet        map[pqcrypto.Hash]struct{} // O(1) membership lookup
 	weights          map[pqcrypto.Hash]uint64   // bonded QTP stake weight per active validator
 	totalStake       uint64                     // sum of active validator stake weights
-	quorumStake      uint64                     // ceil(2/3 * totalStake) stake-weighted quorum threshold
+	quorumStake      uint64                     // weighted quorum threshold (strict > 2/3 on Mainnet, ceil(2/3) otherwise)
+	strictQuorum     bool                       // enforce strict > 2*S/3 (floor(2*S/3)+1) when true (Mainnet)
 	equalWeights     bool                       // true when every active validator has identical stake
 	selfID           pqcrypto.Hash
 	selfInRoster     bool
@@ -147,6 +148,15 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 		_, bs.selfInRoster = bs.rosterSet[selfID]
 	}
 	return bs, nil
+}
+
+// SetStrictQuorum configures whether stake-weighted BFT quorums enforce strict > 2*S/3
+// (floor(2*S/3)+1, required on Mainnet/strict ChainIDs) instead of ceil(2*S/3).
+func (b *bftState) SetStrictQuorum(strict bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.strictQuorum = strict
+	b.quorumStake = zkpool.WeightedQuorumThresholdFor(b.totalStake, strict)
 }
 
 func (b *bftState) enabled() bool {
@@ -228,7 +238,7 @@ func (b *bftState) updateWeightedRosterLocked(activeWeights map[pqcrypto.Hash]ui
 	b.rosterSet = nextSet
 	b.weights = nextWeights
 	b.totalStake = total
-	b.quorumStake = zkpool.WeightedQuorumThreshold(total)
+	b.quorumStake = zkpool.WeightedQuorumThresholdFor(total, b.strictQuorum)
 	b.equalWeights = allEqual
 	b.quorum = zkpool.QuorumThreshold(len(nextList))
 	_, b.selfInRoster = nextSet[b.selfID]
@@ -691,9 +701,11 @@ func (d *Daemon) bftTick() {
 	d.bft.mu.Unlock()
 
 	pending := d.drainMempool()
+	validTxs := d.pool.FilterValidCandidates(pending)
 	pendingOps := d.drainStateOps()
+	validOps, releases := d.planBlockStateOpsAndEscrowReleases(nextHeight, d.pool.Root(), validTxs, pendingOps)
 	d.pool.SetAppStateRoot(d.ComputeAppStateRoot())
-	cand, err := d.pool.BuildCandidateBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps, round)
+	cand, err := d.pool.BuildCandidateBlockWithOpsAndReleases(d.identity, d.rewardAddr, validTxs, validOps, releases, round)
 	if err != nil {
 		log.Printf("[pqpayd] BFT candidate build error (h=%d r=%d): %v", nextHeight, round, err)
 		return
@@ -915,7 +927,7 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 		return true, false
 	}
 	weights, _, _ := d.bft.snapshotWeights()
-	if err := zkpool.VerifyZKQuorumCert(qc, weights); err != nil {
+	if err := zkpool.VerifyZKQuorumCertStrict(qc, weights, d.pool.StrictChainID()); err != nil {
 		log.Printf("[pqpayd] BFT rejected invalid linear QC (h=%d r=%d phase=%d): %v",
 			qc.Height, qc.Round, qc.Phase, err)
 		return false, false
@@ -1068,10 +1080,17 @@ func (d *Daemon) finalizeBFTBlock(blk *zkpool.ZKBlock) {
 		return
 	}
 	weights, _, _ := d.bft.snapshotWeights()
-	if err := zkpool.VerifyWeightedQuorumCert(blk, weights); err != nil {
+	if err := zkpool.VerifyWeightedQuorumCertStrict(blk, weights, d.pool.StrictChainID()); err != nil {
 		d.syncMu.Unlock()
 		log.Printf("[pqpayd] BFT finalize QC verification failed #%d: %v", blk.Height, err)
 		return
+	}
+	if len(blk.EscrowReleases) > 0 {
+		if err := d.validateBlockStateOps(blk); err != nil {
+			d.syncMu.Unlock()
+			log.Printf("[pqpayd] BFT finalize rejected unauthorized EscrowReleases at #%d: %v", blk.Height, err)
+			return
+		}
 	}
 	if err := d.pool.ApplyReplicatedBlock(blk); err != nil {
 		d.syncMu.Unlock()

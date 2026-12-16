@@ -17,6 +17,7 @@ import (
 	"pqpay/pkg/contracts"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/stark"
 	"pqpay/pkg/zkpool"
 )
 
@@ -26,10 +27,40 @@ const (
 	StatusRefunded = "UNESCROWED_REFUND_RECORDED"
 	StatusPunished = "UNESCROWED_PUNISH_RECORDED"
 
-	MinRefundBlocks uint64 = 4
-	MinPunishGap    uint64 = 4
-	MaxSwaps               = 2048
+	// Canonical on-chain escrow-backed swap statuses (GHSA-w724-mmcx-95fc resolved).
+	StatusEscrowLocked   = "LOCKED"
+	StatusEscrowClaimed  = "CLAIMED"
+	StatusEscrowRefunded = "REFUNDED"
+	StatusEscrowPunished = "PUNISHED"
+
+	MinRefundBlocks         uint64 = 4
+	MinStrictRefundBlocks   uint64 = 400 // 20 minutes at 3s blocks (safe finality margin without multi-hour LP option decay)
+	MinDirectedTimelockGapSec uint64 = 1800 // 30 minutes directed first-locked > second-locked safety gap
+	MinPunishGap            uint64 = 4
+	MaxSwaps                       = 2048
+
+	RoleInitiatorFirst  = "INITIATOR_FIRST"
+	RoleResponderSecond = "RESPONDER_SECOND"
 )
+
+func normalizeSwapStatusFor(s string, escrowBacked bool) string {
+	upper := strings.ToUpper(strings.TrimSpace(s))
+	if escrowBacked {
+		switch upper {
+		case "", StatusLocked, StatusEscrowLocked:
+			return StatusEscrowLocked
+		case StatusClaimed, StatusEscrowClaimed:
+			return StatusEscrowClaimed
+		case StatusRefunded, StatusEscrowRefunded:
+			return StatusEscrowRefunded
+		case StatusPunished, StatusEscrowPunished:
+			return StatusEscrowPunished
+		default:
+			return s
+		}
+	}
+	return normalizeSwapStatus(s)
+}
 
 func normalizeSwapStatus(s string) string {
 	switch strings.ToUpper(strings.TrimSpace(s)) {
@@ -52,26 +83,32 @@ type Swap struct {
 	ID                   pqcrypto.Hash `json:"id"`
 	Direction            string        `json:"direction"` // "QTP_TO_EVM", "EVM_TO_QTP", "QTP_TO_XMR", "QTP_TO_ZEC", etc.
 	InitiatorPKHash      pqcrypto.Hash `json:"initiator_pk_hash"`
-	RecipientPKHash      pqcrypto.Hash `json:"recipient_pk_hash"`
-	RecipientAddress     string        `json:"recipient_address,omitempty"`
-	QTPAmountAtomic      uint64        `json:"qtp_amount_atomic"`
-	QTPAmount            string        `json:"qtp_amount"`
-	HashLock             pqcrypto.Hash `json:"hash_lock"`                // SHA-256(preimage) for EVM/BTC/ZEC; xmrClaimPub (P_A) for XMR_ED25519
-	XMRRefundPub         pqcrypto.Hash `json:"xmr_refund_pub,omitempty"` // P_B = s_B*B required on XMR_ED25519 Refund-Reveal
-	PredicateHash        pqcrypto.Hash `json:"predicate_hash"`
-	EVMChain             string        `json:"evm_chain"`
-	EVMToken             string        `json:"evm_token"` // "LUSD", "DAI", "ETH", "POL", "USDC", "USDT", "BTC", "ZEC", or "XMR"
-	EVMAmount            string        `json:"evm_amount"`
-	EVMTokenContract     string        `json:"evm_token_contract,omitempty"`
-	EVMHTLCContract      string        `json:"evm_htlc_contract,omitempty"`
-	EVMMode              string        `json:"evm_mode,omitempty"` // "EPHEMERAL_CREATE2", "STANDARD_HTLC", "BTC_HTLC", "ZEC_P2SH", or "XMR_ED25519"
-	EVMSwapID            string        `json:"evm_swap_id,omitempty"`
-	CreatedHeight        uint64        `json:"created_height"`
-	RefundHeight         uint64        `json:"refund_height"`
-	PunishHeight         uint64        `json:"punish_height,omitempty"` // For XMR_ED25519: height after which recipient can seize QTP if initiator fails to reveal s_B
-	Nonce                uint64        `json:"nonce"`
-	Status               string        `json:"status"`
-	EscrowBacked         bool          `json:"escrow_backed"` // False until an on-chain L1 note/HTLC transaction backs the QTP leg
+	RecipientPKHash        pqcrypto.Hash `json:"recipient_pk_hash"`
+	RecipientAddress       string        `json:"recipient_address,omitempty"`
+	RefundAddress          string        `json:"refund_address,omitempty"`
+	QTPAmountAtomic        uint64        `json:"qtp_amount_atomic"`
+	QTPAmount              string        `json:"qtp_amount"`
+	HashLock               pqcrypto.Hash `json:"hash_lock"`                // SHA-256(preimage) for EVM/BTC/ZEC; xmrClaimPub (P_A) for XMR_ED25519
+	HashLockPoseidon       stark.Digest  `json:"hash_lock_poseidon,omitempty"` // Split-boundary 8x32-bit Goldilocks commitment
+	XMRRefundPub           pqcrypto.Hash `json:"xmr_refund_pub,omitempty"` // P_B = s_B*B required on XMR_ED25519 Refund-Reveal
+	PredicateHash          pqcrypto.Hash `json:"predicate_hash"`
+	EVMChain               string        `json:"evm_chain"`
+	EVMToken               string        `json:"evm_token"` // "LUSD", "DAI", "ETH", "POL", "USDC", "USDT", "BTC", "ZEC", or "XMR"
+	EVMAmount              string        `json:"evm_amount"`
+	EVMTokenContract       string        `json:"evm_token_contract,omitempty"`
+	EVMHTLCContract        string        `json:"evm_htlc_contract,omitempty"`
+	EVMMode                string        `json:"evm_mode,omitempty"` // "EPHEMERAL_CREATE2", "STANDARD_HTLC", "BTC_HTLC", "ZEC_P2SH", or "XMR_ED25519"
+	EVMSwapID              string        `json:"evm_swap_id,omitempty"`
+	CreatedHeight          uint64        `json:"created_height"`
+	RefundHeight           uint64        `json:"refund_height"`
+	PunishHeight           uint64        `json:"punish_height,omitempty"` // For XMR_ED25519: height after which recipient can seize QTP if initiator fails to reveal s_B
+	CounterpartyTimeoutSec uint64        `json:"counterparty_timeout_sec,omitempty"`
+	SwapRole               string        `json:"swap_role,omitempty"`
+	Nonce                  uint64        `json:"nonce"`
+	Status                 string        `json:"status"`
+	EscrowBacked           bool          `json:"escrow_backed"` // True only when backed by verified on-chain L1 FundingTx
+	FundingTxHash          pqcrypto.Hash `json:"funding_tx_hash,omitempty"`
+	ReleaseCommitment      stark.Digest  `json:"release_commitment,omitempty"`
 	RevealedPreimage     string        `json:"revealed_preimage,omitempty"`      // Revealed 32-byte secret (or XMR s_A) upon Claim
 	RevealedRefundSecret string        `json:"revealed_refund_secret,omitempty"` // Revealed XMR s_B upon Refund-Reveal
 	ClaimedHeight        uint64        `json:"claimed_height,omitempty"`
@@ -82,23 +119,27 @@ type Swap struct {
 
 // CreateSwapRequest is signed by the QTP swap initiator's ML-DSA-87 SpendKey.
 type CreateSwapRequest struct {
-	Direction        string                      `json:"direction"`
-	RecipientPKHash  pqcrypto.Hash               `json:"recipient_pk_hash"`
-	RecipientAddress string                      `json:"recipient_address,omitempty"`
-	QTPAmountAtomic  uint64                      `json:"qtp_amount_atomic"`
-	HashLock         pqcrypto.Hash               `json:"hash_lock"`
-	XMRRefundPub     pqcrypto.Hash               `json:"xmr_refund_pub,omitempty"`
-	EVMChain         string                      `json:"evm_chain"`
-	EVMToken         string                      `json:"evm_token"`
-	EVMAmount        string                      `json:"evm_amount"`
-	EVMTokenContract string                      `json:"evm_token_contract,omitempty"`
-	EVMHTLCContract  string                      `json:"evm_htlc_contract,omitempty"`
-	EVMMode          string                      `json:"evm_mode,omitempty"`
-	EVMSwapID        string                      `json:"evm_swap_id,omitempty"`
-	RefundBlocks     uint64                      `json:"refund_blocks"`
-	PunishBlocks     uint64                      `json:"punish_blocks,omitempty"` // Extra blocks past RefundHeight for XMR Punish window
-	Nonce            uint64                      `json:"nonce"`
-	InitiatorSig     *pqcrypto.SignatureEnvelope `json:"initiator_sig"`
+	Direction              string                      `json:"direction"`
+	RecipientPKHash        pqcrypto.Hash               `json:"recipient_pk_hash"`
+	RecipientAddress       string                      `json:"recipient_address,omitempty"`
+	RefundAddress          string                      `json:"refund_address,omitempty"`
+	QTPAmountAtomic        uint64                      `json:"qtp_amount_atomic"`
+	HashLock               pqcrypto.Hash               `json:"hash_lock"`
+	XMRRefundPub           pqcrypto.Hash               `json:"xmr_refund_pub,omitempty"`
+	EVMChain               string                      `json:"evm_chain"`
+	EVMToken               string                      `json:"evm_token"`
+	EVMAmount              string                      `json:"evm_amount"`
+	EVMTokenContract       string                      `json:"evm_token_contract,omitempty"`
+	EVMHTLCContract        string                      `json:"evm_htlc_contract,omitempty"`
+	EVMMode                string                      `json:"evm_mode,omitempty"`
+	EVMSwapID              string                      `json:"evm_swap_id,omitempty"`
+	RefundBlocks           uint64                      `json:"refund_blocks"`
+	PunishBlocks           uint64                      `json:"punish_blocks,omitempty"` // Extra blocks past RefundHeight for XMR Punish window
+	CounterpartyTimeoutSec uint64                      `json:"counterparty_timeout_sec,omitempty"`
+	SwapRole               string                      `json:"swap_role,omitempty"`
+	Nonce                  uint64                      `json:"nonce"`
+	FundingTx              *zkpool.ZKTransaction       `json:"funding_tx,omitempty"` // Optional on-chain L1 shielded funding tx into SwapEscrowAddress()
+	InitiatorSig           *pqcrypto.SignatureEnvelope `json:"initiator_sig"`
 }
 
 // ClaimSwapRequest reveals the 32-byte preimage (or Monero spend-key share s_A) signed by recipient.
@@ -122,27 +163,30 @@ type PunishSwapRequest struct {
 	RecipientSig *pqcrypto.SignatureEnvelope `json:"recipient_sig"`
 }
 
-// Snapshot serializes all swaps, orderbook offers, and order fills for crash-safe persistence.
+// Snapshot serializes all swaps, used funding tx hashes, orderbook offers, and order fills for crash-safe persistence.
 type Snapshot struct {
-	Swaps  []*Swap          `json:"swaps,omitempty"`
-	Offers []*SwapOffer     `json:"offers,omitempty"`
-	Fills  []*SwapOrderFill `json:"fills,omitempty"`
+	Swaps          []*Swap          `json:"swaps,omitempty"`
+	UsedFundingTxs []pqcrypto.Hash  `json:"used_funding_txs,omitempty"`
+	Offers         []*SwapOffer     `json:"offers,omitempty"`
+	Fills          []*SwapOrderFill `json:"fills,omitempty"`
 }
 
 // Registry manages trustless cross-chain HTLC/XMR swaps and the P2P Maker/Taker orderbook.
 type Registry struct {
-	mu     sync.RWMutex
-	swaps  map[pqcrypto.Hash]*Swap
-	offers map[pqcrypto.Hash]*SwapOffer
-	fills  map[pqcrypto.Hash]*SwapOrderFill
+	mu             sync.RWMutex
+	swaps          map[pqcrypto.Hash]*Swap
+	usedFundingTxs map[pqcrypto.Hash]struct{}
+	offers         map[pqcrypto.Hash]*SwapOffer
+	fills          map[pqcrypto.Hash]*SwapOrderFill
 }
 
 // NewRegistry returns an empty swap & orderbook registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		swaps:  make(map[pqcrypto.Hash]*Swap),
-		offers: make(map[pqcrypto.Hash]*SwapOffer),
-		fills:  make(map[pqcrypto.Hash]*SwapOrderFill),
+		swaps:          make(map[pqcrypto.Hash]*Swap),
+		usedFundingTxs: make(map[pqcrypto.Hash]struct{}),
+		offers:         make(map[pqcrypto.Hash]*SwapOffer),
+		fills:          make(map[pqcrypto.Hash]*SwapOrderFill),
 	}
 }
 
@@ -155,10 +199,18 @@ func Restore(snap *Snapshot) *Registry {
 	for _, s := range snap.Swaps {
 		if s != nil && !s.ID.IsZero() {
 			cp := *s
-			cp.Status = normalizeSwapStatus(cp.Status)
-			cp.EscrowBacked = false
+			cp.EscrowBacked = s.EscrowBacked && !s.FundingTxHash.IsZero()
+			cp.Status = normalizeSwapStatusFor(cp.Status, cp.EscrowBacked)
 			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 			r.swaps[cp.ID] = &cp
+			if cp.EscrowBacked {
+				r.usedFundingTxs[cp.FundingTxHash] = struct{}{}
+			}
+		}
+	}
+	for _, h := range snap.UsedFundingTxs {
+		if !h.IsZero() {
+			r.usedFundingTxs[h] = struct{}{}
 		}
 	}
 	for _, o := range snap.Offers {
@@ -178,7 +230,7 @@ func Restore(snap *Snapshot) *Registry {
 	return r
 }
 
-// ReplaceFromSnapshot atomically replaces swaps, offers, and fills from a verified remote snapshot.
+// ReplaceFromSnapshot atomically replaces swaps, used funding hashes, offers, and fills from a verified remote snapshot.
 func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 	if snap == nil {
 		return
@@ -186,13 +238,22 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	nextSwaps := make(map[pqcrypto.Hash]*Swap, len(snap.Swaps))
+	nextUsed := make(map[pqcrypto.Hash]struct{}, len(snap.UsedFundingTxs))
 	for _, s := range snap.Swaps {
 		if s != nil && !s.ID.IsZero() {
 			cp := *s
-			cp.Status = normalizeSwapStatus(cp.Status)
-			cp.EscrowBacked = false
+			cp.EscrowBacked = s.EscrowBacked && !s.FundingTxHash.IsZero()
+			cp.Status = normalizeSwapStatusFor(cp.Status, cp.EscrowBacked)
 			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 			nextSwaps[cp.ID] = &cp
+			if cp.EscrowBacked {
+				nextUsed[cp.FundingTxHash] = struct{}{}
+			}
+		}
+	}
+	for _, h := range snap.UsedFundingTxs {
+		if !h.IsZero() {
+			nextUsed[h] = struct{}{}
 		}
 	}
 	nextOffers := make(map[pqcrypto.Hash]*SwapOffer, len(snap.Offers))
@@ -212,11 +273,12 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 		}
 	}
 	r.swaps = nextSwaps
+	r.usedFundingTxs = nextUsed
 	r.offers = nextOffers
 	r.fills = nextFills
 }
 
-// Snapshot exports a deterministic copy of all swaps, offers, and fills.
+// Snapshot exports a deterministic copy of all swaps, used funding tx hashes, offers, and fills.
 func (r *Registry) Snapshot() *Snapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -227,6 +289,13 @@ func (r *Registry) Snapshot() *Snapshot {
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID.Hex() < out[j].ID.Hex()
+	})
+	used := make([]pqcrypto.Hash, 0, len(r.usedFundingTxs))
+	for h := range r.usedFundingTxs {
+		used = append(used, h)
+	}
+	sort.Slice(used, func(i, j int) bool {
+		return used[i].Hex() < used[j].Hex()
 	})
 	offers := make([]*SwapOffer, 0, len(r.offers))
 	for _, o := range r.offers {
@@ -245,7 +314,7 @@ func (r *Registry) Snapshot() *Snapshot {
 	sort.Slice(fills, func(i, j int) bool {
 		return fills[i].ID.Hex() < fills[j].ID.Hex()
 	})
-	return &Snapshot{Swaps: out, Offers: offers, Fills: fills}
+	return &Snapshot{Swaps: out, UsedFundingTxs: used, Offers: offers, Fills: fills}
 }
 
 // List returns all swaps sorted by creation height descending.
@@ -255,8 +324,8 @@ func (r *Registry) List() []*Swap {
 	out := make([]*Swap, 0, len(r.swaps))
 	for _, s := range r.swaps {
 		cp := *s
-		cp.Status = normalizeSwapStatus(cp.Status)
-		cp.EscrowBacked = false
+		cp.EscrowBacked = s.EscrowBacked && !s.FundingTxHash.IsZero()
+		cp.Status = normalizeSwapStatusFor(cp.Status, cp.EscrowBacked)
 		cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 		out = append(out, &cp)
 	}
@@ -315,7 +384,58 @@ func CreateDigest(req *CreateSwapRequest) pqcrypto.Hash {
 		binary.LittleEndian.PutUint64(pb[:], req.PunishBlocks)
 		parts = append(parts, req.XMRRefundPub[:], pb[:])
 	}
+	if ra := strings.TrimSpace(req.RefundAddress); ra != "" || req.CounterpartyTimeoutSec > 0 || strings.TrimSpace(req.SwapRole) != "" {
+		var ct [8]byte
+		binary.LittleEndian.PutUint64(ct[:], req.CounterpartyTimeoutSec)
+		parts = append(parts, []byte("pqpay.swap.escrow.create.v2:"), []byte(ra), ct[:], []byte(strings.ToUpper(strings.TrimSpace(req.SwapRole))))
+	}
 	return pqcrypto.HashDomain("pqpay.swap.create.v1", parts...)
+}
+
+// ValidateDirectedTimelocks enforces directed HTLC lock safety: the first-locked leg MUST
+// have at least MinDirectedTimelockGapSec more timeout than the second-locked leg so it
+// never expires before counterparty finality. On strict networks (Mainnet), also requires
+// CounterpartyTimeoutSec > 0 and RefundBlocks >= MinStrictRefundBlocks (20 minutes at 3s).
+func ValidateDirectedTimelocks(req *CreateSwapRequest, blockIntervalSec uint64, strict bool) error {
+	if req == nil {
+		return errors.New("nil CreateSwapRequest")
+	}
+	if blockIntervalSec == 0 {
+		blockIntervalSec = 3
+	}
+	if strict && req.RefundBlocks < MinStrictRefundBlocks {
+		return fmt.Errorf("mainnet escrow swap refund_blocks %d below strict minimum %d (20m finality safety)",
+			req.RefundBlocks, MinStrictRefundBlocks)
+	}
+	if strict && req.CounterpartyTimeoutSec == 0 {
+		return errors.New("mainnet escrow swap requires non-zero counterparty_timeout_sec for directed timelock safety")
+	}
+	if req.CounterpartyTimeoutSec == 0 {
+		return nil
+	}
+	qtpSec := req.RefundBlocks * blockIntervalSec
+	if req.RefundBlocks > 0 && qtpSec/req.RefundBlocks != blockIntervalSec {
+		return errors.New("refund_blocks timeout seconds overflow")
+	}
+	role := strings.ToUpper(strings.TrimSpace(req.SwapRole))
+	if role == "" {
+		role = RoleInitiatorFirst
+	}
+	switch role {
+	case RoleInitiatorFirst:
+		if qtpSec < req.CounterpartyTimeoutSec+MinDirectedTimelockGapSec {
+			return fmt.Errorf("directed timelock violation (%s): QTP timeout %ds must exceed counterparty %ds by >=%ds",
+				role, qtpSec, req.CounterpartyTimeoutSec, MinDirectedTimelockGapSec)
+		}
+	case RoleResponderSecond:
+		if req.CounterpartyTimeoutSec < qtpSec+MinDirectedTimelockGapSec {
+			return fmt.Errorf("directed timelock violation (%s): counterparty timeout %ds must exceed QTP %ds by >=%ds",
+				role, req.CounterpartyTimeoutSec, qtpSec, MinDirectedTimelockGapSec)
+		}
+	default:
+		return fmt.Errorf("invalid swap_role %q (use %s or %s)", req.SwapRole, RoleInitiatorFirst, RoleResponderSecond)
+	}
+	return nil
 }
 
 // ClaimDigest computes the canonical SigHash signed by the recipient under pqcrypto.CtxSpendAuth

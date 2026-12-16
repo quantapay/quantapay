@@ -42,6 +42,7 @@ const (
 	DefaultMaxDelegationMultiplier    uint64 = 20        // Hard ceiling: delegated stake <= 20x validator self-bond
 	DefaultSaturationCapBps           uint16 = 1500      // Cardano-style 15.00% single-validator BFT voting & reward saturation cap
 	DefaultMinValidatorsForSaturation int    = 8         // Saturation activates once >= 8 active validators exist (8 * 15% = 120% > 100%)
+	MainnetGenesisAutoBondBps         uint16 = 7500      // 75% auto-bonded / 25% liquid from Block #1 until 250 QTP under 0% premine
 	MaxValidators                            = 64
 	MaxMonikerLen                            = 48
 	MaxP2PAddrLen                            = 128
@@ -55,17 +56,19 @@ const (
 
 // Policy configures validator staking thresholds, Sybil churn limits, anti-centralization caps, and epoch timings.
 type Policy struct {
-	MinStakeAtomic             uint64 `json:"min_stake_atomic"`
-	MinStakeBootstrapAtomic    uint64 `json:"min_stake_bootstrap_atomic,omitempty"` // Optional Day-0 floor that ramps linearly to MinStakeAtomic over MinStakeRampBlocks
-	MinStakeRampBlocks         uint64 `json:"min_stake_ramp_blocks,omitempty"`      // Block horizon over which Day-0 MinStakeBootstrapAtomic ramps to MinStakeAtomic (0 = flat)
-	EpochBlocks                uint64 `json:"epoch_blocks"`
-	UnbondDelayBlocks          uint64 `json:"unbond_delay_blocks"`
-	MaxActivationsPerEpoch     int    `json:"max_activations_per_epoch"`
-	BootstrapGuardBlocks       uint64 `json:"bootstrap_guard_blocks"`
-	RequireOnChainBond         bool   `json:"require_on_chain_bond"`
-	MaxDelegationMultiplier    uint64 `json:"max_delegation_multiplier,omitempty"`     // Hard cap: delegated <= MaxDelegationMultiplier * self-bond (0 = disabled)
-	SaturationCapBps           uint16 `json:"saturation_cap_bps,omitempty"`            // Max single-validator BFT weight & reward share in bps (1500 = 15%, 0 = disabled)
-	MinValidatorsForSaturation int    `json:"min_validators_for_saturation,omitempty"` // Minimum active validators before saturation cap engages
+	MinStakeAtomic              uint64 `json:"min_stake_atomic"`
+	MinStakeBootstrapAtomic     uint64 `json:"min_stake_bootstrap_atomic,omitempty"` // Optional Day-0 floor that ramps linearly to MinStakeAtomic over MinStakeRampBlocks
+	MinStakeRampBlocks          uint64 `json:"min_stake_ramp_blocks,omitempty"`      // Block horizon over which Day-0 MinStakeBootstrapAtomic ramps to MinStakeAtomic (0 = flat)
+	EpochBlocks                 uint64 `json:"epoch_blocks"`
+	UnbondDelayBlocks           uint64 `json:"unbond_delay_blocks"`
+	MaxActivationsPerEpoch      int    `json:"max_activations_per_epoch"`
+	BootstrapGuardBlocks        uint64 `json:"bootstrap_guard_blocks"`
+	RequireOnChainBond          bool   `json:"require_on_chain_bond"`
+	MaxDelegationMultiplier     uint64 `json:"max_delegation_multiplier,omitempty"`     // Hard cap: delegated <= MaxDelegationMultiplier * self-bond (0 = disabled)
+	SaturationCapBps            uint16 `json:"saturation_cap_bps,omitempty"`            // Max single-validator BFT weight & reward share in bps (1500 = 15%, 0 = disabled)
+	MinValidatorsForSaturation  int    `json:"min_validators_for_saturation,omitempty"` // Minimum active validators before saturation cap engages
+	GenesisAutoBondBps          uint16 `json:"genesis_auto_bond_bps,omitempty"`         // Basis points of proposer block rewards auto-bonded until target under 0% premine
+	GenesisAutoBondTargetAtomic uint64 `json:"genesis_auto_bond_target_atomic,omitempty"`
 }
 
 // EffectiveMinStakeAtomic returns the deterministic consensus-enforced minimum validator
@@ -114,17 +117,19 @@ func DefaultTestnetPolicy() Policy {
 // 14-day unbonding, and Day-1 bootstrap protection.
 func DefaultMainnetPolicy() Policy {
 	return Policy{
-		MinStakeAtomic:             MainnetMinStakeQTP * monetary.AtomicUnitsPerCoin,
-		MinStakeBootstrapAtomic:    MainnetBootstrapMinStakeQTP * monetary.AtomicUnitsPerCoin,
-		MinStakeRampBlocks:         MainnetMinStakeRampBlocks,
-		EpochBlocks:                MainnetEpochBlocks,
-		UnbondDelayBlocks:          MainnetUnbondBlocks,
-		MaxActivationsPerEpoch:     MainnetMaxActivations,
-		BootstrapGuardBlocks:       MainnetBootstrapGuardBlks,
-		RequireOnChainBond:         true,
-		MaxDelegationMultiplier:    DefaultMaxDelegationMultiplier,
-		SaturationCapBps:           DefaultSaturationCapBps,
-		MinValidatorsForSaturation: DefaultMinValidatorsForSaturation,
+		MinStakeAtomic:              MainnetMinStakeQTP * monetary.AtomicUnitsPerCoin,
+		MinStakeBootstrapAtomic:     MainnetBootstrapMinStakeQTP * monetary.AtomicUnitsPerCoin,
+		MinStakeRampBlocks:          MainnetMinStakeRampBlocks,
+		EpochBlocks:                 MainnetEpochBlocks,
+		UnbondDelayBlocks:           MainnetUnbondBlocks,
+		MaxActivationsPerEpoch:      MainnetMaxActivations,
+		BootstrapGuardBlocks:        MainnetBootstrapGuardBlks,
+		RequireOnChainBond:          true,
+		MaxDelegationMultiplier:     DefaultMaxDelegationMultiplier,
+		SaturationCapBps:            DefaultSaturationCapBps,
+		MinValidatorsForSaturation:  DefaultMinValidatorsForSaturation,
+		GenesisAutoBondBps:          MainnetGenesisAutoBondBps,
+		GenesisAutoBondTargetAtomic: MainnetBootstrapMinStakeQTP * monetary.AtomicUnitsPerCoin,
 	}
 }
 
@@ -136,6 +141,8 @@ type ValidatorRecord struct {
 	RewardAddress          string        `json:"reward_address,omitempty"`
 	StakeAtomic            uint64        `json:"stake_atomic"`
 	StakeQTP               string        `json:"stake_qtp"`
+	AutoBondedAtomic       uint64        `json:"auto_bonded_atomic,omitempty"`
+	AutoBondedQTP          string        `json:"auto_bonded_qtp,omitempty"`
 	DelegatedStakeAtomic   uint64        `json:"delegated_stake_atomic,omitempty"`
 	DelegatedStakeQTP      string        `json:"delegated_stake_qtp,omitempty"`
 	TotalStakeAtomic       uint64        `json:"total_stake_atomic,omitempty"`
@@ -176,6 +183,7 @@ func (v *ValidatorRecord) EffectiveStake() uint64 {
 
 func (v *ValidatorRecord) refreshFormatted() {
 	v.StakeQTP = monetary.FormatQTP(v.StakeAtomic)
+	v.AutoBondedQTP = monetary.FormatQTP(v.AutoBondedAtomic)
 	v.DelegatedStakeQTP = monetary.FormatQTP(v.DelegatedStakeAtomic)
 	v.TotalStakeAtomic = v.EffectiveStake()
 	v.TotalStakeQTP = monetary.FormatQTP(v.TotalStakeAtomic)
@@ -245,6 +253,9 @@ func NewRegistry(pol Policy, genesisIDs []pqcrypto.Hash) *Registry {
 }
 
 // SeedGenesis idempotently ensures every genesis BFT validator ID is present and ACTIVE.
+// On 0%-premine Mainnet policies with GenesisAutoBondBps > 0, genesis validators start at
+// 0 bonded QTP (zero phantom supply) and auto-bond 75% of earned block rewards until reaching
+// GenesisAutoBondTargetAtomic (250 QTP), leaving 25% liquid for the Day-0 shielded pool.
 func (r *Registry) SeedGenesis(genesisIDs []pqcrypto.Hash) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -255,10 +266,14 @@ func (r *Registry) SeedGenesis(genesisIDs []pqcrypto.Hash) {
 		if _, exists := r.validators[id]; exists {
 			continue
 		}
+		initStake := r.policy.EffectiveMinStakeAtomic(0) * 10
+		if r.policy.GenesisAutoBondBps > 0 && r.policy.GenesisAutoBondTargetAtomic > 0 {
+			initStake = 0
+		}
 		rec := &ValidatorRecord{
 			ValidatorID:      id,
 			Moniker:          fmt.Sprintf("genesis-validator-%d", i+1),
-			StakeAtomic:      r.policy.EffectiveMinStakeAtomic(0) * 10,
+			StakeAtomic:      initStake,
 			CommissionBps:    DefaultCommissionBps,
 			Status:           StatusActive,
 			Genesis:          true,
@@ -268,6 +283,40 @@ func (r *Registry) SeedGenesis(genesisIDs []pqcrypto.Hash) {
 		rec.refreshFormatted()
 		r.validators[id] = rec
 	}
+}
+
+// AccrueGenesisAutoBond converts up to GenesisAutoBondBps (e.g. 75%) of a genesis proposer's
+// earned block reward into bonded StakeAtomic until reaching GenesisAutoBondTargetAtomic (250 QTP),
+// resolving the 0%-premine Genesis Catch-22 while keeping 25% liquid from Block #1.
+func (r *Registry) AccrueGenesisAutoBond(proposerID pqcrypto.Hash, rewardAtomic uint64) (autoBonded, liquid uint64) {
+	if r.policy.GenesisAutoBondBps == 0 || r.policy.GenesisAutoBondTargetAtomic == 0 || rewardAtomic == 0 {
+		return 0, rewardAtomic
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.validators[proposerID]
+	if !ok || v.Status != StatusActive || !v.Genesis || v.StakeAtomic >= r.policy.GenesisAutoBondTargetAtomic {
+		return 0, rewardAtomic
+	}
+	bps := r.policy.GenesisAutoBondBps
+	if bps > 10_000 {
+		bps = 10_000
+	}
+	want := mulDivU64(rewardAtomic, uint64(bps), 10_000)
+	if want == 0 {
+		want = 1
+	}
+	rem := r.policy.GenesisAutoBondTargetAtomic - v.StakeAtomic
+	if want > rem {
+		want = rem
+	}
+	v.StakeAtomic += want
+	v.AutoBondedAtomic += want
+	if v.StakeAtomic >= r.policy.GenesisAutoBondTargetAtomic {
+		v.BondVerified = true
+	}
+	v.refreshFormatted()
+	return want, rewardAtomic - want
 }
 
 // Restore rebuilds a Registry from a persisted Snapshot and ensures genesis validators exist.
@@ -602,8 +651,13 @@ func computeCappedWeights(raw map[pqcrypto.Hash]uint64, capBps uint16, minVals i
 func (r *Registry) rawActiveWeightsLocked() map[pqcrypto.Hash]uint64 {
 	weights := make(map[pqcrypto.Hash]uint64, len(r.validators))
 	for _, v := range r.validators {
-		if eff := v.EffectiveStake(); v.Status == StatusActive && eff > 0 {
+		if v.Status != StatusActive {
+			continue
+		}
+		if eff := v.EffectiveStake(); eff > 0 {
 			weights[v.ValidatorID] = eff
+		} else if v.Genesis && r.policy.GenesisAutoBondBps > 0 {
+			weights[v.ValidatorID] = 1
 		}
 	}
 	return weights

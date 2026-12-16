@@ -304,7 +304,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"delegation_count":          d.staking.DelegationCount(),
 		"staking_kv":                d.staking.DiskStats(),
 		"total_active_stake_qtp":    monetary.FormatQTP(d.staking.TotalActiveStake()),
-		"quorum_stake_qtp":          monetary.FormatQTP(zkpool.WeightedQuorumThreshold(d.staking.TotalVotingWeight())),
+		"quorum_stake_qtp":          monetary.FormatQTP(zkpool.WeightedQuorumThresholdFor(d.staking.TotalVotingWeight(), d.pool.StrictChainID())),
 		"require_on_chain_bond":  d.staking.Policy().RequireOnChainBond,
 		"staking_epoch_blocks":   d.staking.Policy().EpochBlocks,
 		"next_staking_epoch":     d.staking.NextEpochBoundary(d.pool.Height()),

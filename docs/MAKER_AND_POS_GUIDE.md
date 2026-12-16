@@ -2,7 +2,9 @@
 
 Zero-custody 3-second retail payments for merchants, paired with 24/7 peer-to-peer cross-chain liquidity makers (`USDC`, `EURC`, `USDT`, `LUSD`, `DAI`, `XMR`, `BTC`, `ZEC`, `ETH`).
 
-> **Experimental Swap Warning (`GHSA-w724-mmcx-95fc`):** The `/api/swaps/*` HTLC coordination endpoints are **disabled by default (`--enable-experimental-swaps=false`) and always disabled on Mainnet**, because they record signed preimage/predicate coordination state **without attaching a live shielded QTP note escrow transaction on L1** (statuses report `UNESCROWED_INTENT` / `UNESCROWED_PREIMAGE_REVEALED`, `escrow_backed: false`). Do **not** lock real external-chain funds relying solely on `/api/swaps/*` until native L1 shielded note-escrow integration is active.
+> **Native L1 Escrow vs. Legacy Unescrowed Mode (`GHSA-w724-mmcx-95fc` Resolved in `v0.23.10`):**
+> - **Escrow-Backed Native L1 Swaps (`FundingTx != nil`) — Enabled by Default on Mainnet & Testnet:** `POST /api/swaps/create` carrying a real zk-STARK `FundingTx` into `SwapEscrowAddress()` locks shielded QTP on-chain (`Status = "LOCKED"`, `escrow_backed: true`) via Split-Boundary `8×32-bit` Poseidon commitment binding and native Go `OpSHA256` / `OpEd25519PubCheck` settlement (`ZKBlock.EscrowReleases`, zero inflation) with directed asymmetric timelocks (`>= 400` blocks on Mainnet).
+> - **Legacy Unescrowed Coordination (`FundingTx == nil`):** Disabled by default (`501 Not Implemented`) and always blocked on Mainnet; only enabled on non-mainnet nodes with `--enable-experimental-swaps`, returning `UNESCROWED_INTENT` / `escrow_backed: false`.
 
 ---
 

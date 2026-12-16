@@ -145,6 +145,13 @@ func TestDelegationOnChainZKSTARKBondAndAntiReplay(t *testing.T) {
 	pol := DefaultMainnetPolicy()
 	reg := NewRegistry(pol, []pqcrypto.Hash{vID})
 
+	// Under 0%-premine auto-bonding, genesis validator starts at 0 QTP self-bond and auto-bonds
+	// 75% of earned rewards before delegators can delegate (20x self-bond cap).
+	bonded, liquid := reg.AccrueGenesisAutoBond(vID, 4*monetary.AtomicUnitsPerCoin)
+	if bonded != 3*monetary.AtomicUnitsPerCoin || liquid != 1*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("expected 75%%/25%% auto-bond split (3 QTP / 1 QTP), got %d / %d", bonded, liquid)
+	}
+
 	// Without on-chain zk-STARK bond_tx, mainnet policy MUST reject delegation!
 	delAmt := 20 * monetary.AtomicUnitsPerCoin
 	reqNoBond, _ := SignDelegate(userID, vID, userWallet.Address().Encode(), delAmt, 1)

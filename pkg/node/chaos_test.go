@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"pqpay/pkg/consensus"
+	"pqpay/pkg/monetary"
 	"pqpay/pkg/p2p"
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/staking"
 	"pqpay/pkg/zkpool"
 )
 
@@ -246,4 +249,97 @@ func TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery(t *testing.T) {
 	}
 	t.Logf("Chaos Phase D (Crash-Restart Catch-Up): 4/4 converged at Height=#%d root=%s | recipient verified %d atomic on restarted V3!",
 		nodes[3].Pool().Height(), nodes[3].Pool().Root().Short(), recipientWallet.Balance())
+}
+
+// TestBFTCrashRecoveryWatermarkAndByzantineEquivocationSlashing verifies persist-before-vote
+// crash-restart double-sign prevention alongside live 50% Byzantine equivocation slashing.
+func TestBFTCrashRecoveryWatermarkAndByzantineEquivocationSlashing(t *testing.T) {
+	id1, _ := pqcrypto.GenerateIdentity()
+	id2, _ := pqcrypto.GenerateIdentity()
+	id3, _ := pqcrypto.GenerateIdentity()
+	id4, _ := pqcrypto.GenerateIdentity()
+	roster := []string{
+		consensus.ValidatorID(id1).Hex(),
+		consensus.ValidatorID(id2).Hex(),
+		consensus.ValidatorID(id3).Hex(),
+		consensus.ValidatorID(id4).Hex(),
+	}
+	dir := t.TempDir()
+	d, err := Start(Config{
+		DataDir:       dir,
+		ChainID:       zkpool.MainnetChainID,
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    roster,
+		BlockInterval: time.Hour,
+		Policy:        monetary.MainnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+
+	// Sign one vote at height=1, round=0, phase=Commit and persist before closing.
+	digA := pqcrypto.HashDomain("chaos.watermark", []byte("blk-A"))
+	digB := pqcrypto.HashDomain("chaos.watermark", []byte("blk-B"))
+	d.bft.mu.Lock()
+	v1, err := d.bft.signVoteLocked(id1, 1, 0, zkpool.VotePhaseCommit, digA)
+	d.bft.mu.Unlock()
+	if err != nil || v1 == nil {
+		t.Fatalf("initial signVoteLocked failed: err=%v v=%v", err, v1)
+	}
+	d.Stop()
+
+	// Re-open daemon on same DataDir: persisted bft_state.json MUST reject equivocating digB at same (h=1,r=0,Commit)!
+	d2, err := Start(Config{
+		DataDir:       dir,
+		ChainID:       zkpool.MainnetChainID,
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    roster,
+		BlockInterval: time.Hour,
+		Policy:        monetary.MainnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("restart daemon: %v", err)
+	}
+	defer d2.Stop()
+
+	d2.bft.mu.Lock()
+	eqVote, eqErr := d2.bft.signVoteLocked(id1, 1, 0, zkpool.VotePhaseCommit, digB)
+	d2.bft.mu.Unlock()
+	if eqErr == nil && eqVote != nil {
+		t.Fatal("SECURITY FAILURE: persisted BFT watermark permitted double-signing conflicting digest after restart")
+	}
+
+	// Simulate Byzantine equivocation sighting against id2 and confirm automatic 50% slashing + active roster update.
+	valID2 := consensus.ValidatorID(id2)
+	d2.staking.AccrueGenesisAutoBond(valID2, 100*monetary.AtomicUnitsPerCoin)
+	var preStake uint64
+	for _, vr := range d2.staking.List() {
+		if vr.ValidatorID == valID2 {
+			preStake = vr.StakeAtomic
+			break
+		}
+	}
+	bvA, _ := zkpool.SignZKVote(id2, 2, 0, digA)
+	bvB, _ := zkpool.SignZKVote(id2, 2, 0, digB)
+	d2.bft.mu.Lock()
+	d2.recordVoteLocked(bvA)
+	d2.recordVoteLocked(bvB)
+	eqCount := d2.bft.equivocations
+	d2.bft.mu.Unlock()
+	if eqCount == 0 {
+		t.Fatal("expected Byzantine equivocation counter > 0")
+	}
+	var postRec *staking.ValidatorRecord
+	for _, vr := range d2.staking.List() {
+		if vr.ValidatorID == valID2 {
+			postRec = vr
+			break
+		}
+	}
+	if postRec == nil || postRec.StakeAtomic != preStake/2 || postRec.SlashedCount != 1 {
+		t.Fatalf("expected 50%% slash (%d -> %d, SlashedCount=1), got %+v",
+			preStake, preStake/2, postRec)
+	}
 }

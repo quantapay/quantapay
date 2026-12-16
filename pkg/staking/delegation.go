@@ -478,6 +478,12 @@ func (r *Registry) AccrueBlockReward(signerValidatorIDs []pqcrypto.Hash, rewardA
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	isEligible := func(v *ValidatorRecord) bool {
+		if v == nil || v.Status != StatusActive {
+			return false
+		}
+		return v.EffectiveStake() > 0 || (v.Genesis && r.policy.GenesisAutoBondBps > 0)
+	}
 	var eligible []*ValidatorRecord
 	if len(signerValidatorIDs) > 0 {
 		seen := make(map[pqcrypto.Hash]bool, len(signerValidatorIDs))
@@ -486,14 +492,14 @@ func (r *Registry) AccrueBlockReward(signerValidatorIDs []pqcrypto.Hash, rewardA
 				continue
 			}
 			seen[id] = true
-			if v, ok := r.validators[id]; ok && v.Status == StatusActive && v.EffectiveStake() > 0 {
+			if v, ok := r.validators[id]; ok && isEligible(v) {
 				eligible = append(eligible, v)
 			}
 		}
 	}
 	if len(eligible) == 0 {
 		for _, v := range r.validators {
-			if v.Status == StatusActive && v.EffectiveStake() > 0 {
+			if isEligible(v) {
 				eligible = append(eligible, v)
 			}
 		}
@@ -506,6 +512,9 @@ func (r *Registry) AccrueBlockReward(signerValidatorIDs []pqcrypto.Hash, rewardA
 	var totalEligibleWeight uint64
 	for _, v := range eligible {
 		w := v.EffectiveStake()
+		if w == 0 {
+			w = 1
+		}
 		if satActive {
 			if cw, ok := cappedWeights[v.ValidatorID]; ok {
 				w = cw
@@ -524,6 +533,9 @@ func (r *Registry) AccrueBlockReward(signerValidatorIDs []pqcrypto.Hash, rewardA
 	for _, v := range eligible {
 		eff := v.EffectiveStake()
 		w := eff
+		if w == 0 {
+			w = 1
+		}
 		if satActive {
 			if cw, ok := cappedWeights[v.ValidatorID]; ok {
 				w = cw
@@ -531,6 +543,11 @@ func (r *Registry) AccrueBlockReward(signerValidatorIDs []pqcrypto.Hash, rewardA
 		}
 		valShare := mulDivU64(rewardAtomic, w, totalEligibleWeight)
 		if valShare == 0 {
+			continue
+		}
+		if eff == 0 {
+			v.CommissionEarnedAtomic += valShare
+			v.refreshFormatted()
 			continue
 		}
 		commission := mulDivU64(valShare, uint64(v.CommissionBps), 10_000)

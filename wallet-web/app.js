@@ -255,16 +255,20 @@ async function decryptVaultPayload(vaultObj, passphrase) {
 
 // ---------- Go-WASM Boot (+ Parallel Multi-Core Web Worker Pool for 4-6x Faster Proving) ----------
 const WASM_POOL_MAX = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1 || 2));
+const WASM_HEAVY_PROVE_FNS = new Set(['buildAndProvePayment']);
+const WASM_WORKER_MAX_HEAVY_CALLS = 1;
+const WASM_WORKER_MAX_TOTAL_CALLS = 150;
 let compiledWasmModule = null;
 let cachedWasmBytes = null;
 const wasmWorkerPool = [];
 let wasmPoolBootPromise = null;
+let wasmPoolGeneration = 0;
 let wasmWorkerSeq = 0;
 const wasmTaskQueue = [];
 
 function drainWasmTaskQueue() {
   for (const slot of wasmWorkerPool) {
-    if (!slot.ready || slot.busy) continue;
+    if (!slot.ready || slot.busy || slot.recycling) continue;
     const task = wasmTaskQueue.shift();
     if (!task) return;
     slot.busy = true;
@@ -273,14 +277,59 @@ function drainWasmTaskQueue() {
   }
 }
 
-function spawnOneWasmWorker() {
-  if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:') {
+function recycleWasmWorkerSlot(slot) {
+  if (!slot || slot.recycling || slot.pending.size > 0) return;
+  slot.recycling = true;
+  slot.ready = false;
+  slot.busy = false;
+  const idx = wasmWorkerPool.indexOf(slot);
+  if (idx >= 0) wasmWorkerPool.splice(idx, 1);
+
+  const w = slot.worker;
+  if (w) {
+    let terminated = false;
+    const killNow = () => {
+      if (terminated) return;
+      terminated = true;
+      try { w.terminate(); } catch (_) {}
+    };
+    try {
+      w.onmessage = (ev) => {
+        if (ev && ev.data && ev.data.type === 'zeroized') killNow();
+      };
+      w.onerror = killNow;
+      w.postMessage({ type: 'zeroize' });
+      setTimeout(killNow, 60);
+    } catch (_) {
+      killNow();
+    }
+  }
+
+  // Only respawn if the pool is still active in the same unlocked session generation.
+  drainWasmTaskQueue();
+  const spawnGen = slot.generation;
+  if (!state.offlineEmbedded && cachedWasmBytes && spawnGen === wasmPoolGeneration && (wasmTaskQueue.length > 0 || wasmWorkerPool.length === 0)) {
+    wasmPoolBootPromise = spawnOneWasmWorker(spawnGen).catch(() => null);
+  }
+}
+
+function spawnOneWasmWorker(expectedGen = wasmPoolGeneration) {
+  if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:' || expectedGen !== wasmPoolGeneration) {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
     try {
       const w = new Worker('./wallet-worker.js');
-      const slot = { worker: w, ready: false, busy: false, pending: new Map() };
+      const slot = {
+        worker: w,
+        ready: false,
+        busy: false,
+        recycling: false,
+        heavyCalls: 0,
+        totalCalls: 0,
+        generation: expectedGen,
+        pending: new Map(),
+      };
       let settled = false;
       const timeout = setTimeout(() => {
         if (!settled) {
@@ -293,6 +342,11 @@ function spawnOneWasmWorker() {
         const msg = ev.data || {};
         if (msg.type === 'ready') {
           clearTimeout(timeout);
+          if (expectedGen !== wasmPoolGeneration) {
+            try { w.terminate(); } catch {}
+            if (!settled) { settled = true; resolve(null); }
+            return;
+          }
           slot.ready = true;
           wasmWorkerPool.push(slot);
           if (!settled) { settled = true; resolve(slot); }
@@ -309,9 +363,18 @@ function spawnOneWasmWorker() {
         if (!p) return;
         slot.pending.delete(msg.id);
         slot.busy = slot.pending.size > 0;
+        slot.totalCalls++;
+        if (WASM_HEAVY_PROVE_FNS.has(p.fn)) {
+          slot.heavyCalls++;
+        }
         if (msg.type === 'result') p.resolve(msg.raw);
         else p.reject(new Error(msg.error || 'Worker WASM call failed'));
-        drainWasmTaskQueue();
+
+        if (!slot.busy && (slot.heavyCalls >= WASM_WORKER_MAX_HEAVY_CALLS || slot.totalCalls >= WASM_WORKER_MAX_TOTAL_CALLS)) {
+          recycleWasmWorkerSlot(slot);
+        } else {
+          drainWasmTaskQueue();
+        }
       };
       w.onerror = () => {
         clearTimeout(timeout);
@@ -345,6 +408,7 @@ function startBackgroundWasmWorker(wasmBytes) {
   if (state.offlineEmbedded || typeof Worker === 'undefined' || window.location.protocol === 'file:') {
     return;
   }
+  const bootGen = ++wasmPoolGeneration;
   wasmPoolBootPromise = (async () => {
     try {
       if (typeof WebAssembly.compile === 'function') {
@@ -353,7 +417,7 @@ function startBackgroundWasmWorker(wasmBytes) {
     } catch (_) {
       compiledWasmModule = null;
     }
-    const first = await spawnOneWasmWorker();
+    const first = await spawnOneWasmWorker(bootGen);
     return first ? wasmWorkerPool.length : 0;
   })();
 }
@@ -374,6 +438,7 @@ async function ensureWorkerPool(desiredCount) {
 // Phase 9.6: Zeroize cached Go-WASM SpendKey/ViewKey buffers AND terminate every background
 // Web Worker on lockWallet() so zero key material remains resident in WASM linear RAM.
 function zeroizeAndTerminateWasmWorkers() {
+  wasmPoolGeneration++;
   try {
     if (window.QuantaPayWASM && typeof window.QuantaPayWASM.zeroizeMemory === 'function') {
       window.QuantaPayWASM.zeroizeMemory();
@@ -641,6 +706,10 @@ function wasmCall(fnName, ...args) {
 
 async function wasmCallAsync(fnName, ...args) {
   if (wasmWorkerPool.length === 0 && wasmPoolBootPromise) {
+    await wasmPoolBootPromise;
+  }
+  if (wasmWorkerPool.length === 0 && !state.offlineEmbedded && cachedWasmBytes && typeof Worker !== 'undefined' && window.location.protocol !== 'file:') {
+    wasmPoolBootPromise = spawnOneWasmWorker(wasmPoolGeneration).catch(() => null);
     await wasmPoolBootPromise;
   }
   if (wasmWorkerPool.length > 0) {

@@ -7,6 +7,7 @@ import (
 
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/swap"
+	"pqpay/pkg/zkpool"
 )
 
 func (d *Daemon) requireExperimentalSwaps(w http.ResponseWriter) bool {
@@ -30,12 +31,21 @@ func (d *Daemon) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := d.swaps.List()
+	escrowCount := 0
+	for _, s := range list {
+		if s != nil && s.EscrowBacked {
+			escrowCount++
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"height":                    d.pool.Height(),
-		"count":                     len(list),
+		"height":                     d.pool.Height(),
+		"count":                      len(list),
+		"escrow_backed_count":        escrowCount,
+		"native_l1_escrow_supported": true,
+		"swap_escrow_address":        zkpool.SwapEscrowAddress().Encode(),
 		"experimental_swaps_enabled": d.cfg.EnableExperimentalSwaps,
-		"escrow_backed":             false,
-		"swaps":                     list,
+		"escrow_backed":              escrowCount > 0,
+		"swaps":                      list,
 	})
 }
 
@@ -44,13 +54,39 @@ func (d *Daemon) handleCreateSwap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	if !d.requireExperimentalSwaps(w) {
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	var req swap.CreateSwapRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid CreateSwapRequest JSON"})
+		return
+	}
+	if req.FundingTx != nil {
+		op, err := swap.EncodeLockStateOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		_ = d.SubmitRawZKTransaction(req.FundingTx)
+		d.admitStateOp(op)
+		if d.net != nil {
+			_ = d.net.BroadcastStateOp(op)
+		}
+		initiatorPK := pqcrypto.PubKeyHash(req.InitiatorSig)
+		swapID, hlPoseidon, _, _ := swap.ComputeEscrowBinding(initiatorPK, &req)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":             "escrow_lock_submitted",
+			"escrow_backed":      true,
+			"swap_id":            swapID.Hex(),
+			"hash_lock_poseidon": hlPoseidon.Hex(),
+			"escrow_address":     zkpool.SwapEscrowAddress().Encode(),
+		})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	s, err := d.swaps.Create(&req, d.pool.Height())
@@ -72,13 +108,34 @@ func (d *Daemon) handleClaimSwap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	if !d.requireExperimentalSwaps(w) {
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	var req swap.ClaimSwapRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ClaimSwapRequest JSON"})
+		return
+	}
+	if existing, ok := d.swaps.Get(req.SwapID); ok && existing.EscrowBacked {
+		op, err := swap.EncodeClaimStateOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		d.admitStateOp(op)
+		if d.net != nil {
+			_ = d.net.BroadcastStateOp(op)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":        "escrow_claim_submitted",
+			"escrow_backed": true,
+			"swap_id":       req.SwapID.Hex(),
+		})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	s, err := d.swaps.Claim(&req, d.pool.Height())
@@ -101,13 +158,34 @@ func (d *Daemon) handleRefundSwap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	if !d.requireExperimentalSwaps(w) {
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	var req swap.RefundSwapRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid RefundSwapRequest JSON"})
+		return
+	}
+	if existing, ok := d.swaps.Get(req.SwapID); ok && existing.EscrowBacked {
+		op, err := swap.EncodeRefundStateOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		d.admitStateOp(op)
+		if d.net != nil {
+			_ = d.net.BroadcastStateOp(op)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":        "escrow_refund_submitted",
+			"escrow_backed": true,
+			"swap_id":       req.SwapID.Hex(),
+		})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	s, err := d.swaps.Refund(&req, d.pool.Height())
@@ -130,13 +208,34 @@ func (d *Daemon) handlePunishSwap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	if !d.requireExperimentalSwaps(w) {
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	var req swap.PunishSwapRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid PunishSwapRequest JSON"})
+		return
+	}
+	if existing, ok := d.swaps.Get(req.SwapID); ok && existing.EscrowBacked {
+		op, err := swap.EncodePunishStateOp(&req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		d.admitStateOp(op)
+		if d.net != nil {
+			_ = d.net.BroadcastStateOp(op)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":        "escrow_punish_submitted",
+			"escrow_backed": true,
+			"swap_id":       req.SwapID.Hex(),
+		})
+		return
+	}
+	if !d.requireExperimentalSwaps(w) {
 		return
 	}
 	s, err := d.swaps.Punish(&req, d.pool.Height())

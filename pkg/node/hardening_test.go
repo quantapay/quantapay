@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"pqpay/pkg/consensus"
+	"pqpay/pkg/directory"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/oracle"
 	"pqpay/pkg/pqcrypto"
@@ -717,12 +718,96 @@ func TestAppStateRootDeterminismHeaderBindingAndDivergenceRejection(t *testing.T
 		t.Fatal("SECURITY FAILURE: handleRemoteProposal admitted Mainnet proposal with divergent AppStateRoot")
 	}
 
-	// 4. /api/status exposes app_state_root.
+	// 4. /api/status exposes app_state_root, and mutating staking/runtime changes ComputeAppStateRoot deterministically.
 	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
 	rr := httptest.NewRecorder()
 	d1.handleStatus(rr, req)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"app_state_root"`) {
 		t.Fatalf("expected /api/status 200 with app_state_root, got %d: %s", rr.Code, rr.Body.String())
+	}
+	// Mutate directory state cleanly and confirm binary AppStateRoot changes deterministically.
+	preDirMut := d1.ComputeAppStateRoot()
+	ptr, err := directory.ComputePointer(founder.Address().Encode())
+	if err != nil {
+		t.Fatalf("directory.ComputePointer: %v", err)
+	}
+	dSnap := d1.directory.Snapshot()
+	dSnap.Records = append(dSnap.Records, &directory.Record{
+		Pointer:          ptr,
+		Handle:           "alice",
+		Address:          founder.Address().Encode(),
+		SpendPKHash:      vID1.SpendPKHash,
+		RegisteredHeight: 1,
+		UpdatedHeight:    1,
+	})
+	if err := d1.directory.ReplaceFromSnapshot(dSnap); err != nil {
+		t.Fatalf("directory.ReplaceFromSnapshot: %v", err)
+	}
+	if d1.ComputeAppStateRoot() == preDirMut {
+		t.Fatal("expected binary AppStateRoot to change when directory state mutates")
+	}
+}
+
+func TestStrictMainnetQuorumRejectsExactTwoThirds(t *testing.T) {
+	founder, _ := zkpool.GenerateZKWallet()
+	var ids []*pqcrypto.Identity
+	var roster []string
+	weights := make(map[pqcrypto.Hash]uint64, 6)
+	for i := 0; i < 6; i++ {
+		id, err := pqcrypto.GenerateIdentity()
+		if err != nil {
+			t.Fatalf("GenerateIdentity %d: %v", i, err)
+		}
+		ids = append(ids, id)
+		vid := consensus.ValidatorID(id)
+		roster = append(roster, vid.Hex())
+		weights[vid] = 1000
+	}
+
+	d, err := Start(Config{
+		DataDir:     t.TempDir(),
+		ChainID:     zkpool.MainnetChainID,
+		P2PListen:   "127.0.0.1:0",
+		RPCListen:   "127.0.0.1:0",
+		Validators:  roster,
+		FounderAddr: founder.Address().Encode(),
+		Policy:      monetary.MainnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start mainnet daemon: %v", err)
+	}
+	defer d.Stop()
+	d.bft.UpdateWeightedRoster(weights)
+
+	d.pool.SetAppStateRoot(d.ComputeAppStateRoot())
+	blk, err := d.pool.BuildCandidateBlockWithOps(ids[0], founder.Address(), nil, nil, 0)
+	if err != nil {
+		t.Fatalf("BuildCandidateBlockWithOps: %v", err)
+	}
+	hd := blk.HeaderDigest()
+
+	// Exact 2/3 stake (4 of 6 equal validators = 4000 / 6000) MUST be rejected under Mainnet strict > 2/3!
+	exactTwoThirds := make([]*zkpool.ZKVote, 0, 4)
+	for i := 0; i < 4; i++ {
+		v, serr := zkpool.SignZKVote(ids[i], blk.Height, blk.Round, hd)
+		if serr != nil {
+			t.Fatalf("SignZKVote %d: %v", i, serr)
+		}
+		exactTwoThirds = append(exactTwoThirds, v)
+	}
+	qcExact := zkpool.BuildZKQuorumCert(blk.Height, blk.Round, zkpool.VotePhaseCommit, hd, exactTwoThirds)
+	if valid, _ := d.handleRemoteQuorumCert(qcExact); valid {
+		t.Fatalf("SECURITY FAILURE: Mainnet strict BFT accepted exact 2/3 QC (4000/6000) instead of > 2/3 (4001/6000)")
+	}
+
+	// Adding 5th validator (5000 / 6000 > 4001) MUST succeed.
+	v5, serr := zkpool.SignZKVote(ids[4], blk.Height, blk.Round, hd)
+	if serr != nil {
+		t.Fatalf("SignZKVote 4: %v", serr)
+	}
+	qcStrict := zkpool.BuildZKQuorumCert(blk.Height, blk.Round, zkpool.VotePhaseCommit, hd, append(exactTwoThirds, v5))
+	if valid, _ := d.handleRemoteQuorumCert(qcStrict); !valid {
+		t.Fatalf("expected strict > 2/3 QC (5000/6000) to be accepted on Mainnet daemon")
 	}
 }
 

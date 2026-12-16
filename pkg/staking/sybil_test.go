@@ -199,12 +199,45 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 		t.Fatalf("MaxUint64 EffectiveMinStakeAtomic = %d, want 10000 QTP", got)
 	}
 
-	// Genesis validator bootstrap weight uses Day-0 floor (250 * 10 = 2,500 QTP), not 100,000 QTP,
-	// so real Day-1 community validators can achieve >2/3 supermajority within Week 1-2!
+	// Zero-premine Genesis Catch-22 fix: Mainnet genesis validators start at 0 QTP self-bond
+	// (unit BFT bootstrap weight 1 until auto-bonded) and convert 75% of block rewards into bonded
+	// stake up to 250 QTP (25% remains immediately liquid for the Day-0 shielded pool), after which
+	// 100% of block rewards are liquid.
 	genID, _ := pqcrypto.GenerateIdentity()
-	reg := NewRegistry(pol, []pqcrypto.Hash{consensus.ValidatorID(genID)})
-	if got := reg.TotalActiveStake(); got != 2_500*monetary.AtomicUnitsPerCoin {
-		t.Fatalf("Mainnet Genesis validator initial weight = %d, want 2500 QTP", got)
+	genVID := consensus.ValidatorID(genID)
+	reg := NewRegistry(pol, []pqcrypto.Hash{genVID})
+	if got := reg.TotalActiveStake(); got != 0 {
+		t.Fatalf("Mainnet 0%%-premine Genesis validator initial self-bond = %d, want 0", got)
+	}
+	if wMap := reg.ActiveWeights(); wMap[genVID] != 1 {
+		t.Fatalf("expected unit bootstrap BFT weight 1 for 0-stake genesis validator, got %d", wMap[genVID])
+	}
+	auto1, liq1 := reg.AccrueGenesisAutoBond(genVID, 100*monetary.AtomicUnitsPerCoin)
+	if auto1 != 75*monetary.AtomicUnitsPerCoin || liq1 != 25*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("expected 75/25 split, got auto=%d liq=%d", auto1, liq1)
+	}
+	// Reach and cross the 250 QTP auto-bond target (needs 175 QTP more auto-bond from a 300 QTP reward -> clamps at 175 auto, 125 liquid).
+	auto2, liq2 := reg.AccrueGenesisAutoBond(genVID, 300*monetary.AtomicUnitsPerCoin)
+	if auto2 != 175*monetary.AtomicUnitsPerCoin || liq2 != 125*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("expected clamped auto-bond 175/125, got auto=%d liq=%d", auto2, liq2)
+	}
+	if got := reg.TotalActiveStake(); got != 250*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("Mainnet Genesis validator auto-bonded stake = %d, want 250 QTP", got)
+	}
+	// Once 250 QTP target is reached, BondVerified == true and subsequent rewards are 100% liquid.
+	auto3, liq3 := reg.AccrueGenesisAutoBond(genVID, 40*monetary.AtomicUnitsPerCoin)
+	if auto3 != 0 || liq3 != 40*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("expected 0/40 QTP after reaching target, got auto=%d liq=%d", auto3, liq3)
+	}
+	var vRec *ValidatorRecord
+	for _, vr := range reg.List() {
+		if vr.ValidatorID == genVID {
+			vRec = vr
+			break
+		}
+	}
+	if vRec == nil || !vRec.BondVerified || vRec.AutoBondedAtomic != 250*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("expected BondVerified=true & AutoBondedAtomic=250 QTP, got %+v", vRec)
 	}
 
 	// End-to-end on-chain zk-STARK bond enforcement across the progressive ramp:

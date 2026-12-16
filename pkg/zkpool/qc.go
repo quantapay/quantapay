@@ -58,23 +58,40 @@ func BuildZKQuorumCert(height, round uint64, phase uint8, digest pqcrypto.Hash, 
 // VerifyZKQuorumCert verifies in parallel across CPU cores that qc carries valid ML-DSA-65
 // signatures representing at least ceil(2/3) of total active bonded QTP stake.
 func VerifyZKQuorumCert(qc *ZKQuorumCert, activeWeights map[pqcrypto.Hash]uint64) error {
+	return VerifyZKQuorumCertStrict(qc, activeWeights, false)
+}
+
+// VerifyZKQuorumCertStrict verifies in parallel across CPU cores that qc carries valid ML-DSA-65
+// signatures meeting the weighted quorum threshold (strict > 2/3 when strict=true).
+func VerifyZKQuorumCertStrict(qc *ZKQuorumCert, activeWeights map[pqcrypto.Hash]uint64, strict bool) error {
 	if qc == nil {
 		return errors.New("nil ZKQuorumCert")
 	}
 	if qc.Phase != VotePhasePrevote && qc.Phase != VotePhaseCommit {
 		return fmt.Errorf("invalid QC phase: %d", qc.Phase)
 	}
-	return verifyWeightedVotesParallel(qc.Votes, qc.Height, qc.Round, qc.Phase, qc.BlockDigest, activeWeights)
+	return verifyWeightedVotesParallelWithMode(qc.Votes, qc.Height, qc.Round, qc.Phase, qc.BlockDigest, activeWeights, strict)
 }
 
-// verifyWeightedVotesParallel performs fast O(N) stake/metadata pre-checks followed by
-// multi-core parallel ML-DSA-65 verification (cutting 64-validator QC verify from ~15ms to ~2-3ms).
 func verifyWeightedVotesParallel(
 	votes []*ZKVote,
 	height, round uint64,
 	wantPhase uint8,
 	wantDigest pqcrypto.Hash,
 	activeWeights map[pqcrypto.Hash]uint64,
+) error {
+	return verifyWeightedVotesParallelWithMode(votes, height, round, wantPhase, wantDigest, activeWeights, false)
+}
+
+// verifyWeightedVotesParallelWithMode performs fast O(N) stake/metadata pre-checks followed by
+// multi-core parallel ML-DSA-65 verification (cutting 64-validator QC verify from ~15ms to ~2-3ms).
+func verifyWeightedVotesParallelWithMode(
+	votes []*ZKVote,
+	height, round uint64,
+	wantPhase uint8,
+	wantDigest pqcrypto.Hash,
+	activeWeights map[pqcrypto.Hash]uint64,
+	strict bool,
 ) error {
 	if len(activeWeights) == 0 {
 		return errors.New("cannot verify weighted quorum: empty active validator weights")
@@ -89,7 +106,7 @@ func verifyWeightedVotesParallel(
 	if totalStake == 0 {
 		return errors.New("cannot verify weighted quorum: zero total active stake")
 	}
-	needed := WeightedQuorumThreshold(totalStake)
+	needed := WeightedQuorumThresholdFor(totalStake, strict)
 
 	// Fast structural & stake pre-filter before doing any cryptographic verification.
 	seen := make(map[pqcrypto.Hash]struct{}, len(votes))
@@ -168,6 +185,12 @@ func verifyWeightedVotesParallel(
 // ceil(2/3) of total trusted stake. This blocks self-signed snapshot forks (GHSA-3wjx-7q6x-h57r)
 // while allowing honest epoch-rotated blocks co-signed by >= 2/3 of the node's known validators.
 func VerifySnapshotTipWeightedQC(b *ZKBlock, trustedWeights map[pqcrypto.Hash]uint64) error {
+	return VerifySnapshotTipWeightedQCStrict(b, trustedWeights, false)
+}
+
+// VerifySnapshotTipWeightedQCStrict verifies snapshot tip Commit signatures against trustedWeights,
+// requiring strict > 2/3 stake when strict=true (Mainnet).
+func VerifySnapshotTipWeightedQCStrict(b *ZKBlock, trustedWeights map[pqcrypto.Hash]uint64, strict bool) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
 	}
@@ -188,7 +211,7 @@ func VerifySnapshotTipWeightedQC(b *ZKBlock, trustedWeights map[pqcrypto.Hash]ui
 		return errors.New("snapshot tip block missing ML-DSA-65 QuorumCert")
 	}
 
-	needed := WeightedQuorumThreshold(totalTrusted)
+	needed := WeightedQuorumThresholdFor(totalTrusted, strict)
 	hd := b.HeaderDigest()
 	seen := make(map[pqcrypto.Hash]struct{}, len(b.QuorumCert))
 	validVotes := make([]*ZKVote, 0, len(b.QuorumCert))

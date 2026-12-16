@@ -11,7 +11,9 @@ import (
 	"pqpay/pkg/oracle"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
+	"pqpay/pkg/stark"
 	"pqpay/pkg/subscription"
+	"pqpay/pkg/swap"
 	"pqpay/pkg/zkpool"
 )
 
@@ -300,6 +302,16 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 		if err := d.subscriptions.ValidateStateOp(op, d.pool.Height()+1, twap, stale); err != nil {
 			return false
 		}
+	case swap.IsSwapStateOp(op.Kind):
+		if d.swaps == nil {
+			return false
+		}
+		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
+			return false
+		}
+		if ftx := swap.ExtractFundingTx(op); ftx != nil {
+			_ = d.SubmitRawZKTransaction(ftx)
+		}
 	default:
 		if d.staking == nil {
 			return false
@@ -338,6 +350,14 @@ func stateOpOrderRank(k zkpool.StateOpKind) int {
 		return 12
 	case zkpool.StateOpSubCancel:
 		return 13
+	case zkpool.StateOpSwapLock:
+		return 20
+	case zkpool.StateOpSwapClaim:
+		return 21
+	case zkpool.StateOpSwapRefund:
+		return 22
+	case zkpool.StateOpSwapPunish:
+		return 23
 	default:
 		return 0
 	}
@@ -377,10 +397,97 @@ func (d *Daemon) pruneStateOps(b *zkpool.ZKBlock) {
 	d.mu.Unlock()
 }
 
-// validateBlockStateOps validates every consensus StateOp inside a proposed block before BFT prevoting.
+// planBlockStateOpsAndEscrowReleases dry-runs pending StateOps against isolated overlays so only
+// composable, valid ops enter the next block alongside their exact zero-inflation swap EscrowReleases.
+func (d *Daemon) planBlockStateOpsAndEscrowReleases(
+	height uint64,
+	parentRoot stark.Digest,
+	blockTxs []*zkpool.ZKTransaction,
+	ops []zkpool.StateOp,
+) (validOps []zkpool.StateOp, releases []*zkpool.ZKOutputRecord) {
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	var stakeClone *staking.Registry
+	if d.staking != nil {
+		stakeClone = d.staking.NewOverlay()
+	}
+	var dirClone *directory.Registry
+	if d.directory != nil {
+		dirClone = d.directory.NewOverlay()
+	}
+	var oracleClone *oracle.Engine
+	if d.oracle != nil {
+		oracleClone = oracle.Restore(d.oracle.Snapshot(), d.oracle.EpochBlocks())
+	}
+	var subClone *subscription.Registry
+	if d.subscriptions != nil {
+		subClone = subscription.Restore(d.subscriptions.Snapshot())
+	}
+	var swapClone *swap.Registry
+	if d.swaps != nil {
+		swapClone = swap.Restore(d.swaps.Snapshot())
+	}
+	strict := d.pool.StrictChainID()
+	oracleWeights := d.activeOracleWeights()
+	twap, stale := d.oracleTWAPSnapshot()
+	for _, op := range ops {
+		switch {
+		case op.Kind == zkpool.StateOpDirectoryRegister:
+			if dirClone == nil {
+				continue
+			}
+			if _, err := dirClone.ApplyStateOpWithPool(op, height, d.pool); err != nil {
+				continue
+			}
+		case op.Kind == zkpool.StateOpOraclePriceVote:
+			if oracleClone == nil {
+				continue
+			}
+			if err := oracleClone.ApplyStateOp(op, height, oracleWeights); err != nil {
+				continue
+			}
+		case subscription.IsSubscriptionStateOp(op.Kind):
+			if subClone == nil {
+				continue
+			}
+			if _, err := subClone.ApplyStateOp(op, height, twap, stale); err != nil {
+				continue
+			}
+		case swap.IsSwapStateOp(op.Kind):
+			if swapClone == nil {
+				continue
+			}
+			_, rel, err := swapClone.ApplyStateOp(op, height, parentRoot, blockTxs, d.pool, strict)
+			if err != nil {
+				continue
+			}
+			if rel != nil {
+				releases = append(releases, rel)
+			}
+		default:
+			if stakeClone == nil {
+				continue
+			}
+			if _, err := stakeClone.ApplyStateOp(op, height, d.pool); err != nil {
+				continue
+			}
+		}
+		validOps = append(validOps, op)
+	}
+	return validOps, releases
+}
+
+// validateBlockStateOps validates every consensus StateOp AND every EscrowRelease inside a block.
 func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
-	if b == nil || len(b.StateOps) == 0 {
+	if b == nil {
 		return nil
+	}
+	if len(b.StateOps) == 0 && len(b.EscrowReleases) == 0 {
+		return nil
+	}
+	if len(b.StateOps) == 0 && len(b.EscrowReleases) > 0 {
+		return fmt.Errorf("block #%d carries %d unauthorized escrow releases without StateOps", b.Height, len(b.EscrowReleases))
 	}
 	// Validate sequentially against cloned snapshots so multiple ops in one block compose cleanly.
 	var stakeClone *staking.Registry
@@ -399,8 +506,14 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 	if d.subscriptions != nil {
 		subClone = subscription.Restore(d.subscriptions.Snapshot())
 	}
+	var swapClone *swap.Registry
+	if d.swaps != nil {
+		swapClone = swap.Restore(d.swaps.Snapshot())
+	}
+	strict := d.pool.StrictChainID()
 	oracleWeights := d.activeOracleWeights()
 	twap, stale := d.oracleTWAPSnapshot()
+	var wantReleases []*zkpool.ZKOutputRecord
 	for i, op := range b.StateOps {
 		switch {
 		case op.Kind == zkpool.StateOpDirectoryRegister:
@@ -424,6 +537,17 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 			if _, err := subClone.ApplyStateOp(op, b.Height, twap, stale); err != nil {
 				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
 			}
+		case swap.IsSwapStateOp(op.Kind):
+			if swapClone == nil {
+				return fmt.Errorf("block #%d state_op[%d]: swaps unavailable", b.Height, i)
+			}
+			_, rel, err := swapClone.ApplyStateOp(op, b.Height, b.ParentRoot, b.Txs, d.pool, strict)
+			if err != nil {
+				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
+			}
+			if rel != nil {
+				wantReleases = append(wantReleases, rel)
+			}
 		default:
 			if stakeClone == nil {
 				return fmt.Errorf("block #%d state_op[%d]: staking unavailable", b.Height, i)
@@ -431,6 +555,14 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 			if _, err := stakeClone.ApplyStateOp(op, b.Height, d.pool); err != nil {
 				return fmt.Errorf("block #%d state_op[%d] invalid: %w", b.Height, i, err)
 			}
+		}
+	}
+	if len(b.EscrowReleases) != len(wantReleases) {
+		return fmt.Errorf("block #%d escrow releases count mismatch: got %d, want %d", b.Height, len(b.EscrowReleases), len(wantReleases))
+	}
+	for i := range wantReleases {
+		if err := zkpool.MatchEscrowReleaseRecord(b.EscrowReleases[i], wantReleases[i]); err != nil {
+			return fmt.Errorf("block #%d escrow_release[%d]: %w", b.Height, i, err)
 		}
 	}
 	return nil
@@ -442,6 +574,7 @@ func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
 		return
 	}
 	rosterChanged := false
+	strict := d.pool.StrictChainID()
 	oracleWeights := d.activeOracleWeights()
 	twap, stale := d.oracleTWAPSnapshot()
 	for i, op := range b.StateOps {
@@ -462,6 +595,12 @@ func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
 			if d.subscriptions != nil {
 				if _, err := d.subscriptions.ApplyStateOp(op, b.Height, twap, stale); err != nil {
 					log.Printf("[pqpayd] WARN: block #%d subscription state_op[%d] skipped: %v", b.Height, i, err)
+				}
+			}
+		case swap.IsSwapStateOp(op.Kind):
+			if d.swaps != nil {
+				if _, _, err := d.swaps.ApplyStateOp(op, b.Height, b.ParentRoot, b.Txs, d.pool, strict); err != nil {
+					log.Printf("[pqpayd] WARN: block #%d swap state_op[%d] skipped: %v", b.Height, i, err)
 				}
 			}
 		default:

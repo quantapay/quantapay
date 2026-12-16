@@ -1,6 +1,8 @@
 package zkpool
 
 import (
+	"math"
+	"math/big"
 	"testing"
 	"time"
 
@@ -349,5 +351,74 @@ func TestInMemoryBlocksBounded(t *testing.T) {
 	}
 	if pool.Height() != uint64(total) {
 		t.Fatalf("height = %d, want %d", pool.Height(), total)
+	}
+}
+
+func TestStrictWeightedQuorumThreshold(t *testing.T) {
+	cases := []uint64{0, 1, 2, 3, 4, 5, 6, 3000, 4000, 6000, math.MaxUint64 - 1, math.MaxUint64}
+	three := big.NewInt(3)
+	two := big.NewInt(2)
+	for _, s := range cases {
+		got := StrictWeightedQuorumThreshold(s)
+		if s == 0 {
+			if got != 0 {
+				t.Fatalf("StrictWeightedQuorumThreshold(0) = %d, want 0", got)
+			}
+			continue
+		}
+		if s == 1 {
+			if got != 1 {
+				t.Fatalf("StrictWeightedQuorumThreshold(1) = %d, want 1", got)
+			}
+			continue
+		}
+		if got < WeightedQuorumThreshold(s) || got > s {
+			t.Fatalf("StrictWeightedQuorumThreshold(%d) = %d out of range [ceil=%d, %d]", s, got, WeightedQuorumThreshold(s), s)
+		}
+		// Exact big.Int invariant: 3*T > 2*S and 3*(T-1) <= 2*S
+		lhs := new(big.Int).Mul(three, new(big.Int).SetUint64(got))
+		rhs := new(big.Int).Mul(two, new(big.Int).SetUint64(s))
+		if lhs.Cmp(rhs) <= 0 {
+			t.Fatalf("S=%d T=%d violates 3*T > 2*S", s, got)
+		}
+		prev := new(big.Int).Mul(three, new(big.Int).SetUint64(got-1))
+		if prev.Cmp(rhs) > 0 {
+			t.Fatalf("S=%d T=%d is not minimal (3*(T-1) > 2*S)", s, got)
+		}
+	}
+
+	// Verify 6-validator equal-stake QC (4000/6000 = exact 2/3):
+	// non-strict accepts 4000, while strict (> 2/3 -> 4001) rejects 4000 and accepts 5000.
+	var vals []*pqcrypto.Identity
+	weights := make(map[pqcrypto.Hash]uint64, 6)
+	for i := 0; i < 6; i++ {
+		id, err := pqcrypto.GenerateIdentity()
+		if err != nil {
+			t.Fatalf("GenerateIdentity: %v", err)
+		}
+		vals = append(vals, id)
+		vid := pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, id.ConsensusKey.PublicKey().Bytes())
+		weights[vid] = 1000
+	}
+	digest := pqcrypto.HashDomain("test.strict.qc", []byte("blk"))
+	var votes4 []*ZKVote
+	for i := 0; i < 4; i++ {
+		v, err := SignZKVote(vals[i], 10, 0, digest)
+		if err != nil {
+			t.Fatalf("SignZKVote: %v", err)
+		}
+		votes4 = append(votes4, v)
+	}
+	qc4 := BuildZKQuorumCert(10, 0, VotePhaseCommit, digest, votes4)
+	if err := VerifyZKQuorumCert(qc4, weights); err != nil {
+		t.Fatalf("expected non-strict VerifyZKQuorumCert to accept 4000/6000: %v", err)
+	}
+	if err := VerifyZKQuorumCertStrict(qc4, weights, true); err == nil {
+		t.Fatalf("SECURITY FAILURE: VerifyZKQuorumCertStrict accepted exact 2/3 (4000/6000)")
+	}
+	v5, _ := SignZKVote(vals[4], 10, 0, digest)
+	qc5 := BuildZKQuorumCert(10, 0, VotePhaseCommit, digest, append(votes4, v5))
+	if err := VerifyZKQuorumCertStrict(qc5, weights, true); err != nil {
+		t.Fatalf("expected strict VerifyZKQuorumCertStrict to accept 5000/6000: %v", err)
 	}
 }

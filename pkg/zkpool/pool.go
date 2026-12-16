@@ -742,11 +742,28 @@ func QuorumThreshold(n int) int {
 // WeightedQuorumThreshold returns the overflow-safe stake supermajority threshold ceil(2*S/3).
 // Splitting stake across many Sybil validator IDs yields zero extra voting power.
 func WeightedQuorumThreshold(totalStake uint64) uint64 {
+	return WeightedQuorumThresholdFor(totalStake, false)
+}
+
+// StrictWeightedQuorumThreshold returns the strict Byzantine stake supermajority threshold
+// floor(2*S/3) + 1 (enforcing 3*S_voted > 2*S_total without uint64 overflow) so even when
+// totalStake is divisible by 3, an attacker holding exactly 1/3 stake cannot bridge two
+// competing quorums.
+func StrictWeightedQuorumThreshold(totalStake uint64) uint64 {
+	return WeightedQuorumThresholdFor(totalStake, true)
+}
+
+// WeightedQuorumThresholdFor returns the overflow-safe stake quorum threshold for either
+// strict (> 2/3, Mainnet) or non-strict (>= 2/3) consensus verification.
+func WeightedQuorumThresholdFor(totalStake uint64, strict bool) uint64 {
 	if totalStake <= 1 {
 		return totalStake
 	}
 	q := totalStake / 3
 	r := totalStake % 3
+	if strict {
+		return 2*q + (2*r)/3 + 1
+	}
 	return 2*q + (2*r+2)/3
 }
 
@@ -769,6 +786,7 @@ type ZKBlock struct {
 	FounderOutput       *ZKOutputRecord             `json:"founder_output,omitempty"`
 	Txs                 []*ZKTransaction            `json:"txs,omitempty"`
 	StateOps            []StateOp                   `json:"state_ops,omitempty"`
+	EscrowReleases      []*ZKOutputRecord           `json:"escrow_releases,omitempty"` // Zero-inflation L1 swap escrow settlement payouts
 	WitnessRoot         pqcrypto.Hash               `json:"witness_root,omitempty"`
 	BlockAggProof       []byte                      `json:"block_agg_proof,omitempty"`
 	ProposerPKHash      pqcrypto.Hash               `json:"proposer_pk_hash"`
@@ -837,6 +855,18 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 		id := b.StateOps[i].OpID()
 		parts = append(parts, id[:])
 	}
+	if len(b.EscrowReleases) > 0 {
+		parts = append(parts, []byte("pqpay.escrow_releases.v1:"))
+		for _, rel := range b.EscrowReleases {
+			if rel != nil {
+				c := rel.Commitment.Bytes()
+				parts = append(parts, c[:])
+			} else {
+				var zero [32]byte
+				parts = append(parts, zero[:])
+			}
+		}
+	}
 	if !b.AppStateRoot.IsZero() {
 		parts = append(parts, []byte("pqpay.app_state_root.v1:"), b.AppStateRoot[:])
 	}
@@ -849,10 +879,16 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 // VerifyWeightedQuorumCert verifies in parallel across CPU cores that a finalized ZKBlock carries
 // valid ML-DSA-65 Commit votes representing at least ceil(2/3) of total active bonded QTP stake.
 func VerifyWeightedQuorumCert(b *ZKBlock, activeWeights map[pqcrypto.Hash]uint64) error {
+	return VerifyWeightedQuorumCertStrict(b, activeWeights, false)
+}
+
+// VerifyWeightedQuorumCertStrict verifies in parallel across CPU cores that a finalized ZKBlock
+// carries valid ML-DSA-65 Commit votes meeting the quorum threshold (strict > 2/3 when strict=true).
+func VerifyWeightedQuorumCertStrict(b *ZKBlock, activeWeights map[pqcrypto.Hash]uint64, strict bool) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
 	}
-	return verifyWeightedVotesParallel(b.QuorumCert, b.Height, b.Round, VotePhaseCommit, b.HeaderDigest(), activeWeights)
+	return verifyWeightedVotesParallelWithMode(b.QuorumCert, b.Height, b.Round, VotePhaseCommit, b.HeaderDigest(), activeWeights, strict)
 }
 
 // VerifyQuorumCert verifies that a finalized ZKBlock carries at least `quorum` distinct
@@ -1302,6 +1338,17 @@ func ValidateZKBlockBasic(b *ZKBlock) error {
 			return fmt.Errorf("tx %d invalid: %w", i, err)
 		}
 	}
+	if len(b.EscrowReleases) > MaxStateOpsPerBlock {
+		return fmt.Errorf("block escrow releases %d exceeds MaxStateOpsPerBlock (%d)", len(b.EscrowReleases), MaxStateOpsPerBlock)
+	}
+	if len(b.EscrowReleases) > 0 && len(b.StateOps) == 0 {
+		return errors.New("block carries EscrowReleases without StateOps")
+	}
+	for i, rel := range b.EscrowReleases {
+		if rel == nil || rel.Encrypted == nil || rel.Encrypted.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(rel.Encrypted.KEMCiphertext) != mlkem.CiphertextSize1024 || len(rel.Encrypted.Ciphertext) < 26 {
+			return fmt.Errorf("escrow release %d invalid ML-KEM-1024 note", i)
+		}
+	}
 	return nil
 }
 
@@ -1612,8 +1659,20 @@ func (p *ZKPool) BuildCandidateBlock(proposer *pqcrypto.Identity, validatorAddr 
 // BuildCandidateBlockWithOps constructs a signed candidate ZKBlock carrying both shielded ZKTransactions
 // and consensus-replicated StateOps (e.g., permissionless staking registrations/delegations).
 func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, stateOps []StateOp, round uint64) (*ZKBlock, error) {
+	return p.BuildCandidateBlockWithOpsAndReleases(proposer, validatorAddr, candidates, stateOps, nil, round)
+}
+
+// BuildCandidateBlockWithOpsAndReleases constructs a signed candidate ZKBlock carrying shielded
+// ZKTransactions, consensus StateOps, and deterministic zero-inflation swap EscrowReleases.
+func (p *ZKPool) BuildCandidateBlockWithOpsAndReleases(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, stateOps []StateOp, escrowReleases []*ZKOutputRecord, round uint64) (*ZKBlock, error) {
 	if proposer == nil || validatorAddr == nil {
 		return nil, errors.New("proposer identity and validator ZKAddress required")
+	}
+	if len(escrowReleases) > MaxStateOpsPerBlock {
+		return nil, fmt.Errorf("escrow releases %d exceeds MaxStateOpsPerBlock (%d)", len(escrowReleases), MaxStateOpsPerBlock)
+	}
+	if len(escrowReleases) > 0 && len(stateOps) == 0 {
+		return nil, errors.New("escrow releases require matching swap StateOps")
 	}
 	var acceptedOps []StateOp
 	if len(stateOps) > 0 {
@@ -1712,6 +1771,20 @@ func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validat
 			_, _ = sim.Append(cm)
 		}
 	}
+	var copiedReleases []*ZKOutputRecord
+	if len(escrowReleases) > 0 {
+		copiedReleases = make([]*ZKOutputRecord, 0, len(escrowReleases))
+		for _, rel := range escrowReleases {
+			if rel == nil {
+				return nil, errors.New("nil swap escrow release output")
+			}
+			idx, _ := sim.Append(rel.Commitment)
+			cp := *rel
+			cp.BlockHeight = nextHeight
+			cp.LeafIndex = idx
+			copiedReleases = append(copiedReleases, &cp)
+		}
+	}
 
 	blk := &ZKBlock{
 		Height:              nextHeight,
@@ -1731,6 +1804,7 @@ func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validat
 		FounderOutput:       fndRec,
 		Txs:                 accepted,
 		StateOps:            acceptedOps,
+		EscrowReleases:      copiedReleases,
 		ProposerPKHash:      proposerPKHash,
 	}
 	if p.strictChainIDLocked() {
@@ -1829,10 +1903,24 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	if b.FounderOutput != nil {
 		sim.Append(b.FounderOutput.Commitment)
 	}
+	if len(b.EscrowReleases) > MaxStateOpsPerBlock {
+		return fmt.Errorf("candidate block carries %d escrow releases (max %d)", len(b.EscrowReleases), MaxStateOpsPerBlock)
+	}
+	if len(b.EscrowReleases) > 0 && len(b.StateOps) == 0 {
+		return errors.New("candidate block carries EscrowReleases without StateOps")
+	}
+	for i, rel := range b.EscrowReleases {
+		if rel == nil || rel.Encrypted == nil || rel.Encrypted.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(rel.Encrypted.KEMCiphertext) != mlkem.CiphertextSize1024 || len(rel.Encrypted.Ciphertext) < 26 {
+			return fmt.Errorf("candidate escrow release %d invalid ML-KEM-1024 note", i)
+		}
+	}
 	for _, tx := range b.Txs {
 		for _, cm := range tx.OutCommitments {
 			sim.Append(cm)
 		}
+	}
+	for _, rel := range b.EscrowReleases {
+		sim.Append(rel.Commitment)
 	}
 	if sim.Root() != b.NewRoot {
 		return fmt.Errorf("candidate Poseidon root mismatch: got %s, want %s", sim.Root().Short(), b.NewRoot.Short())
@@ -1848,10 +1936,31 @@ func (p *ZKPool) ProduceBlock(proposer *pqcrypto.Identity, validatorAddr *ZKAddr
 	return p.ProduceBlockWithOps(proposer, validatorAddr, candidates, nil)
 }
 
+// FilterValidCandidates returns validated, non-conflicting mempool transactions under read lock
+// so consensus block planning sees the exact same transaction set that block assembly commits.
+func (p *ZKPool) FilterValidCandidates(candidates []*ZKTransaction) []*ZKTransaction {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	accepted, _ := p.filterValidCandidatesLocked(candidates)
+	return accepted
+}
+
 // ProduceBlockWithOps builds, signs, and commits a ZKBlock carrying optional consensus StateOps.
 func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, stateOps []StateOp) (*ZKBlock, error) {
+	return p.ProduceBlockWithOpsAndReleases(proposer, validatorAddr, candidates, stateOps, nil)
+}
+
+// ProduceBlockWithOpsAndReleases builds, signs, and commits a ZKBlock carrying optional consensus
+// StateOps and deterministic zero-inflation swap EscrowReleases.
+func (p *ZKPool) ProduceBlockWithOpsAndReleases(proposer *pqcrypto.Identity, validatorAddr *ZKAddress, candidates []*ZKTransaction, stateOps []StateOp, escrowReleases []*ZKOutputRecord) (*ZKBlock, error) {
 	if proposer == nil || validatorAddr == nil {
 		return nil, errors.New("proposer identity and validator ZKAddress required")
+	}
+	if len(escrowReleases) > MaxStateOpsPerBlock {
+		return nil, fmt.Errorf("escrow releases %d exceeds MaxStateOpsPerBlock (%d)", len(escrowReleases), MaxStateOpsPerBlock)
+	}
+	if len(escrowReleases) > 0 && len(stateOps) == 0 {
+		return nil, errors.New("escrow releases require matching swap StateOps")
 	}
 	var acceptedOps []StateOp
 	if len(stateOps) > 0 {
@@ -1962,6 +2071,25 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 			})
 		}
 	}
+	var copiedReleases []*ZKOutputRecord
+	if len(escrowReleases) > 0 {
+		copiedReleases = make([]*ZKOutputRecord, 0, len(escrowReleases))
+		for _, rel := range escrowReleases {
+			if rel == nil {
+				return nil, errors.New("nil swap escrow release output")
+			}
+			idx, _ := p.tree.Append(rel.Commitment)
+			rec := ZKOutputRecord{
+				BlockHeight: nextHeight,
+				LeafIndex:   idx,
+				Commitment:  rel.Commitment,
+				Encrypted:   rel.Encrypted,
+			}
+			p.appendOutputLocked(rec)
+			cp := rec
+			copiedReleases = append(copiedReleases, &cp)
+		}
+	}
 
 	p.commitCoinbaseAccrualLocked(proposerPKHash, plan)
 	p.height = nextHeight
@@ -1988,6 +2116,7 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 		FounderOutput:       fndRec,
 		Txs:                 accepted,
 		StateOps:            acceptedOps,
+		EscrowReleases:      copiedReleases,
 		ProposerPKHash:      proposerPKHash,
 	}
 	if p.strictChainIDLocked() {
@@ -2071,6 +2200,17 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	for i, op := range b.StateOps {
 		if err := op.ValidateBasic(); err != nil {
 			return fmt.Errorf("replicated block state op %d invalid: %w", i, err)
+		}
+	}
+	if len(b.EscrowReleases) > MaxStateOpsPerBlock {
+		return fmt.Errorf("replicated block carries %d escrow releases (max %d)", len(b.EscrowReleases), MaxStateOpsPerBlock)
+	}
+	if len(b.EscrowReleases) > 0 && len(b.StateOps) == 0 {
+		return errors.New("replicated block carries EscrowReleases without StateOps")
+	}
+	for i, rel := range b.EscrowReleases {
+		if rel == nil || rel.Encrypted == nil || rel.Encrypted.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(rel.Encrypted.KEMCiphertext) != mlkem.CiphertextSize1024 || len(rel.Encrypted.Ciphertext) < 26 {
+			return fmt.Errorf("replicated block escrow release %d invalid ML-KEM-1024 note", i)
 		}
 	}
 	p.mu.Lock()
@@ -2165,6 +2305,9 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	for _, tx := range b.Txs {
 		pending = append(pending, tx.OutCommitments...)
 	}
+	for _, rel := range b.EscrowReleases {
+		pending = append(pending, rel.Commitment)
+	}
 	gotRoot := p.tree.PreviewAppendRoot(pending)
 	if gotRoot != b.NewRoot {
 		return fmt.Errorf("replicated block Poseidon root mismatch: got %s, want %s",
@@ -2200,6 +2343,13 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 				Encrypted:   tx.EncryptedNotes[i],
 			})
 		}
+	}
+	for _, rel := range b.EscrowReleases {
+		idx, _ := p.tree.Append(rel.Commitment)
+		rec := *rel
+		rec.BlockHeight = b.Height
+		rec.LeafIndex = idx
+		p.appendOutputLocked(rec)
 	}
 
 	p.commitCoinbaseAccrualLocked(b.ProposerPKHash, plan)
@@ -2352,7 +2502,7 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot, trustedWeights map[pqcr
 	if pqcrypto.PubKeyHash(tip.ProposerSig) != tip.ProposerPKHash {
 		return errors.New("snapshot tip proposer PK hash mismatch")
 	}
-	if err := VerifySnapshotTipWeightedQC(tip, trustedWeights); err != nil {
+	if err := VerifySnapshotTipWeightedQCStrict(tip, trustedWeights, p.StrictChainID()); err != nil {
 		return fmt.Errorf("snapshot tip failed weighted quorum cert: %w", err)
 	}
 
