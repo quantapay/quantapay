@@ -255,10 +255,10 @@ func Start(cfg Config) (*Daemon, error) {
 			Crypto:            pqruntime.DefaultCryptoRegistry(),
 		}
 	} else {
-		if rtBundle.Crypto.ActiveSTARKVersion < 4 {
-			// Seamlessly lift persisted v2/v3 runtime metadata to Phase 10.2 128-bit STARK v4 on binary upgrade.
+		if rtBundle.Crypto.ActiveSTARKVersion < 5 {
+			// Seamlessly lift persisted v2/v3/v4 runtime metadata to Grover-hardened STARK v5 on binary upgrade.
 			rtBundle = rtBundle.Clone()
-			rtBundle.Crypto.ActiveSTARKVersion = 4
+			rtBundle.Crypto.ActiveSTARKVersion = 5
 		}
 		if rtBundle.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
 			rtBundle = rtBundle.Clone()
@@ -362,10 +362,13 @@ func Start(cfg Config) (*Daemon, error) {
 				if m == nil {
 					continue
 				}
+				if m.Height > 0 && m.Height < pool.Height() {
+					continue
+				}
 				if m.Runtime != nil {
 					mr := m.Runtime.Clone()
-					if mr.Crypto.ActiveSTARKVersion < 4 {
-						mr.Crypto.ActiveSTARKVersion = 4
+					if mr.Crypto.ActiveSTARKVersion < 5 {
+						mr.Crypto.ActiveSTARKVersion = 5
 					}
 					if mr.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
 						mr.Policy.RewardBatchEpochBlocks = cfg.Policy.RewardBatchEpochBlocks
@@ -816,6 +819,7 @@ func (d *Daemon) persistLocked() {
 		return
 	}
 	meta := &storage.MetaState{
+		Height:        d.pool.Height(),
 		Runtime:       d.host.ActiveRuntime(),
 		Vaults:        d.vaults.Snapshot(),
 		Staking:       d.staking.Snapshot(),
@@ -1011,6 +1015,14 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 				break
 			}
 		}
+		if d.pool.StrictChainID() && !b.AppStateRoot.IsZero() {
+			wantAppRoot := d.ComputeAppStateRoot()
+			if b.AppStateRoot != wantAppRoot {
+				log.Printf("[pqpayd] Rejected sync block #%d: AppStateRoot mismatch got=%s want=%s",
+					b.Height, b.AppStateRoot.Short(), wantAppRoot.Short())
+				break
+			}
+		}
 		if err := d.pool.ApplyReplicatedBlock(b); err != nil {
 			log.Printf("[pqpayd] Rejected sync block #%d: %v", b.Height, err)
 			break
@@ -1183,8 +1195,8 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 					log.Printf("[pqpayd] REJECTED snapshot runtime policy at #%d: MaxSupply=%d exceeds 21M cap", snap.Height, aux.Runtime.Policy.MaxSupply)
 				} else {
 					mr := aux.Runtime.Clone()
-					if mr.Crypto.ActiveSTARKVersion < 4 {
-						mr.Crypto.ActiveSTARKVersion = 4
+					if mr.Crypto.ActiveSTARKVersion < 5 {
+						mr.Crypto.ActiveSTARKVersion = 5
 					}
 					if mr.Policy.RewardBatchEpochBlocks == 0 && d.cfg.Policy.RewardBatchEpochBlocks > 1 {
 						mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks
@@ -1345,6 +1357,7 @@ func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
 	}
 	pending := d.drainMempool()
 	pendingOps := d.drainStateOps()
+	d.pool.SetAppStateRoot(d.ComputeAppStateRoot())
 	blk, err := d.pool.ProduceBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps)
 	if err != nil {
 		return nil, err

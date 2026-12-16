@@ -90,7 +90,7 @@ func DefaultCryptoRegistry() CryptoRegistry {
 		KEMAlgorithms: []AlgorithmSpec{
 			{ID: uint8(pqcrypto.KEMAlgMLKEM1024), Name: "ML-KEM-1024 (FIPS 203)", PostQuantum: true, Active: true},
 		},
-		ActiveSTARKVersion: 4,
+		ActiveSTARKVersion: 5,
 	}
 }
 

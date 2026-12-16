@@ -17,19 +17,41 @@ const (
 	// DefaultQuotientDegreeFactor caps deg(Q) < 4*N, so LDE rateInv = 16/4 = 4.
 	DefaultQuotientDegreeFactor = 4
 
-	// DefaultNumQueries = 56 gives 4^(-56) = 2^(-112) FRI query soundness.
-	DefaultNumQueries = 56
+	// LegacyV4NumQueries preserves backward verification compatibility with STARK v4/v3 proofs.
+	LegacyV4NumQueries = 56
 
-	// DefaultFRIPoWBits = 16 adds 16 bits of SHA3-256 Fiat-Shamir PoW grinding before query sampling,
-	// yielding 112 + 16 = 128-bit conjectured FRI soundness matching 128-bit F_{p^2} OOD/DEEP-ALI.
+	// DefaultNumQueries = 64 gives 4^(-64) = 2^(-128) pure FRI query soundness on its own,
+	// guaranteeing >= 128-bit PQ soundness even under Grover's quadratic speedup on 16-bit PoW.
+	DefaultNumQueries = 64
+
+	// DefaultFRIPoWBits = 16 adds 16-bit classical (8-bit Grover quantum) SHA3-256 Fiat-Shamir PoW grinding.
 	DefaultFRIPoWBits = 16
 
-	// DefaultZKBlindingDegree adds > NumQueries + 2 random evaluations on Z_H(x) for perfect zero-knowledge.
-	DefaultZKBlindingDegree = 60
+	// DefaultZKBlindingDegree (80) keeps deg(Q) < 4*n for compact 256-row traces (BlockAggAIR small blocks)
+	// while providing headroom above DefaultNumQueries (64) + 2 F_{p^2} OOD evaluation vectors (68 < 80).
+	DefaultZKBlindingDegree = 80
+
+	// HighZKBlindingDegree (160) is used for all privacy-critical traces with n >= 1024
+	// (ShieldedAIR, VoteAIR), exceeding 2*DefaultNumQueries + 4 = 132 so simultaneous (x, w*x)
+	// quotient-assisted trace openings still leave 28 random F_p degrees of freedom.
+	HighZKBlindingDegree = 160
 )
 
-// SoundnessBits returns the active conjectured FRI + PoW soundness level in bits (128).
+func zkBlindingDegreeForHeight(n int) int {
+	if n >= 1024 {
+		return HighZKBlindingDegree
+	}
+	return DefaultZKBlindingDegree
+}
+
+// SoundnessBits returns the active Grover-adjusted post-quantum FRI + PoW soundness level in bits (136).
 func SoundnessBits() int {
+	rateInv := DefaultBlowupFactor / DefaultQuotientDegreeFactor
+	return DefaultNumQueries*Log2Exact(rateInv) + DefaultFRIPoWBits/2
+}
+
+// ClassicalSoundnessBits returns the classical FRI + PoW soundness level in bits (144).
+func ClassicalSoundnessBits() int {
 	rateInv := DefaultBlowupFactor / DefaultQuotientDegreeFactor
 	return DefaultNumQueries*Log2Exact(rateInv) + DefaultFRIPoWBits
 }
@@ -271,9 +293,15 @@ func randomElem() (Elem, error) {
 	}
 }
 
-// Prove generates a Phase 10.2 compact 128-bit transparent zk-STARK v4 proof
-// (FRI 4-to-1 folding + deduplicated batch Merkle multi-proofs) for air and trace.
+// Prove generates a Grover-hardened 136-bit PQ / 144-bit classical transparent zk-STARK v5 proof
+// (64 FRI queries, 4-to-1 folding, deduplicated batch Merkle multi-proofs) for air and trace.
 func Prove(air AIR, trace [][]Elem) (*Proof, error) {
+	return proveWithVersion(air, trace, STARKProofVersionV5)
+}
+
+// ProveLegacyV4 generates a legacy v4 56-query compact zk-STARK proof ("STK\x04")
+// retained for rolling-upgrade & cross-version backward-compatibility verification tests.
+func ProveLegacyV4(air AIR, trace [][]Elem) (*Proof, error) {
 	return proveWithVersion(air, trace, STARKProofVersionV4)
 }
 
@@ -304,12 +332,13 @@ func proveWithVersion(air AIR, trace [][]Elem, version uint8) (*Proof, error) {
 	eta := RootOfUnity(Log2Exact(ldeSize))
 
 	// 1. Interpolate each trace column over H and add ZK blinding: T_zk(x) = T(x) + (x^N - 1) * R(x).
-	zkPolyLen := n + DefaultZKBlindingDegree
+	blindingDeg := zkBlindingDegreeForHeight(n)
+	zkPolyLen := n + blindingDeg
 	if zkPolyLen >= ldeSize {
 		return nil, errors.New("trace height too small for ZK blinding")
 	}
 	// Pre-draw ZK blinding randomness upfront so parallel LDE workers have zero CSPRNG contention.
-	blinds := make([]Elem, width*DefaultZKBlindingDegree)
+	blinds := make([]Elem, width*blindingDeg)
 	for i := range blinds {
 		r, err := randomElem()
 		if err != nil {
@@ -332,8 +361,8 @@ func proveWithVersion(air AIR, trace [][]Elem, version uint8) (*Proof, error) {
 
 		zkCoeffs := make([]Elem, zkPolyLen)
 		copy(zkCoeffs, coeffs)
-		bOff := c * DefaultZKBlindingDegree
-		for k := 0; k < DefaultZKBlindingDegree; k++ {
+		bOff := c * blindingDeg
+		for k := 0; k < blindingDeg; k++ {
 			r := blinds[bOff+k]
 			zkCoeffs[k] = zkCoeffs[k].Sub(r)
 			zkCoeffs[n+k] = zkCoeffs[n+k].Add(r)
@@ -647,11 +676,16 @@ func proveWithVersion(air AIR, trace [][]Elem, version uint8) (*Proof, error) {
 	}
 
 	// 8 & 9. Run FRI + attach Merkle openings (compact v4 vs legacy v3).
-	if version == STARKProofVersionV4 {
-		friProof, queryIndices, err := ProveFRIv4(deepEvals, shift, rateInv, DefaultNumQueries, tr)
+	if version == STARKProofVersionV5 || version == STARKProofVersionV4 {
+		numQueries := DefaultNumQueries
+		if version == STARKProofVersionV4 {
+			numQueries = LegacyV4NumQueries
+		}
+		friProof, queryIndices, err := ProveFRIv4(deepEvals, shift, rateInv, numQueries, tr)
 		if err != nil {
 			return nil, fmt.Errorf("ProveFRIv4: %w", err)
 		}
+		friProof.Version = version
 		uniqueIdxs := UniqueSortedInts(queryIndices)
 		uniqueRows := make([][]Elem, len(uniqueIdxs))
 		uniqueQuots := make([]ExtElem, len(uniqueIdxs))
@@ -664,7 +698,7 @@ func proveWithVersion(air AIR, trace [][]Elem, version uint8) (*Proof, error) {
 			uniqueQuots[u] = quotEvals[idx]
 		}
 		return &Proof{
-			Version:         STARKProofVersionV4,
+			Version:         version,
 			TraceHeight:     n,
 			TraceWidth:      width,
 			TraceRoot:       traceRoot,
@@ -680,7 +714,7 @@ func proveWithVersion(air AIR, trace [][]Elem, version uint8) (*Proof, error) {
 		}, nil
 	}
 
-	friProof, queryIndices, err := ProveFRI(deepEvals, shift, rateInv, DefaultNumQueries, tr)
+	friProof, queryIndices, err := ProveFRI(deepEvals, shift, rateInv, LegacyV4NumQueries, tr)
 	if err != nil {
 		return nil, fmt.Errorf("ProveFRI: %w", err)
 	}
@@ -799,12 +833,16 @@ func Verify(air AIR, proof *Proof) error {
 		dp = dp.Mul(delta)
 	}
 
-	// 3 & 4. Verify FRI + Merkle openings & DEEP consistency (Phase 10.2 v4 OR legacy v3).
+	// 3 & 4. Verify FRI + Merkle openings & DEEP consistency (v5 / v4 compact OR legacy v3).
 	if proof.Version != proof.FRI.Version {
 		return fmt.Errorf("STARK proof version mismatch: proof=%d fri=%d", proof.Version, proof.FRI.Version)
 	}
-	if proof.Version == STARKProofVersionV4 {
-		queryIndices, friInitEvals, err := VerifyFRIv4(proof.FRI, ldeSize, shift, rateInv, DefaultNumQueries, tr)
+	if proof.Version == STARKProofVersionV5 || proof.Version == STARKProofVersionV4 {
+		numQueries := DefaultNumQueries
+		if proof.Version == STARKProofVersionV4 {
+			numQueries = LegacyV4NumQueries
+		}
+		queryIndices, friInitEvals, err := VerifyFRIv4(proof.FRI, ldeSize, shift, rateInv, numQueries, tr)
 		if err != nil {
 			return fmt.Errorf("VerifyFRIv4 failed: %w", err)
 		}
@@ -868,7 +906,7 @@ func Verify(air AIR, proof *Proof) error {
 	}
 
 	// Legacy v3 verification path (100% backward compatible with existing on-chain blocks).
-	queryIndices, friInitEvals, err := VerifyFRI(proof.FRI, ldeSize, shift, rateInv, DefaultNumQueries, tr)
+	queryIndices, friInitEvals, err := VerifyFRI(proof.FRI, ldeSize, shift, rateInv, LegacyV4NumQueries, tr)
 	if err != nil {
 		return fmt.Errorf("VerifyFRI failed: %w", err)
 	}

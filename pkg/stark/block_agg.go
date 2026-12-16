@@ -440,28 +440,24 @@ func fillBlockAggPoseidon(trace [][]Elem, startRow int, init [PoseidonWidth]Elem
 	return state
 }
 
-// ProveBlockAgg generates a compact 128-bit PQ STARK v4 binary proof attesting that
-// all txStatements & txFees in a finalized block fold faithfully to BlockStmtRoot and
-// sum cleanly to TotalFees without ModP wraparound, bound cryptographically to
-// (BlockHeight, ParentRoot, NewRoot, WitnessRoot).
-func ProveBlockAgg(pub BlockAggPublicInputs, txStatements []Digest, txFees []uint64) ([]byte, error) {
+func buildBlockAggTrace(pub BlockAggPublicInputs, txStatements []Digest, txFees []uint64) (*BlockAggAIR, [][]Elem, error) {
 	stmtRoot, totalFees, err := ComputeBlockStmtRoot(txStatements, txFees)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if int(pub.TxCount) != len(txStatements) {
-		return nil, fmt.Errorf("BlockAgg TxCount mismatch: pub=%d, stmts=%d", pub.TxCount, len(txStatements))
+		return nil, nil, fmt.Errorf("BlockAgg TxCount mismatch: pub=%d, stmts=%d", pub.TxCount, len(txStatements))
 	}
 	if pub.BlockStmtRoot != stmtRoot {
-		return nil, errors.New("BlockAgg BlockStmtRoot does not match tx statements")
+		return nil, nil, errors.New("BlockAgg BlockStmtRoot does not match tx statements")
 	}
 	if pub.TotalFees != totalFees {
-		return nil, errors.New("BlockAgg TotalFees does not match tx fee sum")
+		return nil, nil, errors.New("BlockAgg TotalFees does not match tx fee sum")
 	}
 
 	air, err := NewBlockAggAIR(pub)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	n := air.TraceHeight()
 	trace := make([][]Elem, baColCount)
@@ -520,7 +516,18 @@ func ProveBlockAgg(pub BlockAggPublicInputs, txStatements []Digest, txFees []uin
 	for r := len(txStatements) * blockAggTxRows; r < n; r++ {
 		trace[baColFeeSum][r] = runningFee
 	}
+	return air, trace, nil
+}
 
+// ProveBlockAgg generates a compact Grover-hardened PQ STARK v5 binary proof attesting that
+// all txStatements & txFees in a finalized block fold faithfully to BlockStmtRoot and
+// sum cleanly to TotalFees without ModP wraparound, bound cryptographically to
+// (BlockHeight, ParentRoot, NewRoot, WitnessRoot).
+func ProveBlockAgg(pub BlockAggPublicInputs, txStatements []Digest, txFees []uint64) ([]byte, error) {
+	air, trace, err := buildBlockAggTrace(pub, txStatements, txFees)
+	if err != nil {
+		return nil, err
+	}
 	proof, err := Prove(air, trace)
 	if err != nil {
 		return nil, fmt.Errorf("STARK ProveBlockAgg: %w", err)

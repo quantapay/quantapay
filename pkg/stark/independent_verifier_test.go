@@ -104,12 +104,19 @@ func TestIndependentPythonSecondImplementationVerifier(t *testing.T) {
 		}
 	}
 
-	// Authentic 2-in/2-out 128-bit STARK v4 proof MUST PASS independent Python verifier!
+	// Authentic 2-in/2-out Grover-hardened STARK v5 ("STK\x05", 64 queries) proof MUST PASS independent Python verifier!
 	shOut, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(sp.Public, proofBin))
 	if err != nil {
-		t.Fatalf("independent Python verifier rejected valid ShieldedAIR STARK v4: %v\n%s", err, shOut)
+		t.Fatalf("independent Python verifier rejected valid ShieldedAIR STARK v5: %v\n%s", err, shOut)
 	}
-	t.Logf("Independent Python ShieldedAIR (2-in/2-out, 128-bit PQ): %s", shOut)
+	t.Logf("Independent Python ShieldedAIR v5 (2-in/2-out, 136-bit PQ): %s", shOut)
+
+	// Spoofing the v5 magic byte ("STK\x05" -> "STK\x04") MUST BE REJECTED by Python verifier too!
+	spoofV4 := append([]byte(nil), proofBin...)
+	spoofV4[3] = STARKProofVersionV4
+	if out, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(sp.Public, spoofV4)); err == nil {
+		t.Fatalf("SECURITY FAILURE: independent Python verifier accepted STK\\x05 proof spoofed as STK\\x04: %s", out)
+	}
 
 	// Adversarial 1: Single bit-flip in STARK binary proof MUST BE REJECTED!
 	flipped := append([]byte(nil), proofBin...)
@@ -177,9 +184,26 @@ func TestIndependentPythonSecondImplementationVerifier(t *testing.T) {
 
 	baOut, err := runIndependentPythonVerifier(t, "block_agg", makeBlockAggPayload(baPub, baProof))
 	if err != nil {
-		t.Fatalf("independent Python verifier rejected valid BlockAggAIR STARK v4: %v\n%s", err, baOut)
+		t.Fatalf("independent Python verifier rejected valid BlockAggAIR STARK v5: %v\n%s", err, baOut)
 	}
-	t.Logf("Independent Python BlockAggAIR (4 txs, 128-bit PQ): %s", baOut)
+	t.Logf("Independent Python BlockAggAIR v5 (4 txs, 136-bit PQ): %s", baOut)
+
+	// Genuine legacy v4 ("STK\x04", 56 queries) proof MUST ALSO PASS independent Python verifier!
+	baAir, baTrace, err := buildBlockAggTrace(baPub, txStmts, txFees)
+	if err != nil {
+		t.Fatalf("buildBlockAggTrace: %v", err)
+	}
+	baV4Proof, err := ProveLegacyV4(baAir, baTrace)
+	if err != nil {
+		t.Fatalf("ProveLegacyV4 BlockAgg: %v", err)
+	}
+	baV4Bin, err := baV4Proof.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary legacy v4: %v", err)
+	}
+	if out, err := runIndependentPythonVerifier(t, "block_agg", makeBlockAggPayload(baPub, baV4Bin)); err != nil {
+		t.Fatalf("independent Python verifier rejected valid legacy v4 BlockAggAIR: %v\n%s", err, out)
+	}
 
 	// Adversarial 4: Inflating BlockAgg TotalFees by +1 atomic unit MUST BE REJECTED!
 	badBaPub := baPub

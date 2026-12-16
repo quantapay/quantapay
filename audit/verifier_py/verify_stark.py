@@ -38,10 +38,12 @@ TWO_ADIC_ROOT = 1753635133440165772
 
 DEFAULT_BLOWUP = 16
 DEFAULT_QUOT_DEG_FACTOR = 4
-DEFAULT_NUM_QUERIES = 56
+DEFAULT_NUM_QUERIES = 64
+LEGACY_V4_NUM_QUERIES = 56
 DEFAULT_FRI_POW_BITS = 16
 FRI_FINAL_POLY_LEN = 8
 STARK_V4_MAGIC = b"STK\x04"
+STARK_V5_MAGIC = b"STK\x05"
 
 POSEIDON_WIDTH = 8
 POSEIDON_HALF_FULL = 4
@@ -402,8 +404,9 @@ class BinReader:
 
 
 def decode_stark_v4(raw: bytes) -> dict:
-    if len(raw) < 4 or raw[:4] != STARK_V4_MAGIC:
-        raise ValueError("expected STARK v4 binary magic STK\\x04")
+    if len(raw) < 4 or raw[:4] not in (STARK_V4_MAGIC, STARK_V5_MAGIC):
+        raise ValueError("expected STARK binary magic STK\\x04 or STK\\x05")
+    version = raw[3]
     r = BinReader(raw[4:])
     th = r.read_u32()
     tw = r.read_u32()
@@ -465,6 +468,7 @@ def decode_stark_v4(raw: bytes) -> dict:
         raise ValueError(f"trailing {r.remaining()} bytes in binary STARK v4 proof")
 
     return {
+        "version": version,
         "trace_height": th,
         "trace_width": tw,
         "trace_root": trace_root,
@@ -764,8 +768,9 @@ def verify_stark_air(air, proof_raw: bytes) -> dict:
         delta_pows.append(dp)
         dp = ext_mul(dp, delta)
 
+    num_queries = DEFAULT_NUM_QUERIES if proof.get("version", 4) == 5 else LEGACY_V4_NUM_QUERIES
     query_indices, fri_init_evals = verify_fri_v4(
-        proof["fri"], lde_size, shift, rate_inv, DEFAULT_NUM_QUERIES, tr
+        proof["fri"], lde_size, shift, rate_inv, num_queries, tr
     )
     unique_idxs = sorted(set(query_indices))
     if (
@@ -824,10 +829,13 @@ def verify_stark_air(air, proof_raw: bytes) -> dict:
 
     return {
         "valid": True,
+        "stark_version": proof.get("version", 4),
+        "fri_queries": num_queries,
         "air": air.name(),
         "trace_height": n,
         "trace_width": width,
-        "soundness_bits": DEFAULT_NUM_QUERIES * log2_exact(rate_inv) + DEFAULT_FRI_POW_BITS,
+        "pq_soundness_bits": num_queries * log2_exact(rate_inv) + DEFAULT_FRI_POW_BITS // 2,
+        "soundness_bits": num_queries * log2_exact(rate_inv) + DEFAULT_FRI_POW_BITS,
         "proof_bytes": len(proof_raw),
         "unique_queries": len(unique_idxs),
     }

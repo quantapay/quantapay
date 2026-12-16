@@ -51,6 +51,7 @@ type DiskState struct {
 // MetaState holds compact non-pool operational metadata persisted via O(1) WAL records
 // so RPC mutations (staking, vaults, swaps, directory, oracle, subscriptions, runtime) never rewrite the full shielded output tree.
 type MetaState struct {
+	Height        uint64
 	Runtime       *pqruntime.RuntimeBundle
 	Vaults        *vault.Snapshot
 	Staking       *staking.Snapshot
@@ -194,5 +195,9 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return SyncDir(filepath.Dir(path))
 }

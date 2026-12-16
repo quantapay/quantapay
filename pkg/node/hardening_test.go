@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"pqpay/pkg/consensus"
 	"pqpay/pkg/monetary"
+	"pqpay/pkg/oracle"
 	"pqpay/pkg/pqcrypto"
 	"pqpay/pkg/staking"
 	"pqpay/pkg/stark"
@@ -602,5 +605,215 @@ func TestGHSA3wqjKnownNetworkAutoLoadsTrustedRosterAndFastSyncs(t *testing.T) {
 	testnetJoiner.handleRemoteSnapshot(snap)
 	if testnetJoiner.Pool().Height() != tip.Height || testnetJoiner.Pool().Root() != srcPool.Root() {
 		t.Fatalf("expected 600-block snapshot fast-sync to height #%d, got #%d", tip.Height, testnetJoiner.Pool().Height())
+	}
+}
+
+func TestAppStateRootDeterminismHeaderBindingAndDivergenceRejection(t *testing.T) {
+	founder, _ := zkpool.GenerateZKWallet()
+	vID1, _ := pqcrypto.GenerateIdentity()
+	vID2, _ := pqcrypto.GenerateIdentity()
+	roster := []string{
+		consensus.ValidatorID(vID1).Hex(),
+		consensus.ValidatorID(vID2).Hex(),
+	}
+
+	dir1 := t.TempDir()
+	st1, err := storage.Open(dir1)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	_ = st1.Close()
+
+	d1, err := Start(Config{
+		DataDir:           dir1,
+		ChainID:           zkpool.MainnetChainID,
+		P2PListen:         "127.0.0.1:0",
+		RPCListen:         "127.0.0.1:0",
+		Validators:        roster,
+		FounderAddr:       founder.Address().Encode(),
+		Policy:            monetary.MainnetPolicy(),
+		OracleEpochBlocks: 4,
+	})
+	if err != nil {
+		t.Fatalf("start mainnet daemon: %v", err)
+	}
+	defer d1.Stop()
+
+	// 1. Determinism: repeated calls produce identical hash, and mutating oracle state changes AppStateRoot.
+	rootA := d1.ComputeAppStateRoot()
+	if rootA.IsZero() {
+		t.Fatal("expected non-zero AppStateRoot")
+	}
+	for i := 0; i < 50; i++ {
+		if got := d1.ComputeAppStateRoot(); got != rootA {
+			t.Fatalf("iteration %d: ComputeAppStateRoot non-deterministic: got %s want %s", i, got.Hex(), rootA.Hex())
+		}
+	}
+
+	// Mutate oracle state and confirm AppStateRoot changes immediately.
+	snapOr := d1.oracle.Snapshot()
+	snapOr.TWAPPriceMicroUSD = 777 * oracle.MicroUSDPerUSD
+	d1.oracle.ReplaceFromSnapshot(snapOr)
+	rootB := d1.ComputeAppStateRoot()
+	if rootB == rootA {
+		t.Fatal("expected AppStateRoot to change when oracle TWAP mutates")
+	}
+
+	// 2. StrictChainID blocks commit AppStateRoot into block & HeaderDigest().
+	blk, err := d1.ProduceBlockNow()
+	if err != nil {
+		t.Fatalf("ProduceBlockNow: %v", err)
+	}
+	if blk.AppStateRoot.IsZero() || blk.AppStateRoot != rootB {
+		t.Fatalf("expected produced block AppStateRoot=%s, got %s", rootB.Hex(), blk.AppStateRoot.Hex())
+	}
+	hdOrig := blk.HeaderDigest()
+	blkMut := *blk
+	blkMut.AppStateRoot[0] ^= 0xff
+	if blkMut.HeaderDigest() == hdOrig {
+		t.Fatal("SECURITY FAILURE: mutating AppStateRoot did not change block HeaderDigest()")
+	}
+
+	// 3. handleRemoteProposal MUST reject a strict-network proposal carrying a mismatched AppStateRoot.
+	d2, err := Start(Config{
+		DataDir:           t.TempDir(),
+		ChainID:           zkpool.MainnetChainID,
+		P2PListen:         "127.0.0.1:0",
+		RPCListen:         "127.0.0.1:0",
+		Validators:        roster,
+		FounderAddr:       founder.Address().Encode(),
+		Policy:            monetary.MainnetPolicy(),
+		OracleEpochBlocks: 4,
+	})
+	if err != nil {
+		t.Fatalf("start peer daemon d2: %v", err)
+	}
+	defer d2.Stop()
+
+	d2.pool.SetAppStateRoot(d2.ComputeAppStateRoot())
+	nextH := d2.Pool().Height() + 1
+	d2.bft.mu.Lock()
+	leader := d2.bft.leaderFor(nextH, 0)
+	d2.bft.mu.Unlock()
+	proposerID := vID1
+	if consensus.ValidatorID(vID2) == leader {
+		proposerID = vID2
+	}
+	cand, err := d2.pool.BuildCandidateBlockWithOps(proposerID, founder.Address(), nil, nil, 0)
+	if err != nil {
+		t.Fatalf("BuildCandidateBlockWithOps: %v", err)
+	}
+	// Forge divergent AppStateRoot on candidate proposal & resign as legitimate round leader.
+	cand.AppStateRoot[0] ^= 0x01
+	candHD := cand.HeaderDigest()
+	candSig, _ := pqcrypto.SignMessage(proposerID.ConsensusKey, pqcrypto.CtxBlockPropose, candHD[:])
+	cand.ProposerSig = candSig
+
+	d2.handleRemoteProposal(cand)
+	d2.bft.mu.Lock()
+	_, admitted := d2.bft.candidates[cand.HeaderDigest()]
+	d2.bft.mu.Unlock()
+	if admitted {
+		t.Fatal("SECURITY FAILURE: handleRemoteProposal admitted Mainnet proposal with divergent AppStateRoot")
+	}
+
+	// 4. /api/status exposes app_state_root.
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rr := httptest.NewRecorder()
+	d1.handleStatus(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"app_state_root"`) {
+		t.Fatalf("expected /api/status 200 with app_state_root, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestCrashBetweenCheckpointAndWALResetSkipsStaleMeta(t *testing.T) {
+	founder, _ := zkpool.GenerateZKWallet()
+	dir := t.TempDir()
+	d, err := Start(Config{
+		DataDir:           dir,
+		P2PListen:         "127.0.0.1:0",
+		RPCListen:         "127.0.0.1:0",
+		FounderAddr:       founder.Address().Encode(),
+		Policy:            monetary.DevnetStreamingPolicy(),
+		OracleEpochBlocks: 4,
+	})
+	if err != nil {
+		t.Fatalf("start initial daemon: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := d.ProduceBlockNow(); err != nil {
+			t.Fatalf("ProduceBlockNow %d: %v", i+1, err)
+		}
+	}
+
+	// Simulate an updated Oracle price saved into checkpoint.qtp at Height #3.
+	freshPrice := 888 * oracle.MicroUSDPerUSD
+	orSnapFresh := d.oracle.Snapshot()
+	orSnapFresh.TWAPPriceMicroUSD = freshPrice
+	d.oracle.ReplaceFromSnapshot(orSnapFresh)
+	d.saveCheckpointLocked()
+
+	// Simulate a power cut BEFORE resetWALLocked() completed by appending a stale Height=1 WALRecordMeta
+	// (with an obsolete $100 TWAP) directly into blocks.wal before restarting!
+	staleOrSnap := d.oracle.Snapshot()
+	staleOrSnap.TWAPPriceMicroUSD = 100 * oracle.MicroUSDPerUSD
+	if err := d.store.AppendMeta(&storage.MetaState{
+		Height:        1,
+		Runtime:       d.host.ActiveRuntime(),
+		Vaults:        d.vaults.Snapshot(),
+		Staking:       d.staking.Snapshot(),
+		Swaps:         d.swaps.Snapshot(),
+		Directory:     d.directory.Snapshot(),
+		Oracle:        staleOrSnap,
+		Subscriptions: d.subscriptions.Snapshot(),
+	}); err != nil {
+		t.Fatalf("AppendMeta stale: %v", err)
+	}
+	// Restore in-memory price before stopping so Stop() does not flush stale data.
+	d.oracle.ReplaceFromSnapshot(orSnapFresh)
+	d.saveCheckpointLocked()
+	// Now re-append stale meta AFTER final saveCheckpointLocked, close store cleanly without SaveCheckpoint.
+	if err := d.store.AppendMeta(&storage.MetaState{
+		Height:        1,
+		Runtime:       d.host.ActiveRuntime(),
+		Vaults:        d.vaults.Snapshot(),
+		Staking:       d.staking.Snapshot(),
+		Swaps:         d.swaps.Snapshot(),
+		Directory:     d.directory.Snapshot(),
+		Oracle:        staleOrSnap,
+		Subscriptions: d.subscriptions.Snapshot(),
+	}); err != nil {
+		t.Fatalf("AppendMeta stale post-checkpoint: %v", err)
+	}
+	// Ensure Stop doesn't overwrite our injected WAL/checkpoint test artifact: inspect wal exists.
+	walPath := filepath.Join(dir, "blocks.wal")
+	walCopy, err := os.ReadFile(walPath)
+	if err != nil {
+		t.Fatalf("read wal copy: %v", err)
+	}
+	d.Stop()
+	// Put back the pre-stop blocks.wal with stale Height=1 WALRecordMeta if Stop reset or kept it.
+	if err := os.WriteFile(walPath, walCopy, 0o600); err != nil {
+		t.Fatalf("restore walCopy: %v", err)
+	}
+
+	dRestart, err := Start(Config{
+		DataDir:           dir,
+		P2PListen:         "127.0.0.1:0",
+		RPCListen:         "127.0.0.1:0",
+		FounderAddr:       founder.Address().Encode(),
+		Policy:            monetary.DevnetStreamingPolicy(),
+		OracleEpochBlocks: 4,
+	})
+	if err != nil {
+		t.Fatalf("restart daemon: %v", err)
+	}
+	defer dRestart.Stop()
+
+	if dRestart.Pool().Height() != 3 {
+		t.Fatalf("expected restarted height 3, got %d", dRestart.Pool().Height())
+	}
+	if got := dRestart.oracle.TWAPPriceMicroUSD(); got != freshPrice {
+		t.Fatalf("CRASH RECOVERY FAILURE: stale WALRecordMeta{Height:1} overwrote checkpoint oracle price %d -> %d", freshPrice, got)
 	}
 }

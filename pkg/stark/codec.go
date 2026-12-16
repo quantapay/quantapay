@@ -84,10 +84,12 @@ func readMerkleProof(r *bytes.Reader) (VecMerkleProof, error) {
 	return VecMerkleProof{Siblings: sibs}, nil
 }
 
-// starkBinaryV4Magic prefixes Phase 10.2 compact v4 binary STARK proofs (FRI 4-to-1 +
-// deduplicated batch Merkle multi-proofs). Legacy v3 proofs begin with uint32(TraceHeight)
-// (a power of 2 <= 1<<24), so auto-detection has zero ambiguity.
-var starkBinaryV4Magic = [4]byte{'S', 'T', 'K', STARKProofVersionV4}
+// starkBinaryV4Magic / starkBinaryV5Magic prefix compact binary STARK proofs.
+// Legacy v3 proofs begin with uint32(TraceHeight) (a power of 2 <= 1<<24), so auto-detection has zero ambiguity.
+var (
+	starkBinaryV4Magic = [4]byte{'S', 'T', 'K', STARKProofVersionV4}
+	starkBinaryV5Magic = [4]byte{'S', 'T', 'K', STARKProofVersionV5}
+)
 
 func writeBatchMerkleProof(w *bytes.Buffer, p VecMerkleBatchProof) {
 	writeU32(w, uint32(len(p.Hashes)))
@@ -117,8 +119,8 @@ func (p *Proof) MarshalBinary() ([]byte, error) {
 	if p == nil || p.FRI == nil {
 		return nil, errors.New("nil STARK proof")
 	}
-	if p.Version == STARKProofVersionV4 {
-		return p.marshalBinaryV4()
+	if p.Version == STARKProofVersionV5 || p.Version == STARKProofVersionV4 {
+		return p.marshalBinaryCompact(p.Version)
 	}
 	var buf bytes.Buffer
 	writeU32(&buf, uint32(p.TraceHeight))
@@ -184,11 +186,11 @@ func (p *Proof) UnmarshalBinary(raw []byte) error {
 // "STK\x04" vs legacy v3) with strict bounds checks.
 func UnmarshalProofBinary(raw []byte) (*Proof, error) {
 	if len(raw) >= 4 &&
-		raw[0] == starkBinaryV4Magic[0] &&
-		raw[1] == starkBinaryV4Magic[1] &&
-		raw[2] == starkBinaryV4Magic[2] &&
-		raw[3] == starkBinaryV4Magic[3] {
-		return unmarshalProofBinaryV4(raw[4:])
+		raw[0] == 'S' &&
+		raw[1] == 'T' &&
+		raw[2] == 'K' &&
+		(raw[3] == STARKProofVersionV4 || raw[3] == STARKProofVersionV5) {
+		return unmarshalProofBinaryCompact(raw[4:], raw[3])
 	}
 	r := bytes.NewReader(raw)
 	th, err := readU32(r)
@@ -328,9 +330,9 @@ func UnmarshalProofBinary(raw []byte) (*Proof, error) {
 	return p, nil
 }
 
-func (p *Proof) marshalBinaryV4() ([]byte, error) {
+func (p *Proof) marshalBinaryCompact(version uint8) ([]byte, error) {
 	var buf bytes.Buffer
-	buf.Write(starkBinaryV4Magic[:])
+	buf.Write([]byte{'S', 'T', 'K', version})
 	writeU32(&buf, uint32(p.TraceHeight))
 	writeU32(&buf, uint32(p.TraceWidth))
 	buf.Write(p.TraceRoot[:])
@@ -392,7 +394,7 @@ func (p *Proof) marshalBinaryV4() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func unmarshalProofBinaryV4(body []byte) (*Proof, error) {
+func unmarshalProofBinaryCompact(body []byte, version uint8) (*Proof, error) {
 	r := bytes.NewReader(body)
 	th, err := readU32(r)
 	if err != nil {
@@ -400,13 +402,13 @@ func unmarshalProofBinaryV4(body []byte) (*Proof, error) {
 	}
 	tw, err := readU32(r)
 	if err != nil || tw == 0 || tw > 256 {
-		return nil, errors.New("invalid v4 trace width")
+		return nil, errors.New("invalid compact STARK trace width")
 	}
 	p := &Proof{
-		Version:     STARKProofVersionV4,
+		Version:     version,
 		TraceHeight: int(th),
 		TraceWidth:  int(tw),
-		FRI:         &FRIProof{Version: STARKProofVersionV4},
+		FRI:         &FRIProof{Version: version},
 	}
 	if _, err := io.ReadFull(r, p.TraceRoot[:]); err != nil {
 		return nil, err

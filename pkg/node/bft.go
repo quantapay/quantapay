@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"pqpay/pkg/consensus"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/storage"
 	"pqpay/pkg/zkpool"
 )
 
@@ -492,6 +494,11 @@ func (b *bftState) persistStateLocked(fsync bool) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	if fsync {
+		if err := storage.SyncDir(filepath.Dir(b.statePath)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -685,6 +692,7 @@ func (d *Daemon) bftTick() {
 
 	pending := d.drainMempool()
 	pendingOps := d.drainStateOps()
+	d.pool.SetAppStateRoot(d.ComputeAppStateRoot())
 	cand, err := d.pool.BuildCandidateBlockWithOps(d.identity, d.rewardAddr, pending, pendingOps, round)
 	if err != nil {
 		log.Printf("[pqpayd] BFT candidate build error (h=%d r=%d): %v", nextHeight, round, err)
@@ -810,6 +818,14 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 	if err := d.validateBlockStateOps(b); err != nil {
 		log.Printf("[pqpayd] BFT rejected invalid state ops in proposal #%d (round=%d): %v", b.Height, b.Round, err)
 		return
+	}
+	if d.pool.StrictChainID() {
+		wantAppRoot := d.ComputeAppStateRoot()
+		if b.AppStateRoot != wantAppRoot {
+			log.Printf("[pqpayd] BFT rejected proposal #%d (round=%d): AppStateRoot mismatch got=%s want=%s",
+				b.Height, b.Round, b.AppStateRoot.Short(), wantAppRoot.Short())
+			return
+		}
 	}
 
 	hd := b.HeaderDigest()

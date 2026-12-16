@@ -774,7 +774,8 @@ type ZKBlock struct {
 	ProposerPKHash      pqcrypto.Hash               `json:"proposer_pk_hash"`
 	ProposerSig         *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
 	QuorumCert          []*ZKVote                   `json:"quorum_cert,omitempty"`
-	ChainID             string                      `json:"chain_id,omitempty"` // Bound into HeaderDigest & QC on strict networks (Mainnet)
+	AppStateRoot        pqcrypto.Hash               `json:"app_state_root,omitempty"` // Canonical auxiliary state commitment on strict networks (Mainnet)
+	ChainID             string                      `json:"chain_id,omitempty"`       // Bound into HeaderDigest & QC on strict networks (Mainnet)
 }
 
 // HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig and QuorumCert votes.
@@ -835,6 +836,9 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 	for i := range b.StateOps {
 		id := b.StateOps[i].OpID()
 		parts = append(parts, id[:])
+	}
+	if !b.AppStateRoot.IsZero() {
+		parts = append(parts, []byte("pqpay.app_state_root.v1:"), b.AppStateRoot[:])
 	}
 	if b.ChainID != "" {
 		parts = append(parts, []byte("pqpay.chain_id.v1:"+b.ChainID))
@@ -905,6 +909,7 @@ type PoolSnapshot struct {
 type ZKPool struct {
 	mu                   sync.RWMutex
 	chainID              string
+	appStateRoot         pqcrypto.Hash
 	policy               monetary.Policy
 	tree                 *stark.PoseidonTree
 	disk                 *DiskPoolStore // Optional Phase 9.4 pure-Go disk-backed LSM/output store (keeps RAM bounded forever)
@@ -1002,6 +1007,21 @@ func (p *ZKPool) StrictChainID() bool {
 
 func (p *ZKPool) strictChainIDLocked() bool {
 	return p.chainID != "" && p.chainID != TestnetChainID
+}
+
+// SetAppStateRoot records the deterministic pre-block auxiliary application state root
+// committed into subsequent strict-network candidate and produced block headers.
+func (p *ZKPool) SetAppStateRoot(root pqcrypto.Hash) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.appStateRoot = root
+}
+
+// AppStateRoot returns the last configured auxiliary application state root.
+func (p *ZKPool) AppStateRoot() pqcrypto.Hash {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.appStateRoot
 }
 
 func (p *ZKPool) checkTxChainIDLocked(tx *ZKTransaction) error {
@@ -1327,6 +1347,10 @@ func (p *ZKPool) verifyTxSTARK(tx *ZKTransaction) error {
 	starkProof, err := stark.UnmarshalProofBinary(tx.ProofBytes)
 	if err != nil {
 		return fmt.Errorf("decode binary STARK proof: %w", err)
+	}
+	if p.strictChainIDLocked() && starkProof.Version < stark.STARKProofVersionV5 {
+		return fmt.Errorf("strict network requires Grover-hardened STARK v%d+, got v%d",
+			stark.STARKProofVersionV5, starkProof.Version)
 	}
 	pub := stark.ShieldedPublicInputs{
 		AnchorRoots:    tx.AnchorRoots,
@@ -1711,6 +1735,9 @@ func (p *ZKPool) BuildCandidateBlockWithOps(proposer *pqcrypto.Identity, validat
 	}
 	if p.strictChainIDLocked() {
 		blk.ChainID = p.chainID
+		if !p.appStateRoot.IsZero() {
+			blk.AppStateRoot = p.appStateRoot
+		}
 	}
 	if len(accepted) > 0 {
 		if err := AttachBlockAggProof(blk); err != nil {
@@ -1965,6 +1992,9 @@ func (p *ZKPool) ProduceBlockWithOps(proposer *pqcrypto.Identity, validatorAddr 
 	}
 	if p.strictChainIDLocked() {
 		blk.ChainID = p.chainID
+		if !p.appStateRoot.IsZero() {
+			blk.AppStateRoot = p.appStateRoot
+		}
 	}
 	if len(accepted) > 0 {
 		if err := AttachBlockAggProof(blk); err != nil {

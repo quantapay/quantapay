@@ -10,8 +10,13 @@ import (
 
 const (
 	// STARKProofVersionV4 identifies Phase 10.2 compact STARK proofs:
-	// FRI 4-to-1 folding + deduplicated batch Merkle multi-proofs + exact 128-bit PQ soundness.
+	// FRI 4-to-1 folding + deduplicated batch Merkle multi-proofs (56 FRI queries + 16-bit PoW).
 	STARKProofVersionV4 uint8 = 4
+
+	// STARKProofVersionV5 hardens compact STARK v4 proofs against Grover quadratic PoW speedup:
+	// 64 FRI queries at rho=1/4 (128-bit pure query soundness + 16-bit PoW = 136-bit PQ / 144-bit classical)
+	// plus expanded ZK trace blinding headroom across all FRI/quotient/OOD evaluations.
+	STARKProofVersionV5 uint8 = 5
 )
 
 // foldFRICoset4 folds 4 coset evaluations f(x), f(w4*x), f(-x), f(-w4*x) with challenge alpha
@@ -46,9 +51,9 @@ func foldFRICoset2(c0, c1 ExtElem, invX Elem, alpha ExtElem, invTwo Elem) ExtEle
 	return even.Add(alpha.Mul(odd))
 }
 
-// ProveFRIv4 commits to evals on {shift * w^i} using Phase 10.2 FRI 4-to-1 folding
+// ProveFRIv4 commits to evals on {shift * w^i} using compact FRI 4-to-1 folding
 // (halving FRI rounds & cutting Merkle leaves by ~3x) and deduplicated batch Merkle
-// multi-proofs, preserving exact 128-bit PQ soundness (56 queries at rho=1/4 + 16-bit PoW).
+// multi-proofs at the caller-specified query count + 16-bit PoW.
 func ProveFRIv4(
 	evals []ExtElem,
 	shift Elem,
@@ -234,8 +239,8 @@ func ProveFRIv4(
 	}, queryIndices, nil
 }
 
-// VerifyFRIv4 verifies a Phase 10.2 4-to-1 FRI proof with batch Merkle multi-proofs
-// against exact 128-bit PQ soundness (56 queries + 16-bit SHA3-256 PoW).
+// VerifyFRIv4 verifies a compact 4-to-1 FRI proof with batch Merkle multi-proofs
+// against the version-specific FRI query count + 16-bit SHA3-256 PoW.
 func VerifyFRIv4(
 	proof *FRIProof,
 	domainSize int,

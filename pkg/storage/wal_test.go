@@ -177,3 +177,59 @@ func TestBinaryCheckpointWALCrashRecoveryAndLegacyMigration(t *testing.T) {
 		t.Fatal("expected corrupted checkpoint.qtp to fail SHA3-256 verification")
 	}
 }
+
+func TestCheckpointDirSyncAndTornWALRecovery(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	if err := SyncDir(dir); err != nil {
+		t.Fatalf("SyncDir: %v", err)
+	}
+
+	founder, _ := zkpool.GenerateZKWallet()
+	pool := zkpool.NewZKPool(monetary.DevnetStreamingPolicy(), founder.Address())
+	host, _ := pqruntime.NewHost(pqruntime.DefaultConstitution(4), nil)
+	if err := st.SaveCheckpoint(&DiskState{
+		Pool:    pool.Snapshot(),
+		Runtime: host.ActiveRuntime(),
+	}); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+
+	// Append a valid MetaState carrying Height=5, then simulate a mid-write torn tail in blocks.wal.
+	if err := st.AppendMeta(&MetaState{
+		Height:  5,
+		Runtime: host.ActiveRuntime(),
+	}); err != nil {
+		t.Fatalf("AppendMeta: %v", err)
+	}
+	_ = st.Close()
+
+	walPath := filepath.Join(dir, walFileName)
+	f, err := os.OpenFile(walPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open wal append: %v", err)
+	}
+	_, _ = f.Write([]byte{0x10, 0x00, 0x00, 0x00, byte(WALRecordBlock), 0xde, 0xad, 0xbe, 0xef})
+	_ = f.Close()
+
+	stReload, err := Open(dir)
+	if err != nil {
+		t.Fatalf("re-Open: %v", err)
+	}
+	defer stReload.Close()
+	loaded, err := stReload.LoadStateWithWAL()
+	if err != nil {
+		t.Fatalf("LoadStateWithWAL torn recovery: %v", err)
+	}
+	if !loaded.TruncatedTornWAL {
+		t.Fatal("expected TruncatedTornWAL=true after torn WAL bytes")
+	}
+	if len(loaded.WAL) != 1 || loaded.WAL[0].Type != WALRecordMeta || loaded.WAL[0].Meta == nil || loaded.WAL[0].Meta.Height != 5 {
+		t.Fatalf("expected valid WALRecordMeta{Height:5} preserved after torn-tail truncation, got %+v", loaded.WAL)
+	}
+}

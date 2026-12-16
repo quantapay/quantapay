@@ -234,6 +234,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"node_version":         buildinfo.Version,
 		"height":               d.pool.Height(),
 		"state_root":           d.pool.Root().Hex(),
+		"app_state_root":       d.ComputeAppStateRoot().Hex(),
 		"total_minted":         d.pool.TotalMinted(),
 		"total_minted_qtp":     monetary.FormatQTP(d.pool.TotalMinted()),
 		"founder_minted":       d.pool.FounderMinted(),

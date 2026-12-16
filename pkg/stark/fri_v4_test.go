@@ -93,7 +93,7 @@ func TestSTARKv4CompressionAndLegacyV3BackwardCompat(t *testing.T) {
 		t.Fatalf("expected odd-log fibV4 arities [4,4,2], got %d batches", n)
 	}
 
-	// Verify legacy v3 binary round-trip still decodes cleanly alongside v4 "STK\x04"!
+	// Verify legacy v3 binary round-trip still decodes cleanly alongside v5 "STK\x05" and v4 "STK\x04"!
 	fibV3Bin, err := fibV3.MarshalBinary()
 	if err != nil {
 		t.Fatalf("MarshalBinary v3: %v", err)
@@ -106,36 +106,50 @@ func TestSTARKv4CompressionAndLegacyV3BackwardCompat(t *testing.T) {
 		t.Fatalf("decoded legacy v3 proof failed verification")
 	}
 
-	// Verify v4 binary round-trip & compression ratio on real 1-in/2-out depth-32 shielded tx!
+	// Verify explicit legacy v4 ("STK\x04") backward compatibility alongside default v5 ("STK\x05")!
+	fibLegacyV4, err := ProveLegacyV4(fib, [][]Elem{fibCol0, fibCol1})
+	if err != nil {
+		t.Fatalf("ProveLegacyV4 fib: %v", err)
+	}
+	fibLegacyV4Bin, err := fibLegacyV4.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary legacy v4: %v", err)
+	}
+	fibLegacyV4Dec, err := UnmarshalProofBinary(fibLegacyV4Bin)
+	if err != nil || fibLegacyV4Dec.Version != STARKProofVersionV4 || Verify(fib, fibLegacyV4Dec) != nil {
+		t.Fatalf("legacy v4 round-trip failed: dec=%v err=%v", fibLegacyV4Dec, err)
+	}
+
+	// Verify v5 binary round-trip & compression ratio on real 1-in/2-out depth-32 shielded tx!
 	v4Bin, err := v4Warm.STARK.MarshalBinary()
 	if err != nil {
-		t.Fatalf("MarshalBinary v4: %v", err)
+		t.Fatalf("MarshalBinary v5: %v", err)
 	}
 	v4Dec, err := UnmarshalProofBinary(v4Bin)
 	if err != nil {
-		t.Fatalf("UnmarshalProofBinary v4: %v", err)
+		t.Fatalf("UnmarshalProofBinary v5: %v", err)
 	}
-	if v4Dec.Version != STARKProofVersionV4 {
-		t.Fatalf("expected decoded v4 version=4, got %d", v4Dec.Version)
+	if v4Dec.Version != STARKProofVersionV5 {
+		t.Fatalf("expected decoded v5 version=5, got %d", v4Dec.Version)
 	}
 	if err := VerifyShielded(&ShieldedProof{Public: v4Warm.Public, STARK: v4Dec}); err != nil {
-		t.Fatalf("VerifyShielded after v4 binary round-trip failed: %v", err)
+		t.Fatalf("VerifyShielded after v5 binary round-trip failed: %v", err)
 	}
 
 	fibV4Bin, err := fibV4.MarshalBinary()
 	if err != nil {
-		t.Fatalf("MarshalBinary fib v4: %v", err)
+		t.Fatalf("MarshalBinary fib v5: %v", err)
 	}
-	t.Logf("STARK v4 1-in/2-out (128-bit PQ): binSize=%.1f KB | warmProve=%v | warmVerify=%v | FRI rounds=%d",
-		float64(len(v4Bin))/1024.0, v4ProveDur, v4VerifyDur, len(v4Warm.STARK.FRI.LayerBatches))
-	t.Logf("STARK fib (height=64): v3=%.1f KB -> v4=%.1f KB (%.2fx smaller)",
+	t.Logf("STARK v5 1-in/2-out (%d-bit PQ): binSize=%.1f KB | warmProve=%v | warmVerify=%v | FRI rounds=%d",
+		SoundnessBits(), float64(len(v4Bin))/1024.0, v4ProveDur, v4VerifyDur, len(v4Warm.STARK.FRI.LayerBatches))
+	t.Logf("STARK fib (height=64): v3=%.1f KB -> v5=%.1f KB (%.2fx smaller)",
 		float64(len(fibV3Bin))/1024.0, float64(len(fibV4Bin))/1024.0, float64(len(fibV3Bin))/float64(len(fibV4Bin)))
 
-	if len(v4Bin) > 115*1024 {
-		t.Fatalf("expected STARK v4 1-in/2-out binary size <= 115 KB, got %.1f KB", float64(len(v4Bin))/1024.0)
+	if len(v4Bin) > 130*1024 {
+		t.Fatalf("expected STARK v5 1-in/2-out binary size <= 130 KB, got %.1f KB", float64(len(v4Bin))/1024.0)
 	}
 	if SoundnessBits() < 128 {
-		t.Fatalf("expected 128-bit PQ soundness, got %d", SoundnessBits())
+		t.Fatalf("expected >= 128-bit Grover-adjusted PQ soundness, got %d", SoundnessBits())
 	}
 }
 
@@ -268,6 +282,67 @@ func TestSTARKv4AdversarialBatchProofAndFRIForgery(t *testing.T) {
 
 	// 8. Trailing garbage byte on wire binary -> rejected.
 	if _, err := UnmarshalProofBinary(append(append([]byte(nil), bin...), 0x00)); err == nil {
-		t.Fatalf("expected trailing byte in binary v4 proof to be rejected")
+		t.Fatalf("expected trailing byte in binary compact proof to be rejected")
+	}
+}
+
+func TestSTARKv5GroverSoundnessAndZKBlindingMargin(t *testing.T) {
+	// 1. Pure FRI soundness alone must be >= 128 bits, and Grover-adjusted PQ soundness >= 128 bits.
+	pureFRIBits := DefaultNumQueries * Log2Exact(DefaultBlowupFactor/DefaultQuotientDegreeFactor)
+	if pureFRIBits < 128 {
+		t.Fatalf("pure FRI soundness %d < 128 bits", pureFRIBits)
+	}
+	if SoundnessBits() != pureFRIBits+DefaultFRIPoWBits/2 || SoundnessBits() < 128 {
+		t.Fatalf("unexpected Grover-adjusted PQ soundness: %d", SoundnessBits())
+	}
+	if ClassicalSoundnessBits() != pureFRIBits+DefaultFRIPoWBits {
+		t.Fatalf("unexpected classical soundness: %d", ClassicalSoundnessBits())
+	}
+
+	// 2. Blinding degree invariants:
+	// - Compact 256-row trace (BlockAggAIR): deg(Q) < 4*n AND blindingDeg > DefaultNumQueries + 4
+	bSmall := zkBlindingDegreeForHeight(256)
+	if bSmall < DefaultNumQueries+4+12 {
+		t.Fatalf("small trace blinding degree %d lacks margin over %d+4", bSmall, DefaultNumQueries)
+	}
+	if 3*(256+bSmall-1)+(256-1)-256 >= 4*256 {
+		t.Fatalf("small trace blinding %d violates deg(Q) < 4*n for degree-3 AIR", bSmall)
+	}
+	// - Privacy-critical traces (ShieldedAIR, VoteAIR, n>=1024): blindingDeg > 2*DefaultNumQueries + 4
+	bLarge := zkBlindingDegreeForHeight(2048)
+	if bLarge <= 2*DefaultNumQueries+4 {
+		t.Fatalf("large trace blinding degree %d does not exceed 2*%d+4 simultaneous-opening bound", bLarge, DefaultNumQueries)
+	}
+
+	// 3. Re-tagging a v5 ("STK\x05", 64 queries) proof header to v4 ("STK\x04", 56 queries) MUST fail.
+	tree := NewPoseidonTree()
+	sk := DigestFromBytes("v5.retag.sk")
+	owner := PoseidonOwnerPK(sk)
+	bl := [2]Elem{NewElem(7), NewElem(9)}
+	cm := PoseidonNoteCommitment(NewElem(100_000), Zero, bl, owner)
+	idx, _ := tree.Append(cm)
+	path, _ := tree.Path(idx)
+	sp, err := ProveShielded([]ShieldedSpendWitness{{
+		SpendKey: sk, SharedSecret: DomainPKDigest, Value: 100_000, Blinding: bl, MerklePath: path,
+	}}, []ShieldedOutputWitness{
+		{Value: 90_000, Blinding: [2]Elem{NewElem(1), NewElem(2)}, StealthOwner: owner},
+	}, 10_000, DigestFromBytes("v5.sig").Bytes())
+	if err != nil {
+		t.Fatalf("ProveShielded: %v", err)
+	}
+	raw, err := sp.STARK.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	if len(raw) < 4 || raw[3] != STARKProofVersionV5 {
+		t.Fatalf("expected STK\\x05 magic on v5 proof")
+	}
+	spoofed := append([]byte(nil), raw...)
+	spoofed[3] = STARKProofVersionV4
+	dec, err := UnmarshalProofBinary(spoofed)
+	if err == nil {
+		if err := VerifyShielded(&ShieldedProof{Public: sp.Public, STARK: dec}); err == nil {
+			t.Fatal("SECURITY FAILURE: verifier accepted STK\\x05 proof spoofed with STK\\x04 magic!")
+		}
 	}
 }

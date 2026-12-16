@@ -143,6 +143,9 @@ func (s *Store) SaveCheckpoint(st *DiskState) error {
 		return fmt.Errorf("rename checkpoint: %w", err)
 	}
 	cleanup = false
+	if err := SyncDir(s.dir); err != nil {
+		return fmt.Errorf("sync checkpoint dir: %w", err)
+	}
 	s.checkpointBytes = dataLen + 32
 
 	// Atomically reset blocks.wal after checkpoint is safely fsynced & renamed.
@@ -457,6 +460,11 @@ func (s *Store) readAndRecoverWAL() (entries []WALEntry, validOffset int64, trun
 		if terr := os.Truncate(walPath, int64(pos)); terr != nil {
 			return nil, 0, false, fmt.Errorf("truncate torn wal tail: %w", terr)
 		}
+		if wf, oerr := os.OpenFile(walPath, os.O_RDWR, 0o600); oerr == nil {
+			_ = wf.Sync()
+			_ = wf.Close()
+		}
+		_ = SyncDir(s.dir)
 	}
 	return entries, int64(pos), truncated, nil
 }

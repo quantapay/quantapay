@@ -6,7 +6,9 @@ func FuzzUnmarshalAndVerifySTARKProof(f *testing.F) {
 	// Seed with valid binary header patterns, empty, truncated, and non-canonical field edges.
 	f.Add([]byte{})
 	f.Add([]byte("STK\x04"))
+	f.Add([]byte("STK\x05"))
 	f.Add([]byte("STK\x04\x00\x01\x00\x00\x1b\x00\x00\x00"))
+	f.Add([]byte("STK\x05\x00\x01\x00\x00\x1b\x00\x00\x00"))
 	f.Add([]byte{0x00, 0x01, 0x00, 0x00, 0x1b, 0x00, 0x00, 0x00})
 
 	pub := ShieldedPublicInputs{
@@ -35,7 +37,9 @@ func FuzzUnmarshalAndVerifySTARKProof(f *testing.F) {
 func FuzzVerifyBlockAggProof(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte("STK\x04"))
+	f.Add([]byte("STK\x05"))
 	f.Add([]byte("STK\x04\x00\x01\x00\x00\x15\x00\x00\x00"))
+	f.Add([]byte("STK\x05\x00\x01\x00\x00\x15\x00\x00\x00"))
 
 	pub := BlockAggPublicInputs{
 		BlockHeight:   1,
