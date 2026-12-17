@@ -1395,9 +1395,9 @@ func (p *ZKPool) verifyTxSTARK(tx *ZKTransaction) error {
 	if err != nil {
 		return fmt.Errorf("decode binary STARK proof: %w", err)
 	}
-	if p.strictChainIDLocked() && starkProof.Version < stark.STARKProofVersionV5 {
-		return fmt.Errorf("strict network requires Grover-hardened STARK v%d+, got v%d",
-			stark.STARKProofVersionV5, starkProof.Version)
+	if p.strictChainIDLocked() && starkProof.Version < stark.STARKProofVersionV6 {
+		return fmt.Errorf("strict network requires Johnson-hardened STARK v%d+, got v%d",
+			stark.STARKProofVersionV6, starkProof.Version)
 	}
 	pub := stark.ShieldedPublicInputs{
 		AnchorRoots:    tx.AnchorRoots,

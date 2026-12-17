@@ -563,6 +563,114 @@ func (a *ShieldedAIR) EvalTransitionsBase(curr, next, p, out []Elem) {
 	}
 }
 
+// EvalTransitionsExt4 evaluates all 35 ShieldedAIR transition constraints over F_{p^4}
+// for STARK v6 out-of-domain verification.
+func (a *ShieldedAIR) EvalTransitionsExt4(curr, next, p []Ext4Elem) []Ext4Elem {
+	out := make([]Ext4Elem, 35)
+	idx := 0
+
+	isFull := p[perIsFull]
+	isPartial := p[perIsPartial]
+	activePoseidon := isFull.Add(isPartial)
+
+	bit := curr[colBit]
+	out[idx] = bit.Mul(bit.Sub(Ext4One))
+	idx++
+
+	var x [PoseidonWidth]Ext4Elem
+	for j := 0; j < PoseidonWidth; j++ {
+		x[j] = curr[colS0+j].Add(p[perRC0+j])
+	}
+	x0Cube := x[0].Square().Mul(x[0])
+	out[idx] = activePoseidon.Mul(curr[colY0].Sub(x0Cube))
+	idx++
+	for j := 1; j < PoseidonWidth; j++ {
+		xjCube := x[j].Square().Mul(x[j])
+		out[idx] = isFull.Mul(curr[colY0+j].Sub(xjCube))
+		idx++
+	}
+
+	var sbFull [PoseidonWidth]Ext4Elem
+	for c := 0; c < PoseidonWidth; c++ {
+		sbFull[c] = curr[colY0+c].Square().Mul(x[c])
+	}
+	for r := 0; r < PoseidonWidth; r++ {
+		fullSum := Ext4Zero
+		partSum := sbFull[0].Scale(PoseidonMDS[r][0])
+		for c := 0; c < PoseidonWidth; c++ {
+			fullSum = fullSum.Add(sbFull[c].Scale(PoseidonMDS[r][c]))
+			if c > 0 {
+				partSum = partSum.Add(x[c].Scale(PoseidonMDS[r][c]))
+			}
+		}
+		fullErr := next[colS0+r].Sub(fullSum)
+		partErr := next[colS0+r].Sub(partSum)
+		out[idx] = isFull.Mul(fullErr).Add(isPartial.Mul(partErr))
+		idx++
+	}
+
+	two := FromBase4(Elem(2))
+	accCurr := curr[colAcc]
+	accNext := next[colAcc]
+	out[idx] = p[perResetAcc].Mul(accCurr).
+		Add(p[perValStep].Mul(accNext.Sub(accCurr.Mul(two)).Sub(bit))).
+		Add(p[perHoldAcc].Mul(accNext.Sub(accCurr))).
+		Add(p[perMerkleSwap].Mul(accNext.Sub(accCurr)).Sub(p[perMerklePow2].Mul(bit)))
+	idx++
+
+	balDiff := next[colBal].Sub(curr[colBal])
+	out[idx] = p[perHoldBal].Mul(balDiff).
+		Add(p[perWireSpendCm].Mul(balDiff.Sub(accCurr))).
+		Add(p[perWireOutCm].Mul(balDiff.Add(accCurr)))
+	idx++
+
+	for j := 0; j < 4; j++ {
+		out[idx] = p[perHoldKey].Mul(next[colKey0+j].Sub(curr[colKey0+j]))
+		idx++
+	}
+
+	for j := 0; j < 4; j++ {
+		out[idx] = p[perHoldCarry].Mul(next[colCar0+j].Sub(curr[colCar0+j])).
+			Add(p[perCopyCmCarry].Mul(next[colCar0+j].Sub(curr[colS0+j])))
+		idx++
+	}
+
+	oneMinusBit := Ext4One.Sub(bit)
+	for j := 0; j < 4; j++ {
+		swapLeft := oneMinusBit.Mul(curr[colS0+j]).Add(bit.Mul(curr[colS0+4+j]))
+		wire := p[perLoadKeyS03].Mul(curr[colS0+j].Sub(curr[colKey0+j])).
+			Add(p[perHoldS03].Mul(next[colS0+j].Sub(curr[colS0+j]))).
+			Add(p[perWireNf1].Mul(next[colS0+j].Sub(curr[colKey0+j]))).
+			Add(p[perMerkleSwap].Mul(next[colS0+j].Sub(swapLeft)))
+		switch j {
+		case 0:
+			wire = wire.
+				Add(p[perWireSpendCm].Mul(next[colS0].Sub(accCurr))).
+				Add(p[perWireOutCm].Mul(next[colS0].Sub(accCurr))).
+				Add(p[perWireNf2].Mul(next[colS0].Sub(curr[colS0]).Sub(accCurr)))
+		case 1:
+			wire = wire.
+				Add(p[perAssetTagZero].Mul(next[colS0+1])).
+				Add(p[perWireNf2].Mul(next[colS0+1].Sub(curr[colS0+1]).Sub(FromBase4(NullifierDomainTag))))
+		default:
+			wire = wire.Add(p[perWireNf2].Mul(next[colS0+j].Sub(curr[colS0+j])))
+		}
+		out[idx] = wire
+		idx++
+	}
+
+	for j := 0; j < 4; j++ {
+		swapRight := bit.Mul(curr[colS0+j]).Add(oneMinusBit.Mul(curr[colS0+4+j]))
+		out[idx] = p[perWireSpendCm].Mul(next[colS0+4+j].Sub(curr[colS0+j])).
+			Add(p[perWireNf1].Mul(next[colS0+4+j].Sub(curr[colCar0+j]))).
+			Add(p[perMerkleSwap].Mul(next[colS0+4+j].Sub(swapRight))).
+			Add(p[perWireNf2].Mul(next[colS0+4+j].Sub(curr[colS0+4+j])))
+		idx++
+	}
+
+	return out[:idx]
+}
+
 // ShieldedProof bundles a transparent zk-STARK with its public shielded statement.
 type ShieldedProof struct {
 	Public ShieldedPublicInputs `json:"public"`

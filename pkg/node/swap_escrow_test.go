@@ -446,3 +446,133 @@ func TestNativeL1SwapEscrowRefundAndXMRPunish(t *testing.T) {
 	}
 	_ = stark.Digest{}
 }
+
+func TestSwapEscrowReleaseModeCImplicitRejectionRecovery(t *testing.T) {
+	pol := monetary.DevnetStreamingPolicy()
+	d, err := Start(Config{
+		DataDir:       t.TempDir(),
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		BlockInterval: time.Hour,
+		Policy:        pol,
+	})
+	if err != nil {
+		t.Fatalf("start daemon: %v", err)
+	}
+	defer d.Stop()
+
+	aliceID, _ := pqcrypto.GenerateIdentity()
+	alice := zkpool.NewZKWallet(aliceID)
+	bobID, _ := pqcrypto.GenerateIdentity()
+	bob := zkpool.NewZKWallet(bobID)
+	carolID, _ := pqcrypto.GenerateIdentity()
+	carol := zkpool.NewZKWallet(carolID)
+
+	fundTestWalletOnDaemon(t, d, alice, 30*monetary.AtomicUnitsPerCoin)
+	fee := d.EffectiveMinFee()
+
+	preimage, hashLock, err := swap.GenerateSecret()
+	if err != nil {
+		t.Fatalf("GenerateSecret: %v", err)
+	}
+	swapAmt := 15 * monetary.AtomicUnitsPerCoin
+	unsignedReq := &swap.CreateSwapRequest{
+		Direction:              "QTP_TO_EVM",
+		RecipientPKHash:        bobID.SpendPKHash,
+		RecipientAddress:       bob.Address().Encode(),
+		RefundAddress:          alice.Address().Encode(),
+		QTPAmountAtomic:        swapAmt,
+		HashLock:               hashLock,
+		EVMToken:               "USDC",
+		RefundBlocks:           12,
+		CounterpartyTimeoutSec: 3600,
+		SwapRole:               swap.RoleResponderSecond,
+		Nonce:                  777,
+	}
+	createReq, _ := swap.SignCreateSwap(aliceID, unsignedReq)
+	swapID, _, memo, err := swap.ComputeEscrowBinding(aliceID.SpendPKHash, createReq)
+	if err != nil {
+		t.Fatalf("ComputeEscrowBinding: %v", err)
+	}
+	fundingTx, err := zkpool.CreateSwapFundingTx(alice, d.pool, memo, swapAmt, fee)
+	if err != nil {
+		t.Fatalf("CreateSwapFundingTx: %v", err)
+	}
+	createReq.FundingTx = fundingTx
+	if err := d.SubmitRawZKTransaction(fundingTx); err != nil {
+		t.Fatalf("SubmitRawZKTransaction: %v", err)
+	}
+	lockOp, _ := swap.EncodeLockStateOp(createReq)
+	d.admitStateOp(lockOp)
+	if _, err := d.ProduceBlockNow(); err != nil {
+		t.Fatalf("ProduceBlockNow lock: %v", err)
+	}
+
+	claimReq, _ := swap.SignClaimSwap(bobID, swapID, preimage[:])
+	claimOp, _ := swap.EncodeClaimStateOp(claimReq)
+	d.admitStateOp(claimOp)
+
+	parentRoot := d.pool.Root()
+	nextH := d.pool.Height() + 1
+	validTxs := d.pool.FilterValidCandidates(d.drainMempool())
+	validOps, releases := d.planBlockStateOpsAndEscrowReleases(nextH, parentRoot, validTxs, d.drainStateOps())
+	if len(releases) != 1 {
+		t.Fatalf("expected 1 release note, got %d", len(releases))
+	}
+
+	// Simulate Byzantine Mode C block proposer: keep valid Commitment/Height, corrupt KEMCiphertext
+	// so FIPS 203 implicit rejection returns a wrong shared secret and OpenZKNote fails!
+	proposerID, _ := pqcrypto.GenerateIdentity()
+	releases[0].Encrypted.KEMCiphertext[0] ^= 0x55
+	cand, err := d.pool.BuildCandidateBlockWithOpsAndReleases(proposerID, alice.Address(), validTxs, validOps, releases, 0)
+	if err != nil {
+		t.Fatalf("BuildCandidateBlockWithOpsAndReleases: %v", err)
+	}
+	if err := d.pool.ApplyReplicatedBlock(cand); err != nil {
+		t.Fatalf("ApplyReplicatedBlock: %v", err)
+	}
+	d.applyBlockStateOps(cand)
+
+	// Confirm regular ML-KEM Scan misses the corrupted note (Mode C implicit rejection).
+	if _, err := bob.Scan(d.pool); err != nil {
+		t.Fatalf("bob.Scan: %v", err)
+	}
+	if bob.Balance() != 0 {
+		t.Fatalf("expected ML-KEM Scan balance=0 under Mode C ciphertext corruption, got %d", bob.Balance())
+	}
+
+	// Recover deterministically using persisted Swap metadata (ClaimedHeight + ReleaseParentRoot)!
+	claimedSwap, ok := d.swaps.Get(swapID)
+	if !ok || claimedSwap.ReleaseParentRoot != parentRoot {
+		t.Fatalf("expected persisted ReleaseParentRoot=%s, got %+v", parentRoot.Short(), claimedSwap)
+	}
+	recNote, err := zkpool.RecoverSwapEscrowReleaseNote(
+		bob, d.pool, claimedSwap.ClaimedHeight, claimedSwap.ReleaseParentRoot,
+		claimedSwap.ID, zkpool.SwapReleaseBranchClaim, claimedSwap.QTPAmountAtomic,
+	)
+	if err != nil {
+		t.Fatalf("RecoverSwapEscrowReleaseNote: %v", err)
+	}
+	if recNote.Value != swapAmt || bob.Balance() != swapAmt {
+		t.Fatalf("recovered note/balance mismatch: note=%d bal=%d want=%d", recNote.Value, bob.Balance(), swapAmt)
+	}
+
+	// Prove Bob can immediately spend the Mode-C-recovered note in a full zk-STARK transaction!
+	spendAmt := 5 * monetary.AtomicUnitsPerCoin
+	txOut, err := bob.CreateZKPayment(d.pool, carol.Address(), spendAmt, fee, []byte("recovered-from-mode-c"))
+	if err != nil {
+		t.Fatalf("Bob CreateZKPayment after Mode C recovery: %v", err)
+	}
+	if err := d.SubmitRawZKTransaction(txOut); err != nil {
+		t.Fatalf("SubmitRawZKTransaction post Mode C recovery: %v", err)
+	}
+	if _, err := d.ProduceBlockNow(); err != nil {
+		t.Fatalf("ProduceBlockNow confirm post-recovery spend: %v", err)
+	}
+	if _, err := carol.Scan(d.pool); err != nil {
+		t.Fatalf("carol.Scan: %v", err)
+	}
+	if carol.Balance() != spendAmt {
+		t.Fatalf("Carol balance = %d, want %d", carol.Balance(), spendAmt)
+	}
+}

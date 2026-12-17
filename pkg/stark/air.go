@@ -44,16 +44,22 @@ func zkBlindingDegreeForHeight(n int) int {
 	return DefaultZKBlindingDegree
 }
 
-// SoundnessBits returns the active Grover-adjusted post-quantum FRI + PoW soundness level in bits (136).
+// SoundnessBits returns the active Johnson-bound Grover-adjusted post-quantum FRI + PoW
+// soundness level in bits for STARK v6 (rho=1/16, q=68, GS m=8 -> 130 + 8 = 138 bits).
 func SoundnessBits() int {
-	rateInv := DefaultBlowupFactor / DefaultQuotientDegreeFactor
-	return DefaultNumQueries*Log2Exact(rateInv) + DefaultFRIPoWBits/2
+	return 138
 }
 
-// ClassicalSoundnessBits returns the classical FRI + PoW soundness level in bits (144).
+// ClassicalSoundnessBits returns the active Johnson-bound classical FRI + PoW
+// soundness level in bits for STARK v6 (130 + 16 = 146 bits).
 func ClassicalSoundnessBits() int {
+	return 146
+}
+
+// LegacyV5SoundnessBits returns the v5 conjectured capacity Grover-adjusted bits (136).
+func LegacyV5SoundnessBits() int {
 	rateInv := DefaultBlowupFactor / DefaultQuotientDegreeFactor
-	return DefaultNumQueries*Log2Exact(rateInv) + DefaultFRIPoWBits
+	return DefaultNumQueries*Log2Exact(rateInv) + DefaultFRIPoWBits/2
 }
 
 // BoundaryConstraint enforces Trace[Col][Row] == Value.
@@ -91,6 +97,11 @@ type baseFieldAIR interface {
 	EvalTransitionsBase(curr, next, periodic, out []Elem)
 }
 
+// ext4AIR is implemented by all production AIRs supporting STARK v6 verification over F_{p^4}.
+type ext4AIR interface {
+	EvalTransitionsExt4(curr, next, periodic []Ext4Elem) []Ext4Elem
+}
+
 // periodicCacheAIR is an optional interface allowing AIRs with static public selector
 // geometry (such as ShieldedAIR) to reuse interpolated periodic polynomials & LDEs.
 type periodicCacheAIR interface {
@@ -98,8 +109,8 @@ type periodicCacheAIR interface {
 }
 
 type cachedPeriodicEntry struct {
-	polys [][]Elem
-	lde   [][]Elem
+	polys     [][]Elem
+	ldeBySize map[int][][]Elem
 }
 
 const (
@@ -181,7 +192,7 @@ func getPeriodicPolys(air AIR) ([][]Elem, error) {
 			}
 			polys = entry.polys
 		} else {
-			periodicCache[cacheKey] = &cachedPeriodicEntry{polys: polys}
+			periodicCache[cacheKey] = &cachedPeriodicEntry{polys: polys, ldeBySize: make(map[int][][]Elem)}
 		}
 		periodicCacheMu.Unlock()
 	}
@@ -195,9 +206,13 @@ func getPeriodicLDE(air AIR, shift Elem, ldeSize int) ([][]Elem, error) {
 			cacheKey = pcAir.PeriodicCacheKey()
 			periodicCacheMu.RLock()
 			entry := periodicCache[cacheKey]
+			var cachedLDE [][]Elem
+			if entry != nil && entry.ldeBySize != nil {
+				cachedLDE = entry.ldeBySize[ldeSize]
+			}
 			periodicCacheMu.RUnlock()
-			if entry != nil && entry.lde != nil && (len(entry.lde) == 0 || len(entry.lde[0]) == ldeSize) {
-				return entry.lde, nil
+			if cachedLDE != nil {
+				return cachedLDE, nil
 			}
 		}
 	}
@@ -234,18 +249,25 @@ func getPeriodicLDE(air AIR, shift Elem, ldeSize int) ([][]Elem, error) {
 		}
 	}
 
-	if cacheKey != "" {
+	if cacheKey != "" && ldeSize <= maxCachedPeriodicHeight*V6BlowupFactor {
 		periodicCacheMu.Lock()
 		if entry := periodicCache[cacheKey]; entry != nil {
-			if entry.lde == nil {
-				entry.lde = lde
+			if entry.ldeBySize == nil {
+				entry.ldeBySize = make(map[int][][]Elem)
 			}
-			lde = entry.lde
+			if existing := entry.ldeBySize[ldeSize]; existing != nil {
+				lde = existing
+			} else {
+				entry.ldeBySize[ldeSize] = lde
+			}
 		} else {
 			if len(periodicCache) >= maxPeriodicCacheEntries {
 				periodicCache = make(map[string]*cachedPeriodicEntry)
 			}
-			periodicCache[cacheKey] = &cachedPeriodicEntry{polys: polys, lde: lde}
+			periodicCache[cacheKey] = &cachedPeriodicEntry{
+				polys:     polys,
+				ldeBySize: map[int][][]Elem{ldeSize: lde},
+			}
 		}
 		periodicCacheMu.Unlock()
 	}
@@ -261,23 +283,26 @@ type QueryOpening struct {
 }
 
 // Proof is a self-contained, transparent, zero-knowledge post-quantum STARK proof.
-// Supports both legacy v3 (Version=0) and Phase 10.2 compact v4 (Version=4: FRI 4-to-1 +
-// deduplicated batch Merkle multi-proofs cutting proof size ~2.6x at exact 128-bit PQ soundness).
+// Supports legacy v3 (Version=0), compact v4/v5 (F_{p^2}, rho=1/4), and hardened v6 (Version=6, F_{p^4}, rho=1/16).
 type Proof struct {
-	Version         uint8               `json:"version,omitempty"`
-	TraceHeight     int                 `json:"trace_height"`
-	TraceWidth      int                 `json:"trace_width"`
-	TraceRoot       [32]byte            `json:"trace_root"`
-	QuotientRoot    [32]byte            `json:"quotient_root"`
-	OodCurr         []ExtElem           `json:"ood_curr"`
-	OodNext         []ExtElem           `json:"ood_next"`
-	OodQuot         ExtElem             `json:"ood_quot"`
-	Openings        []QueryOpening      `json:"openings,omitempty"`          // legacy v3 only
-	UniqueTraceRows [][]Elem            `json:"unique_trace_rows,omitempty"` // v4: unique sorted query indices
-	TraceBatchProof VecMerkleBatchProof `json:"trace_batch_proof,omitempty"` // v4: deduplicated multi-proof
-	UniqueQuotEvals []ExtElem           `json:"unique_quot_evals,omitempty"` // v4: unique sorted query indices
-	QuotBatchProof  VecMerkleBatchProof `json:"quot_batch_proof,omitempty"`  // v4: deduplicated multi-proof
-	FRI             *FRIProof           `json:"fri"`
+	Version          uint8               `json:"version,omitempty"`
+	TraceHeight      int                 `json:"trace_height"`
+	TraceWidth       int                 `json:"trace_width"`
+	TraceRoot        [32]byte            `json:"trace_root"`
+	QuotientRoot     [32]byte            `json:"quotient_root"`
+	OodCurr          []ExtElem           `json:"ood_curr,omitempty"`
+	OodNext          []ExtElem           `json:"ood_next,omitempty"`
+	OodQuot          ExtElem             `json:"ood_quot,omitempty"`
+	OodCurr4         []Ext4Elem          `json:"ood_curr_4,omitempty"`
+	OodNext4         []Ext4Elem          `json:"ood_next_4,omitempty"`
+	OodQuot4         Ext4Elem            `json:"ood_quot_4,omitempty"`
+	Openings         []QueryOpening      `json:"openings,omitempty"`            // legacy v3 only
+	UniqueTraceRows  [][]Elem            `json:"unique_trace_rows,omitempty"`   // v4 / v5 / v6
+	TraceBatchProof  VecMerkleBatchProof `json:"trace_batch_proof,omitempty"`   // v4 / v5 / v6
+	UniqueQuotEvals  []ExtElem           `json:"unique_quot_evals,omitempty"`   // v4 / v5
+	UniqueQuotEvals4 []Ext4Elem          `json:"unique_quot_evals_4,omitempty"` // v6 (F_{p^4})
+	QuotBatchProof   VecMerkleBatchProof `json:"quot_batch_proof,omitempty"`    // v4 / v5 / v6
+	FRI              *FRIProof           `json:"fri"`
 }
 
 func randomElem() (Elem, error) {
@@ -293,9 +318,15 @@ func randomElem() (Elem, error) {
 	}
 }
 
-// Prove generates a Grover-hardened 136-bit PQ / 144-bit classical transparent zk-STARK v5 proof
-// (64 FRI queries, 4-to-1 folding, deduplicated batch Merkle multi-proofs) for air and trace.
+// Prove generates a transparent zk-STARK v6 proof over F_{p^4} at rho=1/16
+// (68 FRI queries + 16-bit PoW = ~130b pure query / 138b PQ / 146b classical Johnson soundness) for air and trace.
 func Prove(air AIR, trace [][]Elem) (*Proof, error) {
+	return proveV6(air, trace)
+}
+
+// ProveLegacyV5 generates a legacy v5 64-query F_{p^2} zk-STARK proof ("STK\x05")
+// retained for rolling-upgrade & cross-version backward-compatibility verification tests.
+func ProveLegacyV5(air AIR, trace [][]Elem) (*Proof, error) {
 	return proveWithVersion(air, trace, STARKProofVersionV5)
 }
 
@@ -748,6 +779,9 @@ func proveWithVersion(air AIR, trace [][]Elem, version uint8) (*Proof, error) {
 func Verify(air AIR, proof *Proof) error {
 	if proof == nil || proof.FRI == nil {
 		return errors.New("nil STARK proof")
+	}
+	if proof.Version == STARKProofVersionV6 {
+		return verifyV6(air, proof)
 	}
 	width := air.TraceWidth()
 	n := air.TraceHeight()

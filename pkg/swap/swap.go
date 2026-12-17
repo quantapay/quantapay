@@ -109,6 +109,7 @@ type Swap struct {
 	EscrowBacked           bool          `json:"escrow_backed"` // True only when backed by verified on-chain L1 FundingTx
 	FundingTxHash          pqcrypto.Hash `json:"funding_tx_hash,omitempty"`
 	ReleaseCommitment      stark.Digest  `json:"release_commitment,omitempty"`
+	ReleaseParentRoot      stark.Digest  `json:"release_parent_root,omitempty"`
 	RevealedPreimage     string        `json:"revealed_preimage,omitempty"`      // Revealed 32-byte secret (or XMR s_A) upon Claim
 	RevealedRefundSecret string        `json:"revealed_refund_secret,omitempty"` // Revealed XMR s_B upon Refund-Reveal
 	ClaimedHeight        uint64        `json:"claimed_height,omitempty"`

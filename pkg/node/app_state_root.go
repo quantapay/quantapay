@@ -96,6 +96,7 @@ func encodeStakingBinary(ss *staking.Snapshot) []byte {
 		e.str(v.RewardAddress)
 		e.u64(v.StakeAtomic)
 		e.u64(v.AutoBondedAtomic)
+		e.u64(v.PendingAutoBondAtomic)
 		e.hash(v.BondTxHash)
 		e.bool(v.BondVerified)
 		e.str(v.Status)
@@ -323,6 +324,9 @@ func encodeSwapsBinary(ss *swap.Snapshot) []byte {
 		e.hash(s.FundingTxHash)
 		for i := 0; i < 4; i++ {
 			e.u64(uint64(s.ReleaseCommitment[i]))
+		}
+		for i := 0; i < 4; i++ {
+			e.u64(uint64(s.ReleaseParentRoot[i]))
 		}
 		e.str(s.RevealedPreimage)
 		e.str(s.RevealedRefundSecret)

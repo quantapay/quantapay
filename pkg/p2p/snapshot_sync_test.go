@@ -213,3 +213,87 @@ func TestChunkedSnapshotRejectsTamperingAndGzipBomb(t *testing.T) {
 		t.Fatalf("expected 0 delivered snapshots from evil peer, got %d", delivered.Load())
 	}
 }
+
+func TestSnapshotChunkPreBitmapMerkleVerification(t *testing.T) {
+	_, snap, _ := buildPrunedTestSnapshot(t, 8)
+	snapID, compressed, err := compressSnapshot(snap)
+	if err != nil {
+		t.Fatalf("compressSnapshot: %v", err)
+	}
+	chunkSize := 1024
+	totalChunks := uint32((len(compressed) + chunkSize - 1) / chunkSize)
+	if totalChunks < 2 {
+		t.Fatalf("expected >= 2 chunks for multi-chunk test, got %d", totalChunks)
+	}
+	root, proofs := buildSnapshotChunkMerkle(compressed, chunkSize)
+	if root.IsZero() || len(proofs) != int(totalChunks) {
+		t.Fatalf("invalid snapshot chunk merkle tree")
+	}
+
+	id, err := pqcrypto.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate identity: %v", err)
+	}
+	n, err := NewNode(id, "127.0.0.1:0", Handlers{
+		OnZKSyncSnapshot: func(s *zkpool.PoolSnapshot) {},
+	})
+	if err != nil {
+		t.Fatalf("new node: %v", err)
+	}
+	defer n.Close()
+
+	evilPeer := pqcrypto.HashDomain("pqpay.test.evil", []byte("chunk-tamper"))
+	chunk0End := chunkSize
+	if chunk0End > len(compressed) {
+		chunk0End = len(compressed)
+	}
+	tamperedData := append([]byte(nil), compressed[:chunk0End]...)
+	tamperedData[0] ^= 0xFF
+	badChunkMsg, _ := json.Marshal(&ZKSyncSnapshotChunk{
+		SnapshotID:  snapID,
+		Height:      snap.Height,
+		TotalChunks: totalChunks,
+		ChunkIndex:  0,
+		TotalBytes:  uint64(len(compressed)),
+		Compression: "gzip",
+		ChunkRoot:   root,
+		ChunkProof:  proofs[0],
+		Data:        tamperedData,
+	})
+	n.handleSnapshotChunk(evilPeer, badChunkMsg)
+
+	n.snapSync.mu.Lock()
+	_, asmCreated := n.snapSync.assemblies[snapID]
+	n.snapSync.mu.Unlock()
+	if asmCreated {
+		t.Fatal("SECURITY FAILURE: forged chunk was inserted into snapshot assembly before Merkle verification")
+	}
+
+	// Valid chunk 0 MUST pass Merkle verification and record into HaveChunks assembly.
+	goodChunkMsg, _ := json.Marshal(&ZKSyncSnapshotChunk{
+		SnapshotID:  snapID,
+		Height:      snap.Height,
+		TotalChunks: totalChunks,
+		ChunkIndex:  0,
+		TotalBytes:  uint64(len(compressed)),
+		Compression: "gzip",
+		ChunkRoot:   root,
+		ChunkProof:  proofs[0],
+		Data:        compressed[:chunk0End],
+	})
+	goodPeer := pqcrypto.HashDomain("pqpay.test.good", []byte("honest-peer"))
+	n.handleSnapshotChunk(goodPeer, goodChunkMsg)
+
+	n.snapSync.mu.Lock()
+	asm := n.snapSync.assemblies[snapID]
+	gotRecv := uint32(0)
+	var slot0 []byte
+	if asm != nil {
+		gotRecv = asm.received
+		slot0 = asm.chunks[0]
+	}
+	n.snapSync.mu.Unlock()
+	if gotRecv != 1 || len(slot0) != chunk0End {
+		t.Fatalf("expected valid chunk 0 in assembly (recv=%d len=%d), want (1, %d)", gotRecv, len(slot0), chunk0End)
+	}
+}

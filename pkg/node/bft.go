@@ -21,6 +21,34 @@ import (
 	"pqpay/pkg/zkpool"
 )
 
+// MaxBFTRoundLookahead bounds how many rounds ahead of the local pacemaker clock
+// remote BFT proposals, votes, and QuorumCerts are accepted before signature verification.
+const MaxBFTRoundLookahead uint64 = 16
+
+func (d *Daemon) currentBFTRoundLocked() uint64 {
+	if d == nil || d.cfg.BlockInterval <= 0 || d.bft.heightEnteredAt.IsZero() {
+		return 0
+	}
+	if d.pool != nil && d.pool.Height() > d.bft.trackedHeight {
+		return 0
+	}
+	elapsed := time.Since(d.bft.heightEnteredAt)
+	if elapsed < d.cfg.BlockInterval {
+		return 0
+	}
+	return uint64(elapsed/d.cfg.BlockInterval) - 1
+}
+
+func (d *Daemon) isRoundWithinLookahead(round uint64) bool {
+	d.bft.mu.Lock()
+	curRound := d.currentBFTRoundLocked()
+	d.bft.mu.Unlock()
+	if round <= curRound {
+		return true
+	}
+	return round-curRound <= MaxBFTRoundLookahead
+}
+
 type heightRoundPhaseKey struct {
 	height uint64
 	round  uint64
@@ -801,6 +829,11 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
 		return
 	}
+	if !d.isRoundWithinLookahead(b.Round) {
+		log.Printf("[pqpayd] BFT dropped future-round proposal #%d (round=%d > lookahead %d)",
+			b.Height, b.Round, MaxBFTRoundLookahead)
+		return
+	}
 	if b.Height == 1 && d.cfg.GenesisTimeUnix > 0 && b.TimestampUnix < d.cfg.GenesisTimeUnix {
 		log.Printf("[pqpayd] BFT rejected premature Genesis Block #1 proposal (ts=%d < genesis_time_unix=%d)",
 			b.TimestampUnix, d.cfg.GenesisTimeUnix)
@@ -883,7 +916,11 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 	if v == nil || !d.bft.enabled() {
 		return
 	}
-	if v.Height <= d.pool.Height() {
+	curHeight := d.pool.Height()
+	if v.Height <= curHeight || v.Height > curHeight+1 {
+		return
+	}
+	if !d.isRoundWithinLookahead(v.Round) {
 		return
 	}
 	rosterSet, _ := d.bft.snapshotRoster()
@@ -925,6 +962,11 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	curHeight := d.pool.Height()
 	if qc.Height <= curHeight || qc.Height > curHeight+1 {
 		return true, false
+	}
+	if !d.isRoundWithinLookahead(qc.Round) {
+		log.Printf("[pqpayd] BFT rejected future-round QC (h=%d r=%d > lookahead %d)",
+			qc.Height, qc.Round, MaxBFTRoundLookahead)
+		return false, false
 	}
 	weights, _, _ := d.bft.snapshotWeights()
 	if err := zkpool.VerifyZKQuorumCertStrict(qc, weights, d.pool.StrictChainID()); err != nil {

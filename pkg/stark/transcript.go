@@ -60,6 +60,16 @@ func (t *Transcript) AbsorbExt(label string, vals []ExtElem) {
 	t.Absorb(label, buf)
 }
 
+// AbsorbExt4 mixes a slice of F_{p^4} elements into the transcript.
+func (t *Transcript) AbsorbExt4(label string, vals []Ext4Elem) {
+	buf := make([]byte, len(vals)*32)
+	for i, v := range vals {
+		b := v.Bytes()
+		copy(buf[i*32:(i+1)*32], b[:])
+	}
+	t.Absorb(label, buf)
+}
+
 func (t *Transcript) nextBlock(tag string) [32]byte {
 	h := sha3.New256()
 	h.Write(t.state[:])
@@ -91,6 +101,14 @@ func (t *Transcript) SqueezeExt(tag string) ExtElem {
 	return ExtElem{
 		A: t.SqueezeElem(tag + ".a"),
 		B: t.SqueezeElem(tag + ".b"),
+	}
+}
+
+// SqueezeExt4 samples a uniform 256-bit challenge in F_{p^4}.
+func (t *Transcript) SqueezeExt4(tag string) Ext4Elem {
+	return Ext4Elem{
+		Lo: t.SqueezeExt(tag + ".lo"),
+		Hi: t.SqueezeExt(tag + ".hi"),
 	}
 }
 
@@ -513,6 +531,23 @@ func HashExtTupleReuse(h *sha3.SHA3, vals []ExtElem) [32]byte {
 	for i, v := range vals {
 		b := v.Bytes()
 		copy(buf[i*16:(i+1)*16], b[:])
+	}
+	return hashMerkleLeafReuse(h, buf)
+}
+
+// HashExt4TupleReuse hashes an F_{p^4} FRI coset tuple (2 or 4 Ext4Elems) without heap allocation.
+func HashExt4TupleReuse(h *sha3.SHA3, vals []Ext4Elem) [32]byte {
+	var stack [128]byte
+	var buf []byte
+	need := len(vals) * 32
+	if need <= len(stack) {
+		buf = stack[:need]
+	} else {
+		buf = make([]byte, need)
+	}
+	for i, v := range vals {
+		b := v.Bytes()
+		copy(buf[i*32:(i+1)*32], b[:])
 	}
 	return hashMerkleLeafReuse(h, buf)
 }

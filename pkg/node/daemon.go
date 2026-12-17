@@ -255,10 +255,10 @@ func Start(cfg Config) (*Daemon, error) {
 			Crypto:            pqruntime.DefaultCryptoRegistry(),
 		}
 	} else {
-		if rtBundle.Crypto.ActiveSTARKVersion < 5 {
-			// Seamlessly lift persisted v2/v3/v4 runtime metadata to Grover-hardened STARK v5 on binary upgrade.
+		if rtBundle.Crypto.ActiveSTARKVersion < 6 {
+			// Seamlessly lift persisted v2/v3/v4/v5 runtime metadata to Johnson-hardened STARK v6 on binary upgrade.
 			rtBundle = rtBundle.Clone()
-			rtBundle.Crypto.ActiveSTARKVersion = 5
+			rtBundle.Crypto.ActiveSTARKVersion = 6
 		}
 		if rtBundle.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
 			rtBundle = rtBundle.Clone()
@@ -371,8 +371,8 @@ func Start(cfg Config) (*Daemon, error) {
 				}
 				if m.Runtime != nil {
 					mr := m.Runtime.Clone()
-					if mr.Crypto.ActiveSTARKVersion < 5 {
-						mr.Crypto.ActiveSTARKVersion = 5
+					if mr.Crypto.ActiveSTARKVersion < 6 {
+						mr.Crypto.ActiveSTARKVersion = 6
 					}
 					if mr.Policy.RewardBatchEpochBlocks == 0 && cfg.Policy.RewardBatchEpochBlocks > 1 {
 						mr.Policy.RewardBatchEpochBlocks = cfg.Policy.RewardBatchEpochBlocks
@@ -945,11 +945,15 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 			d.staking.AccrueBlockReward(signers, b.ValidatorPay)
 			_, _ = d.staking.AccrueGenesisAutoBond(b.ProposerPKHash, b.ValidatorPay)
 		}
-		if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
+		changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height)
+		epochBlocks := d.staking.Policy().EpochBlocks
+		if d.bft.enabled() && (changed || (b.Height > 0 && epochBlocks > 0 && b.Height%epochBlocks == 0)) {
 			d.bft.UpdateWeightedRoster(activeWeights)
 			d.ensureBFTLoopRunning()
-			log.Printf("[pqpayd] STAKING EPOCH BOUNDARY at height #%d -> stake-weighted BFT roster updated to %d active validators (totalStake=%s)",
-				b.Height, len(activeWeights), monetary.FormatQTP(d.staking.TotalActiveStake()))
+			if changed {
+				log.Printf("[pqpayd] STAKING EPOCH BOUNDARY at height #%d -> stake-weighted BFT roster updated to %d active validators (totalStake=%s)",
+					b.Height, len(activeWeights), monetary.FormatQTP(d.staking.TotalActiveStake()))
+			}
 		}
 	}
 	d.persistBlock(b)
@@ -1071,7 +1075,9 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 				d.staking.AccrueBlockReward(signers, b.ValidatorPay)
 				_, _ = d.staking.AccrueGenesisAutoBond(b.ProposerPKHash, b.ValidatorPay)
 			}
-			if changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height); changed && d.bft.enabled() {
+			changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height)
+			epochBlocks := d.staking.Policy().EpochBlocks
+			if d.bft.enabled() && (changed || (b.Height > 0 && epochBlocks > 0 && b.Height%epochBlocks == 0)) {
 				d.bft.UpdateWeightedRoster(activeWeights)
 				d.ensureBFTLoopRunning()
 			}
@@ -1213,8 +1219,8 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 					log.Printf("[pqpayd] REJECTED snapshot runtime policy at #%d: MaxSupply=%d exceeds 21M cap", snap.Height, aux.Runtime.Policy.MaxSupply)
 				} else {
 					mr := aux.Runtime.Clone()
-					if mr.Crypto.ActiveSTARKVersion < 5 {
-						mr.Crypto.ActiveSTARKVersion = 5
+					if mr.Crypto.ActiveSTARKVersion < 6 {
+						mr.Crypto.ActiveSTARKVersion = 6
 					}
 					if mr.Policy.RewardBatchEpochBlocks == 0 && d.cfg.Policy.RewardBatchEpochBlocks > 1 {
 						mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks

@@ -674,7 +674,12 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
             ("laptop-macsim", 1024, 768, 1.0, False, "", True),
         ])
 
-    with tempfile.TemporaryDirectory() as tmp_profile:
+    tmp_ctx = (
+        tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        if "ignore_cleanup_errors" in tempfile.TemporaryDirectory.__init__.__code__.co_varnames
+        else tempfile.TemporaryDirectory()
+    )
+    with tmp_ctx as tmp_profile:
         proc = launch_browser(browser_bin, dbg_port, tmp_profile)
         cdp = None
         try:
@@ -804,6 +809,10 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
             server.shutdown()
             server.server_close()
 

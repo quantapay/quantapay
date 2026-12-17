@@ -38,7 +38,7 @@ const (
 	MainnetUnbondBlocks         uint64 = 403_200   // 14-day unbonding cooldown at 3s blocks (Long-Range Attack weak-subjectivity defense)
 	DefaultMaxActivations             int    = 2         // Rate-limited validator entry per epoch (anti-flash-Sybil)
 	MainnetMaxActivations             int    = 1         // Mainnet churn cap: 1 new validator activation per epoch
-	MainnetBootstrapGuardBlks         uint64 = 2000      // Day-1 mainnet guard (~1.67h at 3s) before permissionless entrants activate
+	MainnetBootstrapGuardBlks         uint64 = 7200      // 6h mainnet bootstrap guard (~7,200 blks @ 3s, past ~6,675-blk 4-val 250 QTP auto-bond crossover)
 	DefaultMaxDelegationMultiplier    uint64 = 20        // Hard ceiling: delegated stake <= 20x validator self-bond
 	DefaultSaturationCapBps           uint16 = 1500      // Cardano-style 15.00% single-validator BFT voting & reward saturation cap
 	DefaultMinValidatorsForSaturation int    = 8         // Saturation activates once >= 8 active validators exist (8 * 15% = 120% > 100%)
@@ -143,6 +143,8 @@ type ValidatorRecord struct {
 	StakeQTP               string        `json:"stake_qtp"`
 	AutoBondedAtomic       uint64        `json:"auto_bonded_atomic,omitempty"`
 	AutoBondedQTP          string        `json:"auto_bonded_qtp,omitempty"`
+	PendingAutoBondAtomic  uint64        `json:"pending_auto_bond_atomic,omitempty"`
+	PendingAutoBondQTP     string        `json:"pending_auto_bond_qtp,omitempty"`
 	DelegatedStakeAtomic   uint64        `json:"delegated_stake_atomic,omitempty"`
 	DelegatedStakeQTP      string        `json:"delegated_stake_qtp,omitempty"`
 	TotalStakeAtomic       uint64        `json:"total_stake_atomic,omitempty"`
@@ -184,6 +186,7 @@ func (v *ValidatorRecord) EffectiveStake() uint64 {
 func (v *ValidatorRecord) refreshFormatted() {
 	v.StakeQTP = monetary.FormatQTP(v.StakeAtomic)
 	v.AutoBondedQTP = monetary.FormatQTP(v.AutoBondedAtomic)
+	v.PendingAutoBondQTP = monetary.FormatQTP(v.PendingAutoBondAtomic)
 	v.DelegatedStakeQTP = monetary.FormatQTP(v.DelegatedStakeAtomic)
 	v.TotalStakeAtomic = v.EffectiveStake()
 	v.TotalStakeQTP = monetary.FormatQTP(v.TotalStakeAtomic)
@@ -285,9 +288,10 @@ func (r *Registry) SeedGenesis(genesisIDs []pqcrypto.Hash) {
 	}
 }
 
-// AccrueGenesisAutoBond converts up to GenesisAutoBondBps (e.g. 75%) of a genesis proposer's
-// earned block reward into bonded StakeAtomic until reaching GenesisAutoBondTargetAtomic (250 QTP),
-// resolving the 0%-premine Genesis Catch-22 while keeping 25% liquid from Block #1.
+// AccrueGenesisAutoBond stages up to GenesisAutoBondBps (e.g. 75%) of a genesis proposer's
+// earned block reward in PendingAutoBondAtomic and flushes into bonded StakeAtomic only at
+// deterministic epoch boundaries (preventing mid-3-chain / mid-epoch BFT weight drift) until
+// reaching GenesisAutoBondTargetAtomic (250 QTP), leaving 25% liquid from Block #1.
 func (r *Registry) AccrueGenesisAutoBond(proposerID pqcrypto.Hash, rewardAtomic uint64) (autoBonded, liquid uint64) {
 	if r.policy.GenesisAutoBondBps == 0 || r.policy.GenesisAutoBondTargetAtomic == 0 || rewardAtomic == 0 {
 		return 0, rewardAtomic
@@ -295,7 +299,11 @@ func (r *Registry) AccrueGenesisAutoBond(proposerID pqcrypto.Hash, rewardAtomic 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.validators[proposerID]
-	if !ok || v.Status != StatusActive || !v.Genesis || v.StakeAtomic >= r.policy.GenesisAutoBondTargetAtomic {
+	if !ok || v.Status != StatusActive || !v.Genesis {
+		return 0, rewardAtomic
+	}
+	accrued := v.StakeAtomic + v.PendingAutoBondAtomic
+	if accrued < v.StakeAtomic || accrued >= r.policy.GenesisAutoBondTargetAtomic {
 		return 0, rewardAtomic
 	}
 	bps := r.policy.GenesisAutoBondBps
@@ -306,15 +314,11 @@ func (r *Registry) AccrueGenesisAutoBond(proposerID pqcrypto.Hash, rewardAtomic 
 	if want == 0 {
 		want = 1
 	}
-	rem := r.policy.GenesisAutoBondTargetAtomic - v.StakeAtomic
+	rem := r.policy.GenesisAutoBondTargetAtomic - accrued
 	if want > rem {
 		want = rem
 	}
-	v.StakeAtomic += want
-	v.AutoBondedAtomic += want
-	if v.StakeAtomic >= r.policy.GenesisAutoBondTargetAtomic {
-		v.BondVerified = true
-	}
+	v.PendingAutoBondAtomic += want
 	v.refreshFormatted()
 	return want, rewardAtomic - want
 }
@@ -1203,7 +1207,9 @@ func (r *Registry) Unbond(req *UnbondRequest, currentHeight uint64) (*ValidatorR
 		return nil, errors.New("cannot unbond the last remaining active validator")
 	}
 	rec.Status = StatusUnbonding
+	rec.PendingAutoBondAtomic = 0
 	rec.UnbondCompleteHeight = currentHeight + r.policy.UnbondDelayBlocks
+	rec.refreshFormatted()
 	cp := *rec
 	return &cp, nil
 }
@@ -1220,6 +1226,7 @@ func (r *Registry) SlashEquivocation(validatorID pqcrypto.Hash, currentHeight ui
 	}
 	penalty := v.StakeAtomic / 2
 	v.StakeAtomic -= penalty
+	v.PendingAutoBondAtomic = 0
 	// Shared slashing: active delegations under the cheating validator are also slashed 50%.
 	var totalDelSlashed uint64
 	for _, d := range r.listValidatorDelegationsLocked(validatorID) {
@@ -1260,14 +1267,55 @@ func (r *Registry) AdvanceEpoch(currentHeight uint64) (bool, []pqcrypto.Hash) {
 	return changed, r.ActiveRoster()
 }
 
-// AdvanceEpochWeights runs epoch-boundary validator activation with churn limits & Top-K stake
-// auction and returns (changed, activeWeightsMap).
+// AdvanceEpochWeights flushes epoch-staged genesis auto-bond rewards and runs epoch-boundary
+// validator activation with churn limits & Top-K stake auction, returning (changed, activeWeightsMap).
 func (r *Registry) AdvanceEpochWeights(currentHeight uint64) (bool, map[pqcrypto.Hash]uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	changed := false
+	isEpochBoundary := currentHeight > 0 && r.policy.EpochBlocks > 0 && currentHeight%r.policy.EpochBlocks == 0
+	if isEpochBoundary {
+		ids := make([]pqcrypto.Hash, 0, len(r.validators))
+		for id := range r.validators {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool {
+			return ids[i].Hex() < ids[j].Hex()
+		})
+		for _, id := range ids {
+			v := r.validators[id]
+			if v == nil || v.PendingAutoBondAtomic == 0 {
+				continue
+			}
+			pending := v.PendingAutoBondAtomic
+			v.PendingAutoBondAtomic = 0
+			if v.Status != StatusActive {
+				v.refreshFormatted()
+				continue
+			}
+			apply := pending
+			if r.policy.GenesisAutoBondTargetAtomic > 0 {
+				if v.StakeAtomic >= r.policy.GenesisAutoBondTargetAtomic {
+					apply = 0
+				} else if rem := r.policy.GenesisAutoBondTargetAtomic - v.StakeAtomic; apply > rem {
+					apply = rem
+				}
+			}
+			if apply > 0 {
+				v.StakeAtomic += apply
+				v.AutoBondedAtomic += apply
+				if r.policy.GenesisAutoBondTargetAtomic > 0 && v.StakeAtomic >= r.policy.GenesisAutoBondTargetAtomic {
+					v.BondVerified = true
+				}
+				changed = true
+			}
+			v.refreshFormatted()
+		}
+	}
+
 	if r.policy.BootstrapGuardBlocks > 0 && currentHeight < r.policy.BootstrapGuardBlocks {
-		return false, r.activeWeightsLocked()
+		return changed, r.activeWeightsLocked()
 	}
 
 	var pending []*ValidatorRecord
@@ -1283,7 +1331,7 @@ func (r *Registry) AdvanceEpochWeights(currentHeight uint64) (bool, map[pqcrypto
 		}
 	}
 	if len(pending) == 0 {
-		return false, r.activeWeightsLocked()
+		return changed, r.activeWeightsLocked()
 	}
 
 	// Highest bonded stake activates first (deterministic tie-break by height, then ID).
@@ -1303,7 +1351,6 @@ func (r *Registry) AdvanceEpochWeights(currentHeight uint64) (bool, map[pqcrypto
 	}
 
 	activated := 0
-	changed := false
 	for _, cand := range pending {
 		if activated >= churnLimit {
 			// Defer remaining pending validators cleanly to the next epoch boundary.

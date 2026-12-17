@@ -349,8 +349,90 @@ func MatchEscrowReleaseRecord(got, want *ZKOutputRecord) error {
 		return fmt.Errorf("escrow release commitment mismatch: got %s, want %s", got.Commitment.Short(), want.Commitment.Short())
 	}
 	enc := got.Encrypted
-	if enc == nil || enc.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(enc.KEMCiphertext) != mlkem.CiphertextSize1024 || len(enc.Ciphertext) < 26 {
+	if enc == nil || enc.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(enc.KEMCiphertext) != mlkem.CiphertextSize1024 || len(enc.Ciphertext) < 26+16 {
 		return errors.New("malformed ML-KEM-1024 encrypted escrow release note")
 	}
 	return nil
+}
+
+// RecoverDeterministicNote cryptographically recovers a deterministic shielded note (e.g. a swap
+// escrow release whose ML-KEM-1024 ciphertext triggered FIPS 203 implicit rejection due to a
+// Byzantine block proposer) by recomputing its Poseidon commitment directly from (amount, blinding)
+// and matching it against the committed pool leaf. Zero privacy loss, zero consensus change.
+func (w *ZKWallet) RecoverDeterministicNote(
+	pool *ZKPool,
+	expectedHeight uint64,
+	amountAtomic uint64,
+	blinding [2]stark.Elem,
+	memo []byte,
+) (*ZKNote, error) {
+	if w == nil || pool == nil {
+		return nil, errors.New("wallet and pool required")
+	}
+	if amountAtomic == 0 || amountAtomic > stark.MaxShieldedValue {
+		return nil, fmt.Errorf("invalid deterministic note amount %d", amountAtomic)
+	}
+	if blinding[0] >= stark.Elem(stark.ModP) || blinding[1] >= stark.Elem(stark.ModP) {
+		return nil, errors.New("non-canonical Goldilocks blinding factor")
+	}
+	cm := stark.PoseidonNoteCommitment(stark.NewElem(amountAtomic), stark.Zero, blinding, w.ownerPK)
+	rec, ok := pool.FindOutputByCommitment(cm)
+	if !ok {
+		return nil, errors.New("deterministic note commitment not found in shielded pool")
+	}
+	if expectedHeight > 0 && rec.BlockHeight != expectedHeight {
+		return nil, fmt.Errorf("deterministic note block height mismatch: got %d, want %d", rec.BlockHeight, expectedHeight)
+	}
+	nf := stark.PoseidonNullifier(w.spendKey, cm, rec.LeafIndex)
+	note := &ZKNote{
+		LeafIndex:  rec.LeafIndex,
+		Commitment: cm,
+		Nullifier:  nf,
+		Value:      amountAtomic,
+		Blinding:   blinding,
+		Memo:       append([]byte(nil), memo...),
+		Spent:      pool.HasNullifier(nf),
+	}
+
+	w.mu.Lock()
+	if existing, exists := w.notes[nf]; exists {
+		if note.Spent && !existing.Spent {
+			existing.Spent = true
+		}
+		cp := *existing
+		w.mu.Unlock()
+		return &cp, nil
+	}
+	w.notes[nf] = note
+	cp := *note
+	w.mu.Unlock()
+	return &cp, nil
+}
+
+// RecoverSwapEscrowReleaseNote recovers an L1 swap escrow payout note for Claim, Refund, or Punish
+// directly from deterministic on-chain consensus parameters even if a malicious block proposer
+// supplied a corrupted ML-KEM-1024 ciphertext triggering FIPS 203 implicit rejection.
+func RecoverSwapEscrowReleaseNote(
+	w *ZKWallet,
+	pool *ZKPool,
+	height uint64,
+	parentRoot stark.Digest,
+	swapID pqcrypto.Hash,
+	branch uint8,
+	amountAtomic uint64,
+) (*ZKNote, error) {
+	var prefix string
+	switch branch {
+	case SwapReleaseBranchClaim:
+		prefix = "zk-swap-claim:"
+	case SwapReleaseBranchRefund:
+		prefix = "zk-swap-refund:"
+	case SwapReleaseBranchPunish:
+		prefix = "zk-swap-punish:"
+	default:
+		return nil, fmt.Errorf("unknown swap release branch %d", branch)
+	}
+	blinding := DeterministicSwapReleaseBlinding(height, parentRoot, swapID, branch)
+	memo := []byte(prefix + swapID.Short())
+	return w.RecoverDeterministicNote(pool, height, amountAtomic, blinding, memo)
 }

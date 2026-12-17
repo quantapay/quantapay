@@ -31,15 +31,25 @@ type FRILayerBatch struct {
 	BatchProof VecMerkleBatchProof `json:"batch_proof"` // single deduplicated multi-proof for all queries
 }
 
-// FRIProof is a complete transparent low-degree proof over F_{p^2} with SHA3-256 PoW grinding.
-// Supports both legacy v3 (Version=0, 2-to-1 per-query) and Phase 10.2 v4 (Version=4, 4-to-1 + batch multi-proof).
+// FRILayerBatch4 stores deduplicated F_{p^4} coset openings and ONE canonical batch Merkle
+// multi-proof covering all queried cosets at a single STARK v6 round.
+type FRILayerBatch4 struct {
+	Arity      uint8               `json:"arity"`
+	CosetVals  [][]Ext4Elem        `json:"coset_vals"`
+	BatchProof VecMerkleBatchProof `json:"batch_proof"`
+}
+
+// FRIProof is a complete transparent low-degree proof with SHA3-256 PoW grinding.
+// Supports legacy v3 (Version=0), compact v4/v5 (F_{p^2}, rho=1/4), and hardened v6 (F_{p^4}, rho=1/16).
 type FRIProof struct {
-	Version       uint8           `json:"version,omitempty"`
-	LayerRoots    [][32]byte      `json:"layer_roots"`
-	RemainderPoly []ExtElem       `json:"remainder_poly"`
-	PoWNonce      uint64          `json:"pow_nonce"`
-	Queries       []FRIQueryProof `json:"queries,omitempty"`       // legacy v3 only
-	LayerBatches  []FRILayerBatch `json:"layer_batches,omitempty"` // Phase 10.2 v4 only
+	Version        uint8            `json:"version,omitempty"`
+	LayerRoots     [][32]byte       `json:"layer_roots"`
+	RemainderPoly  []ExtElem        `json:"remainder_poly,omitempty"`
+	RemainderPoly4 []Ext4Elem       `json:"remainder_poly_4,omitempty"`
+	PoWNonce       uint64           `json:"pow_nonce"`
+	Queries        []FRIQueryProof  `json:"queries,omitempty"`         // legacy v3 only
+	LayerBatches   []FRILayerBatch  `json:"layer_batches,omitempty"`   // v4 / v5 (F_{p^2})
+	LayerBatches4  []FRILayerBatch4 `json:"layer_batches_4,omitempty"` // v6 (F_{p^4})
 }
 
 // ProveFRI commits to evals (a polynomial of degree < domainSize / rateInv on {shift * w^i})

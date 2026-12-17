@@ -438,6 +438,7 @@ func (r *Registry) applyEscrowClaim(
 		s.VMGasUsed = res.GasUsed
 		if releaseNote != nil {
 			s.ReleaseCommitment = releaseNote.Commitment
+			s.ReleaseParentRoot = parentRoot
 		}
 	}
 	cp := *s
@@ -448,6 +449,7 @@ func (r *Registry) applyEscrowClaim(
 		cp.VMGasUsed = res.GasUsed
 		if releaseNote != nil {
 			cp.ReleaseCommitment = releaseNote.Commitment
+			cp.ReleaseParentRoot = parentRoot
 		}
 	}
 	return &cp, releaseNote, nil
@@ -525,6 +527,7 @@ func (r *Registry) applyEscrowRefund(
 		s.VMGasUsed = res.GasUsed
 		if releaseNote != nil {
 			s.ReleaseCommitment = releaseNote.Commitment
+			s.ReleaseParentRoot = parentRoot
 		}
 	}
 	cp := *s
@@ -535,6 +538,7 @@ func (r *Registry) applyEscrowRefund(
 		cp.VMGasUsed = res.GasUsed
 		if releaseNote != nil {
 			cp.ReleaseCommitment = releaseNote.Commitment
+			cp.ReleaseParentRoot = parentRoot
 		}
 	}
 	return &cp, releaseNote, nil
@@ -600,6 +604,7 @@ func (r *Registry) applyEscrowPunish(
 		s.VMGasUsed = res.GasUsed
 		if releaseNote != nil {
 			s.ReleaseCommitment = releaseNote.Commitment
+			s.ReleaseParentRoot = parentRoot
 		}
 	}
 	cp := *s
@@ -609,6 +614,7 @@ func (r *Registry) applyEscrowPunish(
 		cp.VMGasUsed = res.GasUsed
 		if releaseNote != nil {
 			cp.ReleaseCommitment = releaseNote.Commitment
+			cp.ReleaseParentRoot = parentRoot
 		}
 	}
 	return &cp, releaseNote, nil

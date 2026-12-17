@@ -164,6 +164,158 @@ def batch_inv_ext(vals: Sequence[Tuple[int, int]]) -> List[Tuple[int, int]]:
 
 
 # ---------------------------------------------------------------------------
+# 1b. Quartic Tower Field F_{p^4} = F_{p^2}[w] / (w^2 - u) & Generic FieldOps
+# ---------------------------------------------------------------------------
+
+STARK_V6_MAGIC = b"STK\x06"
+V6_BLOWUP = 64
+V6_NUM_QUERIES = 68
+
+Ext2Elem = Tuple[int, int]
+Ext4Elem = Tuple[Ext2Elem, Ext2Elem]
+
+EXT4_ZERO: Ext4Elem = (EXT_ZERO, EXT_ZERO)
+EXT4_ONE: Ext4Elem = (EXT_ONE, EXT_ZERO)
+
+
+def ext_from_base(a: int) -> Ext2Elem:
+    return (a % MOD_P, 0)
+
+
+def ext4_from_base(a: int) -> Ext4Elem:
+    return ((a % MOD_P, 0), EXT_ZERO)
+
+
+def mul_by_u(e: Ext2Elem) -> Ext2Elem:
+    return ((7 * e[1]) % MOD_P, e[0])
+
+
+def ext4_add(x: Ext4Elem, y: Ext4Elem) -> Ext4Elem:
+    return (ext_add(x[0], y[0]), ext_add(x[1], y[1]))
+
+
+def ext4_sub(x: Ext4Elem, y: Ext4Elem) -> Ext4Elem:
+    return (ext_sub(x[0], y[0]), ext_sub(x[1], y[1]))
+
+
+def ext4_scale(x: Ext4Elem, s: int) -> Ext4Elem:
+    return (ext_scale(x[0], s), ext_scale(x[1], s))
+
+
+def ext4_mul(x: Ext4Elem, y: Ext4Elem) -> Ext4Elem:
+    v0 = ext_mul(x[0], y[0])
+    v1 = ext_mul(x[1], y[1])
+    cross = ext_mul(ext_add(x[0], x[1]), ext_add(y[0], y[1]))
+    return (ext_add(v0, mul_by_u(v1)), ext_sub(ext_sub(cross, v0), v1))
+
+
+def ext4_sq(x: Ext4Elem) -> Ext4Elem:
+    sq0 = ext_sq(x[0])
+    sq1 = ext_sq(x[1])
+    two_hi = ext_mul(x[0], x[1])
+    return (ext_add(sq0, mul_by_u(sq1)), ext_add(two_hi, two_hi))
+
+
+def ext4_inv(x: Ext4Elem) -> Ext4Elem:
+    if x == EXT4_ZERO:
+        raise ZeroDivisionError("division by zero in F_{p^4}")
+    norm = ext_sub(ext_sq(x[0]), mul_by_u(ext_sq(x[1])))
+    inv_norm = ext_inv(norm)
+    neg_hi = ((MOD_P - x[1][0]) % MOD_P, (MOD_P - x[1][1]) % MOD_P)
+    return (ext_mul(x[0], inv_norm), ext_mul(neg_hi, inv_norm))
+
+
+def ext4_div(x: Ext4Elem, y: Ext4Elem) -> Ext4Elem:
+    return ext4_mul(x, ext4_inv(y))
+
+
+def ext4_pow(x: Ext4Elem, exp: int) -> Ext4Elem:
+    res = EXT4_ONE
+    base = x
+    while exp > 0:
+        if exp & 1:
+            res = ext4_mul(res, base)
+        base = ext4_sq(base)
+        exp >>= 1
+    return res
+
+
+def ext4_bytes(x: Ext4Elem) -> bytes:
+    return ext_bytes(x[0]) + ext_bytes(x[1])
+
+
+def eval_ext4_poly(coeffs: Sequence[Ext4Elem], x: Ext4Elem) -> Ext4Elem:
+    res = EXT4_ZERO
+    for c in reversed(coeffs):
+        res = ext4_add(ext4_mul(res, x), c)
+    return res
+
+
+def batch_inv_ext4(vals: Sequence[Ext4Elem]) -> List[Ext4Elem]:
+    n = len(vals)
+    if n == 0:
+        return []
+    prefix = [EXT4_ONE] * n
+    acc = EXT4_ONE
+    for i, v in enumerate(vals):
+        acc = ext4_mul(acc, v)
+        prefix[i] = acc
+    inv_acc = ext4_inv(acc)
+    out = [EXT4_ZERO] * n
+    for i in range(n - 1, 0, -1):
+        out[i] = ext4_mul(inv_acc, prefix[i - 1])
+        inv_acc = ext4_mul(inv_acc, vals[i])
+    out[0] = inv_acc
+    return out
+
+
+class _FieldOps:
+    __slots__ = (
+        "zero", "one", "from_base", "add", "sub", "scale",
+        "mul", "sq", "inv", "div", "pow", "to_bytes", "eval_poly", "batch_inv",
+    )
+
+    def __init__(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+EXT2_OPS = _FieldOps(
+    zero=EXT_ZERO,
+    one=EXT_ONE,
+    from_base=ext_from_base,
+    add=ext_add,
+    sub=ext_sub,
+    scale=ext_scale,
+    mul=ext_mul,
+    sq=ext_sq,
+    inv=ext_inv,
+    div=ext_div,
+    pow=ext_pow,
+    to_bytes=ext_bytes,
+    eval_poly=eval_ext_poly,
+    batch_inv=batch_inv_ext,
+)
+
+EXT4_OPS = _FieldOps(
+    zero=EXT4_ZERO,
+    one=EXT4_ONE,
+    from_base=ext4_from_base,
+    add=ext4_add,
+    sub=ext4_sub,
+    scale=ext4_scale,
+    mul=ext4_mul,
+    sq=ext4_sq,
+    inv=ext4_inv,
+    div=ext4_div,
+    pow=ext4_pow,
+    to_bytes=ext4_bytes,
+    eval_poly=eval_ext4_poly,
+    batch_inv=batch_inv_ext4,
+)
+
+
+# ---------------------------------------------------------------------------
 # 2. Nothing-Up-My-Sleeve Poseidon-8 Constants & SHAKE256 Domain Digests
 # ---------------------------------------------------------------------------
 
@@ -259,6 +411,10 @@ class Transcript:
         buf = b"".join(ext_bytes(v) for v in vals)
         self.absorb(label, buf)
 
+    def absorb_ext4(self, label: str, vals: Sequence[Ext4Elem]) -> None:
+        buf = b"".join(ext4_bytes(v) for v in vals)
+        self.absorb(label, buf)
+
     def _next_block(self, tag: str) -> bytes:
         h = hashlib.sha3_256()
         h.update(self.state)
@@ -277,6 +433,9 @@ class Transcript:
 
     def squeeze_ext(self, tag: str) -> Tuple[int, int]:
         return (self.squeeze_elem(tag + ".a"), self.squeeze_elem(tag + ".b"))
+
+    def squeeze_ext4(self, tag: str) -> Ext4Elem:
+        return (self.squeeze_ext(tag + ".lo"), self.squeeze_ext(tag + ".hi"))
 
     def squeeze_query_indices(self, tag: str, count: int, domain_size: int) -> List[int]:
         mask = domain_size - 1
@@ -396,6 +555,9 @@ class BinReader:
     def read_ext(self) -> Tuple[int, int]:
         return (self.read_elem(), self.read_elem())
 
+    def read_ext4(self) -> Ext4Elem:
+        return (self.read_ext(), self.read_ext())
+
     def read_batch_merkle(self) -> List[bytes]:
         n = self.read_u32()
         if n > 4096:
@@ -403,11 +565,12 @@ class BinReader:
         return [self.read_bytes(32) for _ in range(n)]
 
 
-def decode_stark_v4(raw: bytes) -> dict:
-    if len(raw) < 4 or raw[:4] not in (STARK_V4_MAGIC, STARK_V5_MAGIC):
-        raise ValueError("expected STARK binary magic STK\\x04 or STK\\x05")
+def decode_stark(raw: bytes) -> dict:
+    if len(raw) < 4 or raw[:4] not in (STARK_V4_MAGIC, STARK_V5_MAGIC, STARK_V6_MAGIC):
+        raise ValueError("expected STARK binary magic STK\\x04, STK\\x05, or STK\\x06")
     version = raw[3]
     r = BinReader(raw[4:])
+    read_field = r.read_ext4 if version == 6 else r.read_ext
     th = r.read_u32()
     tw = r.read_u32()
     if tw == 0 or tw > 256:
@@ -418,13 +581,13 @@ def decode_stark_v4(raw: bytes) -> dict:
     n_curr = r.read_u32()
     if n_curr > 256:
         raise ValueError("invalid ood_curr length")
-    ood_curr = [r.read_ext() for _ in range(n_curr)]
+    ood_curr = [read_field() for _ in range(n_curr)]
 
     n_next = r.read_u32()
     if n_next > 256:
         raise ValueError("invalid ood_next length")
-    ood_next = [r.read_ext() for _ in range(n_next)]
-    ood_quot = r.read_ext()
+    ood_next = [read_field() for _ in range(n_next)]
+    ood_quot = read_field()
 
     n_rows = r.read_u32()
     if n_rows > 256:
@@ -435,7 +598,7 @@ def decode_stark_v4(raw: bytes) -> dict:
     n_quots = r.read_u32()
     if n_quots > 256:
         raise ValueError("invalid unique quot count")
-    unique_quot_evals = [r.read_ext() for _ in range(n_quots)]
+    unique_quot_evals = [read_field() for _ in range(n_quots)]
     quot_batch_proof = r.read_batch_merkle()
 
     n_roots = r.read_u32()
@@ -446,7 +609,7 @@ def decode_stark_v4(raw: bytes) -> dict:
     n_rem = r.read_u32()
     if n_rem > 64:
         raise ValueError("invalid FRI remainder length")
-    rem_poly = [r.read_ext() for _ in range(n_rem)]
+    rem_poly = [read_field() for _ in range(n_rem)]
     pow_nonce = r.read_u64()
 
     n_batches = r.read_u32()
@@ -460,12 +623,12 @@ def decode_stark_v4(raw: bytes) -> dict:
         n_cosets = r.read_u32()
         if n_cosets > 256:
             raise ValueError("invalid FRI coset count")
-        coset_vals = [[r.read_ext() for _ in range(arity)] for _ in range(n_cosets)]
+        coset_vals = [[read_field() for _ in range(arity)] for _ in range(n_cosets)]
         bp = r.read_batch_merkle()
         layer_batches.append({"arity": arity, "coset_vals": coset_vals, "batch_proof": bp})
 
     if r.remaining() != 0:
-        raise ValueError(f"trailing {r.remaining()} bytes in binary STARK v4 proof")
+        raise ValueError(f"trailing {r.remaining()} bytes in binary STARK proof")
 
     return {
         "version": version,
@@ -489,45 +652,50 @@ def decode_stark_v4(raw: bytes) -> dict:
     }
 
 
+decode_stark_v4 = decode_stark
+
+
 # ---------------------------------------------------------------------------
-# 5. FRI v4 (4-to-1 + odd-log 2-to-1) Verifier
+# 5. FRI v4/v5 (F_{p^2}) & v6 (F_{p^4}, rho=1/16) Verifier
 # ---------------------------------------------------------------------------
 
 def fold_fri_coset4(
-    c0: Tuple[int, int],
-    c1: Tuple[int, int],
-    c2: Tuple[int, int],
-    c3: Tuple[int, int],
+    c0,
+    c1,
+    c2,
+    c3,
     inv_x: int,
-    alpha: Tuple[int, int],
-    alpha2: Tuple[int, int],
+    alpha,
+    alpha2,
     inv_two: int,
     inv_two_inv_w4: int,
-) -> Tuple[int, int]:
-    even0 = ext_scale(ext_add(c0, c2), inv_two)
-    odd0 = ext_scale(ext_sub(c0, c2), (inv_two * inv_x) % MOD_P)
-    g_pos = ext_add(even0, ext_mul(alpha, odd0))
+    ops: _FieldOps = EXT2_OPS,
+):
+    even0 = ops.scale(ops.add(c0, c2), inv_two)
+    odd0 = ops.scale(ops.sub(c0, c2), (inv_two * inv_x) % MOD_P)
+    g_pos = ops.add(even0, ops.mul(alpha, odd0))
 
-    even1 = ext_scale(ext_add(c1, c3), inv_two)
-    odd1 = ext_scale(ext_sub(c1, c3), (inv_two_inv_w4 * inv_x) % MOD_P)
-    g_neg = ext_add(even1, ext_mul(alpha, odd1))
+    even1 = ops.scale(ops.add(c1, c3), inv_two)
+    odd1 = ops.scale(ops.sub(c1, c3), (inv_two_inv_w4 * inv_x) % MOD_P)
+    g_neg = ops.add(even1, ops.mul(alpha, odd1))
 
     inv_x2 = (inv_x * inv_x) % MOD_P
-    even_f = ext_scale(ext_add(g_pos, g_neg), inv_two)
-    odd_f = ext_scale(ext_sub(g_pos, g_neg), (inv_two * inv_x2) % MOD_P)
-    return ext_add(even_f, ext_mul(alpha2, odd_f))
+    even_f = ops.scale(ops.add(g_pos, g_neg), inv_two)
+    odd_f = ops.scale(ops.sub(g_pos, g_neg), (inv_two * inv_x2) % MOD_P)
+    return ops.add(even_f, ops.mul(alpha2, odd_f))
 
 
 def fold_fri_coset2(
-    c0: Tuple[int, int],
-    c1: Tuple[int, int],
+    c0,
+    c1,
     inv_x: int,
-    alpha: Tuple[int, int],
+    alpha,
     inv_two: int,
-) -> Tuple[int, int]:
-    even = ext_scale(ext_add(c0, c1), inv_two)
-    odd = ext_scale(ext_sub(c0, c1), (inv_two * inv_x) % MOD_P)
-    return ext_add(even, ext_mul(alpha, odd))
+    ops: _FieldOps = EXT2_OPS,
+):
+    even = ops.scale(ops.add(c0, c1), inv_two)
+    odd = ops.scale(ops.sub(c0, c1), (inv_two * inv_x) % MOD_P)
+    return ops.add(even, ops.mul(alpha, odd))
 
 
 def verify_fri_v4(
@@ -537,11 +705,13 @@ def verify_fri_v4(
     rate_inv: int,
     num_queries: int,
     tr: Transcript,
-) -> Tuple[List[int], List[Tuple[int, int]]]:
+    version: int = 4,
+    ops: _FieldOps = EXT2_OPS,
+):
     log2_exact(domain_size)
     min_domain = FRI_FINAL_POLY_LEN * rate_inv
     if rate_inv < 2 or domain_size < min_domain:
-        raise ValueError("invalid FRI v4 domain size or rate")
+        raise ValueError("invalid FRI domain size or rate")
     rem_poly = fri["remainder_poly"]
     if len(rem_poly) != FRI_FINAL_POLY_LEN:
         raise ValueError(f"invalid FRI remainder length {len(rem_poly)}")
@@ -556,20 +726,27 @@ def verify_fri_v4(
         s //= arity
     expected_rounds = len(expected_arities)
     if len(fri["layer_roots"]) != expected_rounds or len(fri["layer_batches"]) != expected_rounds:
-        raise ValueError("FRI v4 round count mismatch")
+        raise ValueError("FRI round count mismatch")
 
-    alphas: List[Tuple[int, int]] = []
+    if version == 6:
+        layer_label, alpha_label, rem_label = "fri.v6.layer.root", "fri.v6.fold.alpha", "fri.v6.remainder"
+        absorb_fn, squeeze_fn = tr.absorb_ext4, tr.squeeze_ext4
+    else:
+        layer_label, alpha_label, rem_label = "fri.v4.layer.root", "fri.v4.fold.alpha", "fri.remainder"
+        absorb_fn, squeeze_fn = tr.absorb_ext, tr.squeeze_ext
+
+    alphas = []
     for r in range(expected_rounds):
-        tr.absorb_hash("fri.v4.layer.root", fri["layer_roots"][r])
-        alphas.append(tr.squeeze_ext("fri.v4.fold.alpha"))
+        tr.absorb_hash(layer_label, fri["layer_roots"][r])
+        alphas.append(squeeze_fn(alpha_label))
 
-    tr.absorb_ext("fri.remainder", rem_poly)
+    absorb_fn(rem_label, rem_poly)
     tr.verify_pow(fri["pow_nonce"], DEFAULT_FRI_POW_BITS)
 
     query_indices = tr.squeeze_query_indices("fri.queries", num_queries, domain_size)
-    init_evals: List[Tuple[int, int]] = [EXT_ZERO] * num_queries
+    init_evals = [ops.zero] * num_queries
     positions = list(query_indices)
-    expected_next: List[Tuple[int, int]] = [EXT_ZERO] * num_queries
+    expected_next = [ops.zero] * num_queries
 
     inv_two = fp_inv(2)
     omega4 = root_of_unity(2)
@@ -582,12 +759,12 @@ def verify_fri_v4(
         next_size = cur_size // arity
         batch = fri["layer_batches"][r]
         if batch["arity"] != arity:
-            raise ValueError(f"FRI v4 round {r} arity mismatch")
+            raise ValueError(f"FRI round {r} arity mismatch")
 
         coset_idxs = [positions[q] % next_size for q in range(num_queries)]
         unique_cosets = sorted(set(coset_idxs))
         if len(batch["coset_vals"]) != len(unique_cosets):
-            raise ValueError(f"FRI v4 round {r} coset count mismatch")
+            raise ValueError(f"FRI round {r} coset count mismatch")
 
         w = root_of_unity(log2_exact(cur_size))
         leaf_hashes: List[bytes] = []
@@ -596,8 +773,8 @@ def verify_fri_v4(
         for u, c_idx in enumerate(unique_cosets):
             tup = batch["coset_vals"][u]
             if len(tup) != arity:
-                raise ValueError(f"FRI v4 round {r} coset tuple arity mismatch")
-            leaf_hashes.append(hash_merkle_leaf(b"".join(ext_bytes(e) for e in tup)))
+                raise ValueError(f"FRI round {r} coset tuple arity mismatch")
+            leaf_hashes.append(hash_merkle_leaf(b"".join(ops.to_bytes(e) for e in tup)))
             xs.append((cur_shift * pow(w, c_idx, MOD_P)) % MOD_P)
             coset_pos_map[c_idx] = u
 
@@ -606,17 +783,17 @@ def verify_fri_v4(
         )
 
         alpha = alphas[r]
-        alpha2 = ext_sq(alpha)
-        folded: List[Tuple[int, int]] = []
+        alpha2 = ops.sq(alpha)
+        folded = []
         for u in range(len(unique_cosets)):
             tup = batch["coset_vals"][u]
             inv_x = fp_inv(xs[u])
             if arity == 4:
                 folded.append(
-                    fold_fri_coset4(tup[0], tup[1], tup[2], tup[3], inv_x, alpha, alpha2, inv_two, inv_two_inv_w4)
+                    fold_fri_coset4(tup[0], tup[1], tup[2], tup[3], inv_x, alpha, alpha2, inv_two, inv_two_inv_w4, ops=ops)
                 )
             else:
-                folded.append(fold_fri_coset2(tup[0], tup[1], inv_x, alpha, inv_two))
+                folded.append(fold_fri_coset2(tup[0], tup[1], inv_x, alpha, inv_two, ops=ops))
 
         for q in range(num_queries):
             c_idx = coset_idxs[q]
@@ -626,7 +803,7 @@ def verify_fri_v4(
             if r == 0:
                 init_evals[q] = opened
             elif opened != expected_next[q]:
-                raise ValueError(f"FRI v4 query {q} round {r} folding mismatch")
+                raise ValueError(f"FRI query {q} round {r} folding mismatch")
             expected_next[q] = folded[u]
             positions[q] = c_idx
 
@@ -638,56 +815,53 @@ def verify_fri_v4(
     w_final = root_of_unity(log2_exact(s))
     for q in range(num_queries):
         x_final = (cur_shift * pow(w_final, positions[q], MOD_P)) % MOD_P
-        want_final = eval_ext_poly(rem_poly, (x_final, 0))
+        want_final = ops.eval_poly(rem_poly, ops.from_base(x_final))
         if expected_rounds == 0:
             init_evals[q] = want_final
         elif expected_next[q] != want_final:
-            raise ValueError(f"FRI v4 query {q} failed final remainder check")
+            raise ValueError(f"FRI query {q} failed final remainder check")
 
     return query_indices, init_evals
 
 
 # ---------------------------------------------------------------------------
-# 6. Independent Barycentric Lagrange Periodic Evaluator & Generic STARK v4 Verifier
+# 6. Independent Barycentric Lagrange Periodic Evaluator & Generic STARK Verifier
 # ---------------------------------------------------------------------------
 
 def eval_periodic_cols_barycentric(
     periodic_cols: Sequence[Sequence[int]],
     n: int,
     omega: int,
-    z: Tuple[int, int],
-) -> List[Tuple[int, int]]:
-    """Evaluate all degree-<N periodic polynomials at OOD point z in F_{p^2} via
+    z,
+    ops: _FieldOps = EXT2_OPS,
+):
+    """Evaluate all degree-<N periodic polynomials at OOD point z via
     Barycentric Lagrange interpolation over H = {omega^i}:
       P(z) = ((z^N - 1) / N) * sum_{i: y_i != 0} y_i * omega^i / (z - omega^i)
     Completely independent of Go's radix-2 INTT!
     """
-    zh_z = ext_sub(ext_pow(z, n), EXT_ONE)
-    scale_factor = ext_scale(zh_z, fp_inv(n))
+    zh_z = ops.sub(ops.pow(z, n), ops.one)
+    scale_factor = ops.scale(zh_z, fp_inv(n))
 
     w_pows = [1] * n
-    diffs = [EXT_ZERO] * n
+    diffs = [ops.zero] * n
     w = 1
     for i in range(n):
         w_pows[i] = w
-        diffs[i] = ext_sub(z, (w, 0))
+        diffs[i] = ops.sub(z, ops.from_base(w))
         w = (w * omega) % MOD_P
-    inv_diffs = batch_inv_ext(diffs)
-    # Precompute kernel[i] = omega^i / (z - omega^i)
-    kernel = [ext_scale(inv_diffs[i], w_pows[i]) for i in range(n)]
+    inv_diffs = ops.batch_inv(diffs)
+    kernel = [ops.scale(inv_diffs[i], w_pows[i]) for i in range(n)]
 
-    out: List[Tuple[int, int]] = []
+    out = []
     for col in periodic_cols:
         if len(col) != n:
             raise ValueError(f"periodic column len {len(col)} != {n}")
-        sa = 0
-        sb = 0
+        acc = ops.zero
         for i, v in enumerate(col):
             if v:
-                ka, kb = kernel[i]
-                sa = (sa + v * ka) % MOD_P
-                sb = (sb + v * kb) % MOD_P
-        out.append(ext_mul(scale_factor, (sa, sb)))
+                acc = ops.add(acc, ops.scale(kernel[i], v))
+        out.append(ops.mul(scale_factor, acc))
     return out
 
 
@@ -698,8 +872,16 @@ def sample_ood_point(tr: Transcript) -> Tuple[int, int]:
             return z
 
 
+def sample_ood_point_ext4(tr: Transcript) -> Ext4Elem:
+    while True:
+        z = tr.squeeze_ext4("ood.z")
+        if z[1] != EXT_ZERO:
+            return z
+
+
 def verify_stark_air(air, proof_raw: bytes) -> dict:
-    proof = decode_stark_v4(proof_raw)
+    proof = decode_stark(proof_raw)
+    version = proof.get("version", 4)
     width = air.trace_width()
     n = air.trace_height()
     if proof["trace_width"] != width or proof["trace_height"] != n:
@@ -709,7 +891,15 @@ def verify_stark_air(air, proof_raw: bytes) -> dict:
     if len(proof["ood_curr"]) != width or len(proof["ood_next"]) != width:
         raise ValueError("invalid OOD evaluation lengths")
 
-    blowup = DEFAULT_BLOWUP
+    if version == 6:
+        ops = EXT4_OPS
+        blowup = V6_BLOWUP
+        num_queries = V6_NUM_QUERIES
+    else:
+        ops = EXT2_OPS
+        blowup = DEFAULT_BLOWUP
+        num_queries = DEFAULT_NUM_QUERIES if version == 5 else LEGACY_V4_NUM_QUERIES
+
     lde_size = n * blowup
     rate_inv = blowup // DEFAULT_QUOT_DEG_FACTOR
     shift = GENERATOR
@@ -720,80 +910,82 @@ def verify_stark_air(air, proof_raw: bytes) -> dict:
     tr.absorb("public.inputs", air.public_inputs_bytes())
     tr.absorb_hash("trace.root", proof["trace_root"])
 
-    gamma = tr.squeeze_ext("constraint.gamma")
+    squeeze_fn = tr.squeeze_ext4 if version == 6 else tr.squeeze_ext
+    absorb_fn = tr.absorb_ext4 if version == 6 else tr.absorb_ext
+
+    gamma = squeeze_fn("constraint.gamma")
     num_trans = air.num_transition_constraints()
     boundaries = air.boundary_constraints()
-    gamma_pows: List[Tuple[int, int]] = []
-    gp = EXT_ONE
+    gamma_pows = []
+    gp = ops.one
     for _ in range(num_trans + len(boundaries)):
         gamma_pows.append(gp)
-        gp = ext_mul(gp, gamma)
+        gp = ops.mul(gp, gamma)
 
     tr.absorb_hash("quotient.root", proof["quotient_root"])
-    z = sample_ood_point(tr)
-    z_next = ext_scale(z, omega)
+    z = sample_ood_point_ext4(tr) if version == 6 else sample_ood_point(tr)
+    z_next = ops.scale(z, omega)
 
-    per_at_z = eval_periodic_cols_barycentric(air.periodic_columns(), n, omega, z)
-    trans_vals = air.eval_transitions(proof["ood_curr"], proof["ood_next"], per_at_z)
+    per_at_z = eval_periodic_cols_barycentric(air.periodic_columns(), n, omega, z, ops=ops)
+    trans_vals = air.eval_transitions(proof["ood_curr"], proof["ood_next"], per_at_z, ops=ops)
     if len(trans_vals) != num_trans:
         raise ValueError("AIR transition constraint count mismatch")
 
-    trans_sum = EXT_ZERO
+    trans_sum = ops.zero
     for m in range(num_trans):
-        trans_sum = ext_add(trans_sum, ext_mul(gamma_pows[m], trans_vals[m]))
-    zh_z = ext_sub(ext_pow(z, n), EXT_ONE)
-    if zh_z == EXT_ZERO:
+        trans_sum = ops.add(trans_sum, ops.mul(gamma_pows[m], trans_vals[m]))
+    zh_z = ops.sub(ops.pow(z, n), ops.one)
+    if zh_z == ops.zero:
         raise ValueError("degenerate OOD point on trace subgroup")
-    expected_quot = ext_div(trans_sum, zh_z)
+    expected_quot = ops.div(trans_sum, zh_z)
 
     for b_idx, (col, row, val) in enumerate(boundaries):
-        pt = (pow(omega, row, MOD_P), 0)
-        denom = ext_sub(z, pt)
-        if denom == EXT_ZERO:
+        pt = ops.from_base(pow(omega, row, MOD_P))
+        denom = ops.sub(z, pt)
+        if denom == ops.zero:
             raise ValueError("degenerate OOD point on boundary row")
-        term = ext_div(ext_sub(proof["ood_curr"][col], (val, 0)), denom)
-        expected_quot = ext_add(expected_quot, ext_mul(gamma_pows[num_trans + b_idx], term))
+        term = ops.div(ops.sub(proof["ood_curr"][col], ops.from_base(val)), denom)
+        expected_quot = ops.add(expected_quot, ops.mul(gamma_pows[num_trans + b_idx], term))
 
     if expected_quot != proof["ood_quot"]:
         raise ValueError("OOD algebraic constraint identity FAILED (possible inflation or witness forgery)")
 
-    tr.absorb_ext("ood.curr", proof["ood_curr"])
-    tr.absorb_ext("ood.next", proof["ood_next"])
-    tr.absorb_ext("ood.quot", [proof["ood_quot"]])
+    absorb_fn("ood.curr", proof["ood_curr"])
+    absorb_fn("ood.next", proof["ood_next"])
+    absorb_fn("ood.quot", [proof["ood_quot"]])
 
-    delta = tr.squeeze_ext("deep.delta")
-    delta_pows: List[Tuple[int, int]] = []
-    dp = EXT_ONE
+    delta = squeeze_fn("deep.delta")
+    delta_pows = []
+    dp = ops.one
     for _ in range(2 * width + 1):
         delta_pows.append(dp)
-        dp = ext_mul(dp, delta)
+        dp = ops.mul(dp, delta)
 
-    num_queries = DEFAULT_NUM_QUERIES if proof.get("version", 4) == 5 else LEGACY_V4_NUM_QUERIES
     query_indices, fri_init_evals = verify_fri_v4(
-        proof["fri"], lde_size, shift, rate_inv, num_queries, tr
+        proof["fri"], lde_size, shift, rate_inv, num_queries, tr, version=version, ops=ops
     )
     unique_idxs = sorted(set(query_indices))
     if (
         len(proof["unique_trace_rows"]) != len(unique_idxs)
         or len(proof["unique_quot_evals"]) != len(unique_idxs)
     ):
-        raise ValueError("v4 unique query opening count mismatch")
+        raise ValueError("unique query opening count mismatch")
 
     trace_leaf_hashes: List[bytes] = []
     quot_leaf_hashes: List[bytes] = []
-    diff_z: List[Tuple[int, int]] = []
-    diff_z_next: List[Tuple[int, int]] = []
+    diff_z = []
+    diff_z_next = []
     idx_to_unique = {}
 
     for u, idx in enumerate(unique_idxs):
         row = proof["unique_trace_rows"][u]
         if len(row) != width:
-            raise ValueError("v4 trace row width mismatch")
+            raise ValueError("trace row width mismatch")
         trace_leaf_hashes.append(hash_merkle_leaf(struct.pack(f"<{width}Q", *row)))
-        quot_leaf_hashes.append(hash_merkle_leaf(ext_bytes(proof["unique_quot_evals"][u])))
-        x = ((shift * pow(eta, idx, MOD_P)) % MOD_P, 0)
-        diff_z.append(ext_sub(x, z))
-        diff_z_next.append(ext_sub(x, z_next))
+        quot_leaf_hashes.append(hash_merkle_leaf(ops.to_bytes(proof["unique_quot_evals"][u])))
+        x = ops.from_base((shift * pow(eta, idx, MOD_P)) % MOD_P)
+        diff_z.append(ops.sub(x, z))
+        diff_z_next.append(ops.sub(x, z_next))
         idx_to_unique[idx] = u
 
     verify_vec_merkle_batch_proof(
@@ -803,39 +995,46 @@ def verify_stark_air(air, proof_raw: bytes) -> dict:
         proof["quotient_root"], lde_size, unique_idxs, quot_leaf_hashes, proof["quot_batch_proof"]
     )
 
-    inv_diff_z = batch_inv_ext(diff_z)
-    inv_diff_z_next = batch_inv_ext(diff_z_next)
-    expected_deep_by_u: List[Tuple[int, int]] = []
+    inv_diff_z = ops.batch_inv(diff_z)
+    inv_diff_z_next = ops.batch_inv(diff_z_next)
+    expected_deep_by_u = []
     for u in range(len(unique_idxs)):
         row = proof["unique_trace_rows"][u]
-        sum_z = EXT_ZERO
-        sum_z_next = EXT_ZERO
+        sum_z = ops.zero
+        sum_z_next = ops.zero
         for c in range(width):
-            t_val = (row[c], 0)
-            sum_z = ext_add(sum_z, ext_mul(delta_pows[c], ext_sub(t_val, proof["ood_curr"][c])))
-            sum_z_next = ext_add(
-                sum_z_next, ext_mul(delta_pows[width + c], ext_sub(t_val, proof["ood_next"][c]))
+            t_val = ops.from_base(row[c])
+            sum_z = ops.add(sum_z, ops.mul(delta_pows[c], ops.sub(t_val, proof["ood_curr"][c])))
+            sum_z_next = ops.add(
+                sum_z_next, ops.mul(delta_pows[width + c], ops.sub(t_val, proof["ood_next"][c]))
             )
-        sum_z = ext_add(
-            sum_z, ext_mul(delta_pows[2 * width], ext_sub(proof["unique_quot_evals"][u], proof["ood_quot"]))
+        sum_z = ops.add(
+            sum_z, ops.mul(delta_pows[2 * width], ops.sub(proof["unique_quot_evals"][u], proof["ood_quot"]))
         )
         expected_deep_by_u.append(
-            ext_add(ext_mul(sum_z, inv_diff_z[u]), ext_mul(sum_z_next, inv_diff_z_next[u]))
+            ops.add(ops.mul(sum_z, inv_diff_z[u]), ops.mul(sum_z_next, inv_diff_z_next[u]))
         )
 
     for q, idx in enumerate(query_indices):
         if expected_deep_by_u[idx_to_unique[idx]] != fri_init_evals[q]:
-            raise ValueError(f"v4 query {q} DEEP composition mismatch with FRI layer 0")
+            raise ValueError(f"query {q} DEEP composition mismatch with FRI layer 0")
+
+    if version == 6:
+        pq_bits = 138
+        classical_bits = 146
+    else:
+        pq_bits = num_queries * log2_exact(rate_inv) + DEFAULT_FRI_POW_BITS // 2
+        classical_bits = num_queries * log2_exact(rate_inv) + DEFAULT_FRI_POW_BITS
 
     return {
         "valid": True,
-        "stark_version": proof.get("version", 4),
+        "stark_version": version,
         "fri_queries": num_queries,
         "air": air.name(),
         "trace_height": n,
         "trace_width": width,
-        "pq_soundness_bits": num_queries * log2_exact(rate_inv) + DEFAULT_FRI_POW_BITS // 2,
-        "soundness_bits": num_queries * log2_exact(rate_inv) + DEFAULT_FRI_POW_BITS,
+        "pq_soundness_bits": pq_bits,
+        "soundness_bits": classical_bits,
         "proof_bytes": len(proof_raw),
         "unique_queries": len(unique_idxs),
     }
@@ -1030,99 +1229,100 @@ class ShieldedAIR:
             self._mark_poseidon(cols, base + 64)
         return cols
 
-    def eval_transitions(self, curr, nxt, p) -> List[Tuple[int, int]]:
-        out: List[Tuple[int, int]] = []
+    def eval_transitions(self, curr, nxt, p, ops: _FieldOps = EXT2_OPS):
+        out = []
         is_full = p[self.PER_IS_FULL]
         is_partial = p[self.PER_IS_PARTIAL]
-        active_poseidon = ext_add(is_full, is_partial)
+        active_poseidon = ops.add(is_full, is_partial)
 
         bit = curr[self.COL_BIT]
-        out.append(ext_mul(bit, ext_sub(bit, EXT_ONE)))
+        out.append(ops.mul(bit, ops.sub(bit, ops.one)))
 
-        x = [ext_add(curr[self.COL_S0 + j], p[self.PER_RC0 + j]) for j in range(POSEIDON_WIDTH)]
-        x0_cube = ext_mul(ext_sq(x[0]), x[0])
-        out.append(ext_mul(active_poseidon, ext_sub(curr[self.COL_Y0], x0_cube)))
+        x = [ops.add(curr[self.COL_S0 + j], p[self.PER_RC0 + j]) for j in range(POSEIDON_WIDTH)]
+        x0_cube = ops.mul(ops.sq(x[0]), x[0])
+        out.append(ops.mul(active_poseidon, ops.sub(curr[self.COL_Y0], x0_cube)))
         for j in range(1, POSEIDON_WIDTH):
-            xj_cube = ext_mul(ext_sq(x[j]), x[j])
-            out.append(ext_mul(is_full, ext_sub(curr[self.COL_Y0 + j], xj_cube)))
+            xj_cube = ops.mul(ops.sq(x[j]), x[j])
+            out.append(ops.mul(is_full, ops.sub(curr[self.COL_Y0 + j], xj_cube)))
 
-        sb_full = [ext_mul(ext_sq(curr[self.COL_Y0 + c]), x[c]) for c in range(POSEIDON_WIDTH)]
+        sb_full = [ops.mul(ops.sq(curr[self.COL_Y0 + c]), x[c]) for c in range(POSEIDON_WIDTH)]
         for r in range(POSEIDON_WIDTH):
-            full_sum = EXT_ZERO
-            part_sum = ext_scale(sb_full[0], POSEIDON_MDS[r][0])
+            full_sum = ops.zero
+            part_sum = ops.scale(sb_full[0], POSEIDON_MDS[r][0])
             for c in range(POSEIDON_WIDTH):
-                full_sum = ext_add(full_sum, ext_scale(sb_full[c], POSEIDON_MDS[r][c]))
+                full_sum = ops.add(full_sum, ops.scale(sb_full[c], POSEIDON_MDS[r][c]))
                 if c > 0:
-                    part_sum = ext_add(part_sum, ext_scale(x[c], POSEIDON_MDS[r][c]))
+                    part_sum = ops.add(part_sum, ops.scale(x[c], POSEIDON_MDS[r][c]))
             out.append(
-                ext_add(
-                    ext_mul(is_full, ext_sub(nxt[self.COL_S0 + r], full_sum)),
-                    ext_mul(is_partial, ext_sub(nxt[self.COL_S0 + r], part_sum)),
+                ops.add(
+                    ops.mul(is_full, ops.sub(nxt[self.COL_S0 + r], full_sum)),
+                    ops.mul(is_partial, ops.sub(nxt[self.COL_S0 + r], part_sum)),
                 )
             )
 
         acc_c = curr[self.COL_ACC]
         acc_n = nxt[self.COL_ACC]
-        acc_err = ext_mul(p[self.PER_RESET_ACC], acc_c)
-        acc_err = ext_add(
-            acc_err, ext_mul(p[self.PER_VAL_STEP], ext_sub(ext_sub(acc_n, ext_scale(acc_c, 2)), bit))
+        acc_err = ops.mul(p[self.PER_RESET_ACC], acc_c)
+        acc_err = ops.add(
+            acc_err, ops.mul(p[self.PER_VAL_STEP], ops.sub(ops.sub(acc_n, ops.scale(acc_c, 2)), bit))
         )
-        acc_err = ext_add(acc_err, ext_mul(p[self.PER_HOLD_ACC], ext_sub(acc_n, acc_c)))
-        acc_err = ext_add(
+        acc_err = ops.add(acc_err, ops.mul(p[self.PER_HOLD_ACC], ops.sub(acc_n, acc_c)))
+        acc_err = ops.add(
             acc_err,
-            ext_sub(
-                ext_mul(p[self.PER_MERKLE_SWAP], ext_sub(acc_n, acc_c)),
-                ext_mul(p[self.PER_MERKLE_POW2], bit),
+            ops.sub(
+                ops.mul(p[self.PER_MERKLE_SWAP], ops.sub(acc_n, acc_c)),
+                ops.mul(p[self.PER_MERKLE_POW2], bit),
             ),
         )
         out.append(acc_err)
 
-        bal_diff = ext_sub(nxt[self.COL_BAL], curr[self.COL_BAL])
-        bal_err = ext_mul(p[self.PER_HOLD_BAL], bal_diff)
-        bal_err = ext_add(bal_err, ext_mul(p[self.PER_WIRE_SPEND_CM], ext_sub(bal_diff, acc_c)))
-        bal_err = ext_add(bal_err, ext_mul(p[self.PER_WIRE_OUT_CM], ext_add(bal_diff, acc_c)))
+        bal_diff = ops.sub(nxt[self.COL_BAL], curr[self.COL_BAL])
+        bal_err = ops.mul(p[self.PER_HOLD_BAL], bal_diff)
+        bal_err = ops.add(bal_err, ops.mul(p[self.PER_WIRE_SPEND_CM], ops.sub(bal_diff, acc_c)))
+        bal_err = ops.add(bal_err, ops.mul(p[self.PER_WIRE_OUT_CM], ops.add(bal_diff, acc_c)))
         out.append(bal_err)
 
         for j in range(4):
-            out.append(ext_mul(p[self.PER_HOLD_KEY], ext_sub(nxt[self.COL_KEY0 + j], curr[self.COL_KEY0 + j])))
+            out.append(ops.mul(p[self.PER_HOLD_KEY], ops.sub(nxt[self.COL_KEY0 + j], curr[self.COL_KEY0 + j])))
 
         for j in range(4):
-            c_err = ext_add(
-                ext_mul(p[self.PER_HOLD_CARRY], ext_sub(nxt[self.COL_CAR0 + j], curr[self.COL_CAR0 + j])),
-                ext_mul(p[self.PER_COPY_CM_CARRY], ext_sub(nxt[self.COL_CAR0 + j], curr[self.COL_S0 + j])),
+            c_err = ops.add(
+                ops.mul(p[self.PER_HOLD_CARRY], ops.sub(nxt[self.COL_CAR0 + j], curr[self.COL_CAR0 + j])),
+                ops.mul(p[self.PER_COPY_CM_CARRY], ops.sub(nxt[self.COL_CAR0 + j], curr[self.COL_S0 + j])),
             )
             out.append(c_err)
 
-        one_minus_bit = ext_sub(EXT_ONE, bit)
+        one_minus_bit = ops.sub(ops.one, bit)
+        nf_tag = ops.from_base(NULLIFIER_DOMAIN_TAG)
         for j in range(4):
-            swap_l = ext_add(ext_mul(one_minus_bit, curr[self.COL_S0 + j]), ext_mul(bit, curr[self.COL_S0 + 4 + j]))
-            w = ext_mul(p[self.PER_LOAD_KEY_S03], ext_sub(curr[self.COL_S0 + j], curr[self.COL_KEY0 + j]))
-            w = ext_add(w, ext_mul(p[self.PER_HOLD_S03], ext_sub(nxt[self.COL_S0 + j], curr[self.COL_S0 + j])))
-            w = ext_add(w, ext_mul(p[self.PER_WIRE_NF1], ext_sub(nxt[self.COL_S0 + j], curr[self.COL_KEY0 + j])))
-            w = ext_add(w, ext_mul(p[self.PER_MERKLE_SWAP], ext_sub(nxt[self.COL_S0 + j], swap_l)))
+            swap_l = ops.add(ops.mul(one_minus_bit, curr[self.COL_S0 + j]), ops.mul(bit, curr[self.COL_S0 + 4 + j]))
+            w = ops.mul(p[self.PER_LOAD_KEY_S03], ops.sub(curr[self.COL_S0 + j], curr[self.COL_KEY0 + j]))
+            w = ops.add(w, ops.mul(p[self.PER_HOLD_S03], ops.sub(nxt[self.COL_S0 + j], curr[self.COL_S0 + j])))
+            w = ops.add(w, ops.mul(p[self.PER_WIRE_NF1], ops.sub(nxt[self.COL_S0 + j], curr[self.COL_KEY0 + j])))
+            w = ops.add(w, ops.mul(p[self.PER_MERKLE_SWAP], ops.sub(nxt[self.COL_S0 + j], swap_l)))
             if j == 0:
-                w = ext_add(w, ext_mul(p[self.PER_WIRE_SPEND_CM], ext_sub(nxt[self.COL_S0], acc_c)))
-                w = ext_add(w, ext_mul(p[self.PER_WIRE_OUT_CM], ext_sub(nxt[self.COL_S0], acc_c)))
-                w = ext_add(w, ext_mul(p[self.PER_WIRE_NF2], ext_sub(ext_sub(nxt[self.COL_S0], curr[self.COL_S0]), acc_c)))
+                w = ops.add(w, ops.mul(p[self.PER_WIRE_SPEND_CM], ops.sub(nxt[self.COL_S0], acc_c)))
+                w = ops.add(w, ops.mul(p[self.PER_WIRE_OUT_CM], ops.sub(nxt[self.COL_S0], acc_c)))
+                w = ops.add(w, ops.mul(p[self.PER_WIRE_NF2], ops.sub(ops.sub(nxt[self.COL_S0], curr[self.COL_S0]), acc_c)))
             elif j == 1:
-                w = ext_add(w, ext_mul(p[self.PER_ASSET_TAG_ZERO], nxt[self.COL_S0 + 1]))
-                w = ext_add(
+                w = ops.add(w, ops.mul(p[self.PER_ASSET_TAG_ZERO], nxt[self.COL_S0 + 1]))
+                w = ops.add(
                     w,
-                    ext_mul(
+                    ops.mul(
                         p[self.PER_WIRE_NF2],
-                        ext_sub(ext_sub(nxt[self.COL_S0 + 1], curr[self.COL_S0 + 1]), (NULLIFIER_DOMAIN_TAG, 0)),
+                        ops.sub(ops.sub(nxt[self.COL_S0 + 1], curr[self.COL_S0 + 1]), nf_tag),
                     ),
                 )
             else:
-                w = ext_add(w, ext_mul(p[self.PER_WIRE_NF2], ext_sub(nxt[self.COL_S0 + j], curr[self.COL_S0 + j])))
+                w = ops.add(w, ops.mul(p[self.PER_WIRE_NF2], ops.sub(nxt[self.COL_S0 + j], curr[self.COL_S0 + j])))
             out.append(w)
 
         for j in range(4):
-            swap_r = ext_add(ext_mul(bit, curr[self.COL_S0 + j]), ext_mul(one_minus_bit, curr[self.COL_S0 + 4 + j]))
-            wr = ext_mul(p[self.PER_WIRE_SPEND_CM], ext_sub(nxt[self.COL_S0 + 4 + j], curr[self.COL_S0 + j]))
-            wr = ext_add(wr, ext_mul(p[self.PER_WIRE_NF1], ext_sub(nxt[self.COL_S0 + 4 + j], curr[self.COL_CAR0 + j])))
-            wr = ext_add(wr, ext_mul(p[self.PER_MERKLE_SWAP], ext_sub(nxt[self.COL_S0 + 4 + j], swap_r)))
-            wr = ext_add(wr, ext_mul(p[self.PER_WIRE_NF2], ext_sub(nxt[self.COL_S0 + 4 + j], curr[self.COL_S0 + 4 + j])))
+            swap_r = ops.add(ops.mul(bit, curr[self.COL_S0 + j]), ops.mul(one_minus_bit, curr[self.COL_S0 + 4 + j]))
+            wr = ops.mul(p[self.PER_WIRE_SPEND_CM], ops.sub(nxt[self.COL_S0 + 4 + j], curr[self.COL_S0 + j]))
+            wr = ops.add(wr, ops.mul(p[self.PER_WIRE_NF1], ops.sub(nxt[self.COL_S0 + 4 + j], curr[self.COL_CAR0 + j])))
+            wr = ops.add(wr, ops.mul(p[self.PER_MERKLE_SWAP], ops.sub(nxt[self.COL_S0 + 4 + j], swap_r)))
+            wr = ops.add(wr, ops.mul(p[self.PER_WIRE_NF2], ops.sub(nxt[self.COL_S0 + 4 + j], curr[self.COL_S0 + 4 + j])))
             out.append(wr)
 
         return out
@@ -1243,72 +1443,72 @@ class BlockAggAIR:
                 cols[self.PER_HOLD_S03][base + 31] = 1
         return cols
 
-    def eval_transitions(self, curr, nxt, p) -> List[Tuple[int, int]]:
-        out: List[Tuple[int, int]] = []
+    def eval_transitions(self, curr, nxt, p, ops: _FieldOps = EXT2_OPS):
+        out = []
         is_full = p[self.PER_IS_FULL]
         is_partial = p[self.PER_IS_PARTIAL]
-        active_poseidon = ext_add(is_full, is_partial)
+        active_poseidon = ops.add(is_full, is_partial)
 
         b0 = curr[self.COL_BIT0]
         b1 = curr[self.COL_BIT1]
-        out.append(ext_mul(b0, ext_sub(b0, EXT_ONE)))
-        out.append(ext_mul(b1, ext_sub(b1, EXT_ONE)))
+        out.append(ops.mul(b0, ops.sub(b0, ops.one)))
+        out.append(ops.mul(b1, ops.sub(b1, ops.one)))
 
-        x = [ext_add(curr[self.COL_S0 + j], p[self.PER_RC0 + j]) for j in range(POSEIDON_WIDTH)]
-        x0_cube = ext_mul(ext_sq(x[0]), x[0])
-        out.append(ext_mul(active_poseidon, ext_sub(curr[self.COL_Y0], x0_cube)))
+        x = [ops.add(curr[self.COL_S0 + j], p[self.PER_RC0 + j]) for j in range(POSEIDON_WIDTH)]
+        x0_cube = ops.mul(ops.sq(x[0]), x[0])
+        out.append(ops.mul(active_poseidon, ops.sub(curr[self.COL_Y0], x0_cube)))
         for j in range(1, POSEIDON_WIDTH):
-            xj_cube = ext_mul(ext_sq(x[j]), x[j])
-            out.append(ext_mul(is_full, ext_sub(curr[self.COL_Y0 + j], xj_cube)))
+            xj_cube = ops.mul(ops.sq(x[j]), x[j])
+            out.append(ops.mul(is_full, ops.sub(curr[self.COL_Y0 + j], xj_cube)))
 
-        sb_full = [ext_mul(ext_sq(curr[self.COL_Y0 + c]), x[c]) for c in range(POSEIDON_WIDTH)]
+        sb_full = [ops.mul(ops.sq(curr[self.COL_Y0 + c]), x[c]) for c in range(POSEIDON_WIDTH)]
         for r in range(POSEIDON_WIDTH):
-            full_sum = EXT_ZERO
-            part_sum = ext_scale(sb_full[0], POSEIDON_MDS[r][0])
+            full_sum = ops.zero
+            part_sum = ops.scale(sb_full[0], POSEIDON_MDS[r][0])
             for c in range(POSEIDON_WIDTH):
-                full_sum = ext_add(full_sum, ext_scale(sb_full[c], POSEIDON_MDS[r][c]))
+                full_sum = ops.add(full_sum, ops.scale(sb_full[c], POSEIDON_MDS[r][c]))
                 if c > 0:
-                    part_sum = ext_add(part_sum, ext_scale(x[c], POSEIDON_MDS[r][c]))
+                    part_sum = ops.add(part_sum, ops.scale(x[c], POSEIDON_MDS[r][c]))
             out.append(
-                ext_add(
-                    ext_mul(is_full, ext_sub(nxt[self.COL_S0 + r], full_sum)),
-                    ext_mul(is_partial, ext_sub(nxt[self.COL_S0 + r], part_sum)),
+                ops.add(
+                    ops.mul(is_full, ops.sub(nxt[self.COL_S0 + r], full_sum)),
+                    ops.mul(is_partial, ops.sub(nxt[self.COL_S0 + r], part_sum)),
                 )
             )
 
         acc_c = curr[self.COL_ACC]
         acc_n = nxt[self.COL_ACC]
-        step_err = ext_sub(ext_sub(ext_sub(acc_n, ext_scale(acc_c, 4)), ext_scale(b1, 2)), b0)
-        out.append(ext_add(ext_mul(p[self.PER_RESET_ACC], acc_c), ext_mul(p[self.PER_FEE_STEP], step_err)))
+        step_err = ops.sub(ops.sub(ops.sub(acc_n, ops.scale(acc_c, 4)), ops.scale(b1, 2)), b0)
+        out.append(ops.add(ops.mul(p[self.PER_RESET_ACC], acc_c), ops.mul(p[self.PER_FEE_STEP], step_err)))
 
         fee_c = curr[self.COL_FEE]
         fee_n = nxt[self.COL_FEE]
         out.append(
-            ext_add(
-                ext_mul(p[self.PER_HOLD_FEE], ext_sub(fee_n, fee_c)),
-                ext_mul(p[self.PER_BIND_FEE], ext_sub(fee_c, acc_c)),
+            ops.add(
+                ops.mul(p[self.PER_HOLD_FEE], ops.sub(fee_n, fee_c)),
+                ops.mul(p[self.PER_BIND_FEE], ops.sub(fee_c, acc_c)),
             )
         )
 
-        fs_diff = ext_sub(nxt[self.COL_FEE_SUM], curr[self.COL_FEE_SUM])
+        fs_diff = ops.sub(nxt[self.COL_FEE_SUM], curr[self.COL_FEE_SUM])
         out.append(
-            ext_add(
-                ext_mul(p[self.PER_HOLD_FEE_SUM], fs_diff),
-                ext_mul(p[self.PER_ADD_FEE], ext_sub(fs_diff, fee_c)),
+            ops.add(
+                ops.mul(p[self.PER_HOLD_FEE_SUM], fs_diff),
+                ops.mul(p[self.PER_ADD_FEE], ops.sub(fs_diff, fee_c)),
             )
         )
 
         for j in range(4):
-            s_diff = ext_sub(nxt[self.COL_S0 + j], curr[self.COL_S0 + j])
+            s_diff = ops.sub(nxt[self.COL_S0 + j], curr[self.COL_S0 + j])
             if j == 0:
                 out.append(
-                    ext_add(
-                        ext_mul(p[self.PER_ABSORB], ext_sub(s_diff, fee_c)),
-                        ext_mul(p[self.PER_HOLD_S03], s_diff),
+                    ops.add(
+                        ops.mul(p[self.PER_ABSORB], ops.sub(s_diff, fee_c)),
+                        ops.mul(p[self.PER_HOLD_S03], s_diff),
                     )
                 )
             else:
-                out.append(ext_mul(ext_add(p[self.PER_ABSORB], p[self.PER_HOLD_S03]), s_diff))
+                out.append(ops.mul(ops.add(p[self.PER_ABSORB], p[self.PER_HOLD_S03]), s_diff))
 
         return out
 

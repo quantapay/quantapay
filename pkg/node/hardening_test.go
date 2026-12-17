@@ -902,3 +902,91 @@ func TestCrashBetweenCheckpointAndWALResetSkipsStaleMeta(t *testing.T) {
 		t.Fatalf("CRASH RECOVERY FAILURE: stale WALRecordMeta{Height:1} overwrote checkpoint oracle price %d -> %d", freshPrice, got)
 	}
 }
+
+func TestBFTFutureRoundFloodRejected(t *testing.T) {
+	dir1 := t.TempDir()
+	founderID, _ := pqcrypto.GenerateIdentity()
+	founder := zkpool.NewZKWallet(founderID)
+	dInit, err := Start(Config{
+		DataDir:   dir1,
+		P2PListen: "127.0.0.1:0",
+		RPCListen: "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("init validator 1: %v", err)
+	}
+	v1ID := dInit.ValidatorID()
+	dInit.Stop()
+
+	val2, _ := pqcrypto.GenerateIdentity()
+	val3, _ := pqcrypto.GenerateIdentity()
+	rosterHex := []string{
+		v1ID.Hex(),
+		consensus.ValidatorID(val2).Hex(),
+		consensus.ValidatorID(val3).Hex(),
+	}
+	d, err := Start(Config{
+		DataDir:        dir1,
+		P2PListen:      "127.0.0.1:0",
+		RPCListen:      "127.0.0.1:0",
+		FounderAddr:    founder.Address().Encode(),
+		Policy:         monetary.DevnetStreamingPolicy(),
+		Validators:     rosterHex,
+		BlockInterval:  time.Hour,
+		FastBlockDelay: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("start bft daemon: %v", err)
+	}
+	defer d.Stop()
+
+	hugeRound := uint64(1_000_000)
+	if d.isRoundWithinLookahead(hugeRound) {
+		t.Fatalf("expected huge future round %d to exceed MaxBFTRoundLookahead=%d", hugeRound, MaxBFTRoundLookahead)
+	}
+	if !d.isRoundWithinLookahead(MaxBFTRoundLookahead) {
+		t.Fatalf("expected boundary round %d to be within lookahead", MaxBFTRoundLookahead)
+	}
+
+	// 1. Future-round QC flood must be rejected BEFORE signature verification with valid=false, relay=false.
+	fakeDigest := pqcrypto.HashDomain("pqpay.test.future.qc", []byte("flood"))
+	qc := &zkpool.ZKQuorumCert{
+		Height:      1,
+		Round:       hugeRound,
+		Phase:       zkpool.VotePhasePrevote,
+		BlockDigest: fakeDigest,
+		Votes:       nil,
+	}
+	if valid, relay := d.handleRemoteQuorumCert(qc); valid || relay {
+		t.Fatalf("expected future-round QC flood (round=%d) to return valid=false, relay=false; got valid=%v relay=%v",
+			hugeRound, valid, relay)
+	}
+
+	// 2. Future-round Vote flood must be dropped before recording anything in prevotesByDigest.
+	vote, err := zkpool.SignZKPhaseVote(val2, 1, hugeRound, zkpool.VotePhasePrevote, fakeDigest)
+	if err != nil {
+		t.Fatalf("SignZKPhaseVote: %v", err)
+	}
+	d.handleRemoteVote(vote)
+	d.bft.mu.Lock()
+	voteCount := len(d.bft.prevotesByDigest[fakeDigest])
+	d.bft.mu.Unlock()
+	if voteCount != 0 {
+		t.Fatalf("expected future-round vote (round=%d) to be dropped, recorded %d", hugeRound, voteCount)
+	}
+
+	// 3. Future-round Proposal flood must be dropped before adding to candidates.
+	leaderID := d.bft.leaderFor(1, hugeRound)
+	prop := &zkpool.ZKBlock{
+		Height:         1,
+		Round:          hugeRound,
+		ProposerPKHash: leaderID,
+	}
+	d.handleRemoteProposal(prop)
+	d.bft.mu.Lock()
+	candCount := len(d.bft.candidates)
+	d.bft.mu.Unlock()
+	if candCount != 0 {
+		t.Fatalf("expected future-round proposal (round=%d) to be dropped, recorded %d", hugeRound, candCount)
+	}
+}

@@ -13,7 +13,10 @@ func runIndependentPythonVerifier(t *testing.T, mode string, payload any) (strin
 	t.Helper()
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
-		t.Skip("python3 not installed; skipping independent Python STARK verifier check")
+		pyBin, err = exec.LookPath("python")
+	}
+	if err != nil {
+		t.Skip("python3/python not installed; skipping independent Python STARK verifier check")
 	}
 	script := filepath.Join("..", "..", "audit", "verifier_py", "verify_stark.py")
 	cmd := exec.Command(pyBin, script, "--mode", mode)
@@ -104,18 +107,20 @@ func TestIndependentPythonSecondImplementationVerifier(t *testing.T) {
 		}
 	}
 
-	// Authentic 2-in/2-out Grover-hardened STARK v5 ("STK\x05", 64 queries) proof MUST PASS independent Python verifier!
+	// Authentic 2-in/2-out Johnson-hardened STARK v6 ("STK\x06", F_{p^4}, rho=1/16, 68 queries) proof MUST PASS independent Python verifier!
 	shOut, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(sp.Public, proofBin))
 	if err != nil {
-		t.Fatalf("independent Python verifier rejected valid ShieldedAIR STARK v5: %v\n%s", err, shOut)
+		t.Fatalf("independent Python verifier rejected valid ShieldedAIR STARK v6: %v\n%s", err, shOut)
 	}
-	t.Logf("Independent Python ShieldedAIR v5 (2-in/2-out, 136-bit PQ): %s", shOut)
+	t.Logf("Independent Python ShieldedAIR v6 (2-in/2-out, 138-bit PQ): %s", shOut)
 
-	// Spoofing the v5 magic byte ("STK\x05" -> "STK\x04") MUST BE REJECTED by Python verifier too!
-	spoofV4 := append([]byte(nil), proofBin...)
-	spoofV4[3] = STARKProofVersionV4
-	if out, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(sp.Public, spoofV4)); err == nil {
-		t.Fatalf("SECURITY FAILURE: independent Python verifier accepted STK\\x05 proof spoofed as STK\\x04: %s", out)
+	// Spoofing the v6 magic byte ("STK\x06" -> "STK\x05" or "STK\x04") MUST BE REJECTED by Python verifier too!
+	for _, spoofVer := range []uint8{STARKProofVersionV5, STARKProofVersionV4} {
+		spoof := append([]byte(nil), proofBin...)
+		spoof[3] = spoofVer
+		if out, err := runIndependentPythonVerifier(t, "shielded", makeShieldedPayload(sp.Public, spoof)); err == nil {
+			t.Fatalf("SECURITY FAILURE: independent Python verifier accepted STK\\x06 proof spoofed as v%d: %s", spoofVer, out)
+		}
 	}
 
 	// Adversarial 1: Single bit-flip in STARK binary proof MUST BE REJECTED!
@@ -184,14 +189,25 @@ func TestIndependentPythonSecondImplementationVerifier(t *testing.T) {
 
 	baOut, err := runIndependentPythonVerifier(t, "block_agg", makeBlockAggPayload(baPub, baProof))
 	if err != nil {
-		t.Fatalf("independent Python verifier rejected valid BlockAggAIR STARK v5: %v\n%s", err, baOut)
+		t.Fatalf("independent Python verifier rejected valid BlockAggAIR STARK v6: %v\n%s", err, baOut)
 	}
-	t.Logf("Independent Python BlockAggAIR v5 (4 txs, 136-bit PQ): %s", baOut)
+	t.Logf("Independent Python BlockAggAIR v6 (4 txs, 138-bit PQ): %s", baOut)
 
-	// Genuine legacy v4 ("STK\x04", 56 queries) proof MUST ALSO PASS independent Python verifier!
+	// Genuine legacy v5 ("STK\x05", 64 queries) and v4 ("STK\x04", 56 queries) proofs MUST ALSO PASS independent Python verifier!
 	baAir, baTrace, err := buildBlockAggTrace(baPub, txStmts, txFees)
 	if err != nil {
 		t.Fatalf("buildBlockAggTrace: %v", err)
+	}
+	baV5Proof, err := ProveLegacyV5(baAir, baTrace)
+	if err != nil {
+		t.Fatalf("ProveLegacyV5 BlockAgg: %v", err)
+	}
+	baV5Bin, err := baV5Proof.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary legacy v5: %v", err)
+	}
+	if out, err := runIndependentPythonVerifier(t, "block_agg", makeBlockAggPayload(baPub, baV5Bin)); err != nil {
+		t.Fatalf("independent Python verifier rejected valid legacy v5 BlockAggAIR: %v\n%s", err, out)
 	}
 	baV4Proof, err := ProveLegacyV4(baAir, baTrace)
 	if err != nil {

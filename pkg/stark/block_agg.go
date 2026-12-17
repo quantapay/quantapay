@@ -395,6 +395,84 @@ func (a *BlockAggAIR) EvalTransitionsBase(curr, next, p, out []Elem) {
 	}
 }
 
+// EvalTransitionsExt4 evaluates all 25 BlockAggAIR transition constraints over F_{p^4}
+// for STARK v6 out-of-domain verification.
+func (a *BlockAggAIR) EvalTransitionsExt4(curr, next, p []Ext4Elem) []Ext4Elem {
+	out := make([]Ext4Elem, baNumTransitions)
+	idx := 0
+
+	isFull := p[baPerIsFull]
+	isPartial := p[baPerIsPartial]
+	activePoseidon := isFull.Add(isPartial)
+
+	b0 := curr[baColBit0]
+	b1 := curr[baColBit1]
+	out[idx] = b0.Mul(b0.Sub(Ext4One))
+	idx++
+	out[idx] = b1.Mul(b1.Sub(Ext4One))
+	idx++
+
+	var x [PoseidonWidth]Ext4Elem
+	for j := 0; j < PoseidonWidth; j++ {
+		x[j] = curr[baColS0+j].Add(p[baPerRC0+j])
+	}
+	x0Cube := x[0].Square().Mul(x[0])
+	out[idx] = activePoseidon.Mul(curr[baColY0].Sub(x0Cube))
+	idx++
+	for j := 1; j < PoseidonWidth; j++ {
+		xjCube := x[j].Square().Mul(x[j])
+		out[idx] = isFull.Mul(curr[baColY0+j].Sub(xjCube))
+		idx++
+	}
+
+	var sbFull [PoseidonWidth]Ext4Elem
+	for c := 0; c < PoseidonWidth; c++ {
+		sbFull[c] = curr[baColY0+c].Square().Mul(x[c])
+	}
+	for r := 0; r < PoseidonWidth; r++ {
+		fullSum := Ext4Zero
+		partSum := sbFull[0].Scale(PoseidonMDS[r][0])
+		for c := 0; c < PoseidonWidth; c++ {
+			fullSum = fullSum.Add(sbFull[c].Scale(PoseidonMDS[r][c]))
+			if c > 0 {
+				partSum = partSum.Add(x[c].Scale(PoseidonMDS[r][c]))
+			}
+		}
+		out[idx] = isFull.Mul(next[baColS0+r].Sub(fullSum)).Add(isPartial.Mul(next[baColS0+r].Sub(partSum)))
+		idx++
+	}
+
+	two := FromBase4(Elem(2))
+	four := FromBase4(Elem(4))
+	accCurr := curr[baColAcc]
+	accNext := next[baColAcc]
+	out[idx] = p[baPerResetAcc].Mul(accCurr).
+		Add(p[baPerFeeStep].Mul(accNext.Sub(accCurr.Mul(four)).Sub(b1.Mul(two)).Sub(b0)))
+	idx++
+
+	feeCurr := curr[baColFee]
+	feeNext := next[baColFee]
+	out[idx] = p[baPerHoldFee].Mul(feeNext.Sub(feeCurr)).
+		Add(p[baPerBindFee].Mul(feeCurr.Sub(accCurr)))
+	idx++
+
+	feeSumDiff := next[baColFeeSum].Sub(curr[baColFeeSum])
+	out[idx] = p[baPerHoldFeeSum].Mul(feeSumDiff).
+		Add(p[baPerAddFee].Mul(feeSumDiff.Sub(feeCurr)))
+	idx++
+
+	for j := 0; j < 4; j++ {
+		sDiff := next[baColS0+j].Sub(curr[baColS0+j])
+		if j == 0 {
+			out[idx] = p[baPerAbsorb].Mul(sDiff.Sub(feeCurr)).Add(p[baPerHoldS03].Mul(sDiff))
+		} else {
+			out[idx] = p[baPerAbsorb].Add(p[baPerHoldS03]).Mul(sDiff)
+		}
+		idx++
+	}
+	return out
+}
+
 func fillBlockAggPoseidon(trace [][]Elem, startRow int, init [PoseidonWidth]Elem) [PoseidonWidth]Elem {
 	state := init
 	for r := 0; r < PoseidonTotalRounds; r++ {

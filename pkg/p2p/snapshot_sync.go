@@ -3,6 +3,7 @@ package p2p
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,18 +58,21 @@ const (
 
 // ZKSyncSnapshotChunk carries one bounded slice of a gzip-compressed JSON PoolSnapshot.
 type ZKSyncSnapshotChunk struct {
-	SnapshotID  pqcrypto.Hash `json:"snapshot_id"`  // SHA3-256 of the full compressed payload
-	Height      uint64        `json:"height"`
-	TotalChunks uint32        `json:"total_chunks"`
-	ChunkIndex  uint32        `json:"chunk_index"`
-	TotalBytes  uint64        `json:"total_bytes"`  // Exact total compressed byte length
-	Compression string        `json:"compression"`  // "gzip"
-	Data        []byte        `json:"data"`
+	SnapshotID  pqcrypto.Hash   `json:"snapshot_id"`  // SHA3-256 of the full compressed payload
+	Height      uint64          `json:"height"`
+	TotalChunks uint32          `json:"total_chunks"`
+	ChunkIndex  uint32          `json:"chunk_index"`
+	TotalBytes  uint64          `json:"total_bytes"`  // Exact total compressed byte length
+	Compression string          `json:"compression"`  // "gzip"
+	ChunkRoot   pqcrypto.Hash   `json:"chunk_root,omitempty"`
+	ChunkProof  []pqcrypto.Hash `json:"chunk_proof,omitempty"`
+	Data        []byte          `json:"data"`
 }
 
 type snapshotAssembly struct {
 	lastPeerID  pqcrypto.Hash
 	snapshotID  pqcrypto.Hash
+	chunkRoot   pqcrypto.Hash
 	height      uint64
 	totalChunks uint32
 	totalBytes  uint64
@@ -114,6 +118,79 @@ func newSnapshotSyncState() *snapshotSyncState {
 		cacheTTL:        snapshotCacheTTL,
 		maxUncompressed: MaxSnapshotUncompressedBytes,
 	}
+}
+
+func hashSnapshotChunkLeaf(chunkIdx uint32, data []byte) pqcrypto.Hash {
+	var idxBuf [4]byte
+	binary.LittleEndian.PutUint32(idxBuf[:], chunkIdx)
+	return pqcrypto.HashDomain("pqpay.p2p.snapchunk.leaf.v1", idxBuf[:], data)
+}
+
+func hashSnapshotChunkNode(left, right pqcrypto.Hash) pqcrypto.Hash {
+	return pqcrypto.HashDomain("pqpay.p2p.snapchunk.node.v1", left[:], right[:])
+}
+
+func snapshotChunkTreeGeometry(totalChunks uint32) (pow2 uint32, depth int) {
+	pow2 = 1
+	depth = 0
+	for pow2 < totalChunks {
+		pow2 <<= 1
+		depth++
+	}
+	return pow2, depth
+}
+
+func buildSnapshotChunkMerkle(compressed []byte, chunkSize int) (pqcrypto.Hash, [][]pqcrypto.Hash) {
+	if chunkSize <= 0 || len(compressed) == 0 {
+		return pqcrypto.Hash{}, nil
+	}
+	totalChunks := uint32((len(compressed) + chunkSize - 1) / chunkSize)
+	if totalChunks == 0 || totalChunks > MaxSnapshotChunks {
+		return pqcrypto.Hash{}, nil
+	}
+	pow2, depth := snapshotChunkTreeGeometry(totalChunks)
+	nodes := make([]pqcrypto.Hash, 2*int(pow2))
+	for idx := uint32(0); idx < totalChunks; idx++ {
+		start := int(idx) * chunkSize
+		end := start + chunkSize
+		if end > len(compressed) {
+			end = len(compressed)
+		}
+		nodes[int(pow2)+int(idx)] = hashSnapshotChunkLeaf(idx, compressed[start:end])
+	}
+	for k := int(pow2) - 1; k >= 1; k-- {
+		nodes[k] = hashSnapshotChunkNode(nodes[2*k], nodes[2*k+1])
+	}
+	proofs := make([][]pqcrypto.Hash, totalChunks)
+	for idx := uint32(0); idx < totalChunks; idx++ {
+		proof := make([]pqcrypto.Hash, depth)
+		pos := int(pow2) + int(idx)
+		for lvl := 0; lvl < depth; lvl++ {
+			proof[lvl] = nodes[pos^1]
+			pos >>= 1
+		}
+		proofs[idx] = proof
+	}
+	return nodes[1], proofs
+}
+
+func verifySnapshotChunkMerkle(root pqcrypto.Hash, chunkIdx uint32, totalChunks uint32, data []byte, proof []pqcrypto.Hash) bool {
+	if root.IsZero() || totalChunks == 0 || totalChunks > MaxSnapshotChunks || chunkIdx >= totalChunks || len(data) == 0 {
+		return false
+	}
+	_, depth := snapshotChunkTreeGeometry(totalChunks)
+	if len(proof) != depth || (uint64(chunkIdx)>>depth) != 0 {
+		return false
+	}
+	cur := hashSnapshotChunkLeaf(chunkIdx, data)
+	for lvl := 0; lvl < depth; lvl++ {
+		if (chunkIdx>>lvl)&1 == 0 {
+			cur = hashSnapshotChunkNode(cur, proof[lvl])
+		} else {
+			cur = hashSnapshotChunkNode(proof[lvl], cur)
+		}
+	}
+	return cur == root
 }
 
 func encodeChunkBitmap(indices []uint32) []byte {
@@ -401,6 +478,7 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot,
 			log.Printf("[p2p] Snapshot #%d chunk count %d out of bounds (max %d)", snap.Height, totalChunks, MaxSnapshotChunks)
 			return
 		}
+		chunkRoot, chunkProofs := buildSnapshotChunkMerkle(compressed, chunkSize)
 
 		var skip map[uint32]struct{}
 		if !resID.IsZero() && snapID == resID && (len(have) > 0 || len(bm) > 0) {
@@ -440,6 +518,8 @@ func (n *Node) startChunkedSnapshotSend(pc *peerConn, snap *zkpool.PoolSnapshot,
 				ChunkIndex:  idx,
 				TotalBytes:  totalBytes,
 				Compression: "gzip",
+				ChunkRoot:   chunkRoot,
+				ChunkProof:  chunkProofs[idx],
 				Data:        compressed[start:end],
 			})
 			if err != nil {
@@ -482,6 +562,14 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKSyncSnapshotChunk header", false)
 		return
 	}
+	// Pre-bitmap cryptographic verification: reject forged/corrupted chunks BEFORE recording them
+	// into the assembly buffer or HaveChunks bitmap.
+	if !chunk.ChunkRoot.IsZero() {
+		if !verifySnapshotChunkMerkle(chunk.ChunkRoot, chunk.ChunkIndex, chunk.TotalChunks, chunk.Data, chunk.ChunkProof) {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid snapshot chunk merkle proof", false)
+			return
+		}
+	}
 
 	now := time.Now()
 	key := chunk.SnapshotID
@@ -516,6 +604,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		asm = &snapshotAssembly{
 			lastPeerID:  from,
 			snapshotID:  chunk.SnapshotID,
+			chunkRoot:   chunk.ChunkRoot,
 			height:      chunk.Height,
 			totalChunks: chunk.TotalChunks,
 			totalBytes:  chunk.TotalBytes,
@@ -524,7 +613,8 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		}
 		n.snapSync.assemblies[key] = asm
 	} else {
-		if asm.height != chunk.Height || asm.totalChunks != chunk.TotalChunks || asm.totalBytes != chunk.TotalBytes {
+		if asm.height != chunk.Height || asm.totalChunks != chunk.TotalChunks || asm.totalBytes != chunk.TotalBytes ||
+			(!asm.chunkRoot.IsZero() && chunk.ChunkRoot != asm.chunkRoot) {
 			delete(n.snapSync.assemblies, key)
 			n.snapSync.mu.Unlock()
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "inconsistent snapshot chunk metadata", false)

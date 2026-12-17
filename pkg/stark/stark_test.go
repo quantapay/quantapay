@@ -36,6 +36,13 @@ func (f *fibAIR) EvalTransitions(curr, next, periodic []ExtElem) []ExtElem {
 	return []ExtElem{c0, c1}
 }
 
+func (f *fibAIR) EvalTransitionsExt4(curr, next, periodic []Ext4Elem) []Ext4Elem {
+	mask := periodic[0]
+	c0 := mask.Mul(next[0].Sub(curr[1]))
+	c1 := mask.Mul(next[1].Sub(curr[0].Add(curr[1])))
+	return []Ext4Elem{c0, c1}
+}
+
 func (f *fibAIR) BoundaryConstraints() []BoundaryConstraint {
 	return []BoundaryConstraint{
 		{Col: 0, Row: 0, Value: f.startA},
@@ -91,9 +98,9 @@ func TestSTARKProveVerifyAndSoundness(t *testing.T) {
 
 	// Soundness check 2: tampering with OOD evaluation must fail.
 	badProof := *proof
-	badProof.OodQuot = proof.OodQuot.Add(ExtOne)
+	badProof.OodQuot4 = proof.OodQuot4.Add(Ext4One)
 	if err := Verify(air, &badProof); err == nil {
-		t.Fatalf("expected STARK verifier to reject tampered OodQuot")
+		t.Fatalf("expected STARK verifier to reject tampered OodQuot4")
 	}
 
 	// Soundness check 2b: 128-bit FRI+PoW soundness verification & tampered PoW nonce rejection!

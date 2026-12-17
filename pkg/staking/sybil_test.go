@@ -212,14 +212,29 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 	if wMap := reg.ActiveWeights(); wMap[genVID] != 1 {
 		t.Fatalf("expected unit bootstrap BFT weight 1 for 0-stake genesis validator, got %d", wMap[genVID])
 	}
+	if pol.BootstrapGuardBlocks < 7200 {
+		t.Fatalf("expected MainnetBootstrapGuardBlks >= 7200 to span Block ~6675 crossover, got %d", pol.BootstrapGuardBlocks)
+	}
 	auto1, liq1 := reg.AccrueGenesisAutoBond(genVID, 100*monetary.AtomicUnitsPerCoin)
 	if auto1 != 75*monetary.AtomicUnitsPerCoin || liq1 != 25*monetary.AtomicUnitsPerCoin {
 		t.Fatalf("expected 75/25 split, got auto=%d liq=%d", auto1, liq1)
+	}
+	// Mid-epoch (before epoch boundary): active voting weight must stay 1 (zero mid-view weight drift).
+	if wMap := reg.ActiveWeights(); wMap[genVID] != 1 || reg.TotalActiveStake() != 0 {
+		t.Fatalf("expected mid-epoch staged auto-bond not to shift active stake/weight yet, got weight=%d total=%d", wMap[genVID], reg.TotalActiveStake())
 	}
 	// Reach and cross the 250 QTP auto-bond target (needs 175 QTP more auto-bond from a 300 QTP reward -> clamps at 175 auto, 125 liquid).
 	auto2, liq2 := reg.AccrueGenesisAutoBond(genVID, 300*monetary.AtomicUnitsPerCoin)
 	if auto2 != 175*monetary.AtomicUnitsPerCoin || liq2 != 125*monetary.AtomicUnitsPerCoin {
 		t.Fatalf("expected clamped auto-bond 175/125, got auto=%d liq=%d", auto2, liq2)
+	}
+	// Non-epoch height does not flush pending auto-bond.
+	if ch, _ := reg.AdvanceEpochWeights(pol.EpochBlocks - 1); ch {
+		t.Fatal("did not expect non-epoch height to flush staged auto-bond")
+	}
+	// Epoch boundary flushes PendingAutoBondAtomic -> StakeAtomic even during BootstrapGuardBlocks!
+	if ch, wMap := reg.AdvanceEpochWeights(pol.EpochBlocks); !ch || wMap[genVID] != 250*monetary.AtomicUnitsPerCoin {
+		t.Fatalf("expected epoch boundary to flush 250 QTP auto-bond, got changed=%v weight=%d", ch, wMap[genVID])
 	}
 	if got := reg.TotalActiveStake(); got != 250*monetary.AtomicUnitsPerCoin {
 		t.Fatalf("Mainnet Genesis validator auto-bonded stake = %d, want 250 QTP", got)
@@ -236,8 +251,24 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 			break
 		}
 	}
-	if vRec == nil || !vRec.BondVerified || vRec.AutoBondedAtomic != 250*monetary.AtomicUnitsPerCoin {
-		t.Fatalf("expected BondVerified=true & AutoBondedAtomic=250 QTP, got %+v", vRec)
+	if vRec == nil || !vRec.BondVerified || vRec.AutoBondedAtomic != 250*monetary.AtomicUnitsPerCoin || vRec.PendingAutoBondAtomic != 0 {
+		t.Fatalf("expected BondVerified=true, AutoBondedAtomic=250 QTP, PendingAutoBondAtomic=0, got %+v", vRec)
+	}
+
+	// Verify unbonding removes validator from active weights without restoring any virtual stake.
+	gen2ID, _ := pqcrypto.GenerateIdentity()
+	gen2VID := consensus.ValidatorID(gen2ID)
+	reg.SeedGenesis([]pqcrypto.Hash{gen2VID})
+	_, _ = reg.AccrueGenesisAutoBond(gen2VID, 40*monetary.AtomicUnitsPerCoin)
+	unbReq, err := SignUnbond(gen2ID, 5)
+	if err != nil {
+		t.Fatalf("SignUnbond: %v", err)
+	}
+	if uRec, err := reg.Unbond(unbReq, 5); err != nil || uRec.PendingAutoBondAtomic != 0 {
+		t.Fatalf("expected Unbond to clear PendingAutoBondAtomic, err=%v rec=%+v", err, uRec)
+	}
+	if wMap := reg.ActiveWeights(); wMap[gen2VID] != 0 {
+		t.Fatalf("expected unbonding validator to have 0 voting weight, got %d", wMap[gen2VID])
 	}
 
 	// End-to-end on-chain zk-STARK bond enforcement across the progressive ramp:
