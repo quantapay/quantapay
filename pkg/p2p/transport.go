@@ -212,6 +212,13 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 }
 
 // Node is a P2P networking host supporting PQ TLS 1.3 and Dandelion++ diffusion.
+type pendingSyncTracker struct {
+	count     int
+	expiresAt time.Time
+}
+
+const maxPendingSyncReqsPerPeer = 64
+
 type Node struct {
 	id           *pqcrypto.Identity
 	peerID       pqcrypto.Hash
@@ -236,7 +243,7 @@ type Node struct {
 	seenVotes        map[pqcrypto.Hash]struct{}
 	seenQCs          map[pqcrypto.Hash]struct{}
 	seenStateOps     map[pqcrypto.Hash]struct{}
-	pendingSyncReq   map[pqcrypto.Hash]time.Time
+	pendingSyncReq   map[pqcrypto.Hash]pendingSyncTracker
 	stemPeerID    pqcrypto.Hash
 	stemProbPct   int // 0..100 probability of continuing stem phase
 	socks5Proxy       string
@@ -301,7 +308,7 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		seenVotes:        make(map[pqcrypto.Hash]struct{}),
 		seenQCs:          make(map[pqcrypto.Hash]struct{}),
 		seenStateOps:     make(map[pqcrypto.Hash]struct{}),
-		pendingSyncReq:   make(map[pqcrypto.Hash]time.Time),
+		pendingSyncReq:   make(map[pqcrypto.Hash]pendingSyncTracker),
 		stemProbPct:       75,
 		keepaliveInterval: DefaultKeepaliveInterval,
 		idleReadTimeout:   DefaultIdleReadTimeout,
@@ -1460,13 +1467,21 @@ func (n *Node) RequestZKSync(afterHeight uint64) error {
 	now := time.Now()
 	exp := now.Add(60 * time.Second)
 	n.mu.Lock()
-	for id, t := range n.pendingSyncReq {
-		if now.After(t) {
+	for id, st := range n.pendingSyncReq {
+		if now.After(st.expiresAt) || st.count <= 0 {
 			delete(n.pendingSyncReq, id)
 		}
 	}
 	for id := range n.peers {
-		n.pendingSyncReq[id] = exp
+		st := n.pendingSyncReq[id]
+		if now.After(st.expiresAt) {
+			st.count = 0
+		}
+		if st.count < maxPendingSyncReqsPerPeer {
+			st.count++
+		}
+		st.expiresAt = exp
+		n.pendingSyncReq[id] = st
 	}
 	n.mu.Unlock()
 
@@ -1488,11 +1503,18 @@ func (n *Node) consumeSyncReq(from pqcrypto.Hash) bool {
 	now := time.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	exp, ok := n.pendingSyncReq[from]
-	if ok {
+	st, ok := n.pendingSyncReq[from]
+	if !ok || !now.Before(st.expiresAt) || st.count <= 0 {
 		delete(n.pendingSyncReq, from)
+		return false
 	}
-	return ok && now.Before(exp)
+	st.count--
+	if st.count <= 0 {
+		delete(n.pendingSyncReq, from)
+	} else {
+		n.pendingSyncReq[from] = st
+	}
+	return true
 }
 
 // PeerAddrs returns currently connected peer network addresses.

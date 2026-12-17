@@ -153,6 +153,71 @@ func TestP2PWireRejectsNilTxAndUnsolicitedSyncResp(t *testing.T) {
 	}
 }
 
+func TestP2PPipelinedSyncReqAllowsMatchingResponsesAndRejectsExtra(t *testing.T) {
+	idA, _ := pqcrypto.GenerateIdentity()
+	idB, _ := pqcrypto.GenerateIdentity()
+
+	var syncBatches atomic.Int32
+	nA, err := NewNode(idA, "127.0.0.1:0", Handlers{
+		OnZKSyncBatch: func(_ []*zkpool.ZKBlock, _ bool) {
+			syncBatches.Add(1)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewNode A: %v", err)
+	}
+	defer nA.Close()
+
+	nB, err := NewNode(idB, "127.0.0.1:0", Handlers{})
+	if err != nil {
+		t.Fatalf("NewNode B: %v", err)
+	}
+	defer nB.Close()
+
+	if err := nB.Connect(nA.Addr()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (nA.PeerCount() == 0 || nB.PeerCount() == 0) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if nA.PeerCount() == 0 {
+		t.Fatal("peers failed to connect")
+	}
+
+	const N = 3
+	for i := 0; i < N; i++ {
+		if err := nA.RequestZKSync(uint64(i)); err != nil {
+			t.Fatalf("RequestZKSync %d: %v", i, err)
+		}
+	}
+
+	respPayload, _ := json.Marshal(&ZKSyncResponse{
+		Blocks: []*zkpool.ZKBlock{{Height: 1, ChainID: "quantapay-testnet-1"}},
+	})
+	for i := 0; i < N; i++ {
+		nB.broadcastExcept(pqcrypto.Hash{}, &Envelope{Type: MsgZKSyncResp, Payload: respPayload})
+	}
+
+	waitDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitDeadline) && syncBatches.Load() < N {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := syncBatches.Load(); got != N {
+		t.Fatalf("expected all %d pipelined MsgZKSyncResp batches to be accepted, got %d", N, got)
+	}
+	if nA.PeerCount() == 0 {
+		t.Fatal("peer was unexpectedly disconnected/banned after matching pipelined sync responses")
+	}
+
+	// Unsolicited (N+1)-th response MUST still be rejected.
+	nB.broadcastExcept(pqcrypto.Hash{}, &Envelope{Type: MsgZKSyncResp, Payload: respPayload})
+	time.Sleep(200 * time.Millisecond)
+	if got := syncBatches.Load(); got != N {
+		t.Fatalf("SECURITY FAILURE: node accepted unsolicited (N+1)-th MsgZKSyncResp (%d > %d)", got, N)
+	}
+}
+
 func TestP2PAuditHardeningPreAuthGzipVotesAndCompactBounds(t *testing.T) {
 	// 1. readEnvelopeMax MUST reject frames above MaxPeerAuthPayloadBytes before reading body.
 	var hdr [4]byte

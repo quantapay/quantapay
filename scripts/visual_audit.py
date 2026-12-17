@@ -597,7 +597,7 @@ def launch_browser(browser_bin: str, dbg_port: int, user_data_dir: str) -> subpr
 
 
 def connect_cdp(dbg_port: int) -> MinimalCDPClient:
-    deadline = time.time() + 15
+    deadline = time.time() + 30
     while time.time() < deadline:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{dbg_port}/json/list", timeout=2) as r:
@@ -663,7 +663,6 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
     srv_thread.start()
 
-    dbg_port = free_port()
     all_findings: list[dict[str, object]] = []
     passes: list[tuple[str, int, int, float, bool, str, bool]] = [
         (n, w, h, dpr, mob, ua, False) for n, w, h, dpr, mob, ua in DEVICE_PROFILES
@@ -680,10 +679,29 @@ def run_audit(browser_bin: str, screenshots_dir: pathlib.Path | None, mac_sim: b
         else tempfile.TemporaryDirectory()
     )
     with tmp_ctx as tmp_profile:
-        proc = launch_browser(browser_bin, dbg_port, tmp_profile)
+        proc = None
         cdp = None
+        for attempt in range(2):
+            dbg_port = free_port()
+            proc = launch_browser(browser_bin, dbg_port, tmp_profile)
+            try:
+                cdp = connect_cdp(dbg_port)
+                break
+            except RuntimeError:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+                proc = None
+                if attempt == 1:
+                    raise
         try:
-            cdp = connect_cdp(dbg_port)
+            assert cdp is not None
             cdp.call("Page.enable")
             cdp.call("Runtime.enable")
             default_ua = str(cdp.eval_js("navigator.userAgent") or "")
