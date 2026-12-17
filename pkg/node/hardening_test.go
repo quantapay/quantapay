@@ -948,18 +948,38 @@ func TestBFTFutureRoundFloodRejected(t *testing.T) {
 		t.Fatalf("expected boundary round %d to be within lookahead", MaxBFTRoundLookahead)
 	}
 
-	// 1. Future-round QC flood must be rejected BEFORE signature verification with valid=false, relay=false.
+	// 1. Structural empty future-round QC flood returns valid=false, relay=false before crypto verification;
+	// a structurally weighted future-round QC beyond lookahead is dropped (relay=false) without banning peers.
 	fakeDigest := pqcrypto.HashDomain("pqpay.test.future.qc", []byte("flood"))
-	qc := &zkpool.ZKQuorumCert{
+	qcEmpty := &zkpool.ZKQuorumCert{
 		Height:      1,
 		Round:       hugeRound,
 		Phase:       zkpool.VotePhasePrevote,
 		BlockDigest: fakeDigest,
 		Votes:       nil,
 	}
-	if valid, relay := d.handleRemoteQuorumCert(qc); valid || relay {
-		t.Fatalf("expected future-round QC flood (round=%d) to return valid=false, relay=false; got valid=%v relay=%v",
+	if valid, relay := d.handleRemoteQuorumCert(qcEmpty); valid || relay {
+		t.Fatalf("expected empty future-round QC flood (round=%d) to return valid=false, relay=false; got valid=%v relay=%v",
 			hugeRound, valid, relay)
+	}
+	v2, _ := zkpool.SignZKPhaseVote(val2, 1, hugeRound, zkpool.VotePhasePrevote, fakeDigest)
+	v3, _ := zkpool.SignZKPhaseVote(val3, 1, hugeRound, zkpool.VotePhasePrevote, fakeDigest)
+	qcWeighted := &zkpool.ZKQuorumCert{
+		Height:      1,
+		Round:       hugeRound,
+		Phase:       zkpool.VotePhasePrevote,
+		BlockDigest: fakeDigest,
+		Votes:       []*zkpool.ZKVote{v2, v3},
+	}
+	if valid, relay := d.handleRemoteQuorumCert(qcWeighted); !valid || relay {
+		t.Fatalf("expected out-of-lookahead weighted QC to be dropped without peer ban (valid=true, relay=false), got valid=%v relay=%v",
+			valid, relay)
+	}
+	d.bft.mu.Lock()
+	qcCount := len(d.bft.polkaQCByDigest)
+	d.bft.mu.Unlock()
+	if qcCount != 0 {
+		t.Fatalf("expected out-of-lookahead QC not to be stored, got %d", qcCount)
 	}
 
 	// 2. Future-round Vote flood must be dropped before recording anything in prevotesByDigest.

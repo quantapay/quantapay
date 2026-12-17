@@ -23,20 +23,53 @@ import (
 
 // MaxBFTRoundLookahead bounds how many rounds ahead of the local pacemaker clock
 // remote BFT proposals, votes, and QuorumCerts are accepted before signature verification.
-const MaxBFTRoundLookahead uint64 = 16
+const MaxBFTRoundLookahead uint64 = 64
 
 func (d *Daemon) currentBFTRoundLocked() uint64 {
 	if d == nil || d.cfg.BlockInterval <= 0 || d.bft.heightEnteredAt.IsZero() {
 		return 0
 	}
-	if d.pool != nil && d.pool.Height() > d.bft.trackedHeight {
-		return 0
+	curHeight := uint64(0)
+	if d.pool != nil {
+		curHeight = d.pool.Height()
+		if curHeight > d.bft.trackedHeight {
+			return 0
+		}
 	}
+	var round uint64
 	elapsed := time.Since(d.bft.heightEnteredAt)
-	if elapsed < d.cfg.BlockInterval {
-		return 0
+	if elapsed >= d.cfg.BlockInterval {
+		round = uint64(elapsed/d.cfg.BlockInterval) - 1
 	}
-	return uint64(elapsed/d.cfg.BlockInterval) - 1
+	if d.bft.syncedRoundHeight == d.bft.trackedHeight+1 && d.bft.syncedRound > round {
+		round = d.bft.syncedRound
+	}
+	return round
+}
+
+func (d *Daemon) hasCandidateQuorumWeight(qc *zkpool.ZKQuorumCert) bool {
+	if qc == nil || len(qc.Votes) == 0 {
+		return false
+	}
+	weights, totalStake, quorumStake := d.bft.snapshotWeights()
+	if totalStake == 0 || quorumStake == 0 {
+		return false
+	}
+	seen := make(map[pqcrypto.Hash]struct{}, len(qc.Votes))
+	var acc uint64
+	for _, v := range qc.Votes {
+		if v == nil || v.Sig == nil {
+			return false
+		}
+		if _, dup := seen[v.VoterID]; dup {
+			continue
+		}
+		seen[v.VoterID] = struct{}{}
+		if w := weights[v.VoterID]; w > 0 {
+			acc += w
+		}
+	}
+	return acc >= quorumStake
 }
 
 func (d *Daemon) isRoundWithinLookahead(round uint64) bool {
@@ -107,8 +140,10 @@ type bftState struct {
 	selfID           pqcrypto.Hash
 	selfInRoster     bool
 	quorum           int
-	trackedHeight    uint64
-	heightEnteredAt  time.Time
+	trackedHeight     uint64
+	heightEnteredAt   time.Time
+	syncedRoundHeight uint64
+	syncedRound       uint64
 	proposed         map[heightRoundKey]bool
 	prevotedRound    map[heightRoundKey]pqcrypto.Hash
 	lockedDigest     map[uint64]pqcrypto.Hash
@@ -315,6 +350,10 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 		b.finalizedFloor = committedHeight
 	}
 	b.heightEnteredAt = time.Now()
+	if b.syncedRoundHeight <= committedHeight {
+		b.syncedRoundHeight = 0
+		b.syncedRound = 0
+	}
 	b.restartedLock = false
 	if b.lastCommitVote != nil && b.lastCommitVote.Height <= committedHeight {
 		b.lastCommitVote = nil
@@ -963,10 +1002,15 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	if qc.Height <= curHeight || qc.Height > curHeight+1 {
 		return true, false
 	}
-	if !d.isRoundWithinLookahead(qc.Round) {
-		log.Printf("[pqpayd] BFT rejected future-round QC (h=%d r=%d > lookahead %d)",
-			qc.Height, qc.Round, MaxBFTRoundLookahead)
+	if !d.hasCandidateQuorumWeight(qc) {
 		return false, false
+	}
+	if !d.isRoundWithinLookahead(qc.Round) {
+		log.Printf("[pqpayd] BFT dropped future-round QC (h=%d r=%d > lookahead %d)",
+			qc.Height, qc.Round, MaxBFTRoundLookahead)
+		// Drop and do not relay, but return valid=true so a rebooting/catching-up node
+		// never bans honest quorum peers whose round clock is temporarily ahead.
+		return true, false
 	}
 	weights, _, _ := d.bft.snapshotWeights()
 	if err := zkpool.VerifyZKQuorumCertStrict(qc, weights, d.pool.StrictChainID()); err != nil {
@@ -980,6 +1024,10 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	var finalized *zkpool.ZKBlock
 	var roundLeader pqcrypto.Hash
 	d.bft.mu.Lock()
+	if qc.Height == d.bft.trackedHeight+1 && qc.Round > d.bft.syncedRound {
+		d.bft.syncedRoundHeight = qc.Height
+		d.bft.syncedRound = qc.Round
+	}
 	for _, v := range qc.Votes {
 		d.recordVoteLocked(v)
 	}
