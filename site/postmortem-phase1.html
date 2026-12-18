@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuantaPay (QTP) — Phase 1 Security Postmortem &amp; STARK v6 Migration</title>
+  <meta name="description" content="Six published GitHub Security Advisories from QuantaPay's $3,700 self-funded Phase 1 testnet bug bounty, how we patched them, and moving Goldilocks FRI from conjectured F_{p^2} to 138-bit proven Johnson-bound F_{p^4} (STARK v6)." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #070b14; --card: #0e1627; --border: #1e2d45;
+      --fg: #e8eef7; --muted: #93a6c2; --cyan: #38bdf8;
+      --emerald: #34d399; --amber: #fbbf24; --rose: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: var(--sans); background: var(--bg); color: var(--fg);
+      line-height: 1.72; -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    nav {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(7,11,20,0.88); backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1080px; margin: 0 auto; padding: 8px 22px; min-height: 62px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap;
+    }
+    .wp-nav-links { display: flex; gap: 10px 16px; font-size: 13.5px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--fg); }
+    .brand:hover { text-decoration: none; }
+    .layout {
+      max-width: 1080px; margin: 0 auto; padding: 38px 22px 80px;
+      display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 36px;
+    }
+    aside {
+      position: sticky; top: 84px; align-self: start;
+      border-right: 1px solid var(--border); padding-right: 18px;
+      font-size: 13px;
+    }
+    aside .toc-title {
+      font-family: var(--mono); font-size: 11px; text-transform: uppercase;
+      letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px;
+    }
+    aside a { display: block; padding: 5px 0; color: var(--muted); }
+    aside a:hover { color: var(--cyan); text-decoration: none; }
+    article { max-width: 760px; min-width: 0; width: 100%; }
+    .meta {
+      font-family: var(--mono); font-size: 12px; color: var(--emerald);
+      margin-bottom: 10px;
+    }
+    h1 { margin: 0 0 12px; font-size: clamp(26px, 3.8vw, 38px); line-height: 1.18; letter-spacing: -0.03em; }
+    .abstract {
+      background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--cyan);
+      border-radius: 10px; padding: 18px 20px; margin: 22px 0 34px; font-size: 15px; color: #d3deee;
+    }
+    h2 {
+      margin: 42px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
+      font-size: 22px; letter-spacing: -0.02em;
+    }
+    h3 { margin: 22px 0 8px; font-size: 16.5px; color: var(--fg); line-height: 1.35; }
+    p { margin: 0 0 14px; color: #cfd9e8; font-size: 15.5px; }
+    ul { margin: 0 0 16px; padding-left: 22px; color: #cfd9e8; font-size: 15px; }
+    li { margin-bottom: 6px; }
+    code {
+      font-family: var(--mono); font-size: 0.88em;
+      background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.18);
+      padding: 1px 5px; border-radius: 4px; color: #e2e8f0;
+      word-break: break-word;
+    }
+    .sev {
+      display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.05em;
+      padding: 2px 7px; border-radius: 5px; margin-right: 6px; vertical-align: middle;
+    }
+    .sev-crit { background: rgba(251,113,133,0.14); color: var(--rose); border: 1px solid rgba(251,113,133,0.35); }
+    .sev-high { background: rgba(251,191,36,0.14); color: var(--amber); border: 1px solid rgba(251,191,36,0.35); }
+    .sev-med { background: rgba(56,189,248,0.12); color: var(--cyan); border: 1px solid rgba(56,189,248,0.3); }
+    .advisory {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px 18px; margin: 16px 0;
+    }
+    .advisory h3 { margin-top: 0; }
+    table {
+      width: 100%; border-collapse: collapse; margin: 16px 0 22px;
+      font-size: 13.5px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+    }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { background: rgba(7,11,20,0.6); color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; }
+    tr:last-child td { border-bottom: none; }
+    .callout {
+      background: rgba(52,211,153,0.07); border: 1px solid rgba(52,211,153,0.25);
+      border-radius: 9px; padding: 14px 16px; margin: 18px 0; font-size: 14.5px; color: #c7f2e0;
+    }
+    @media (max-width: 820px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { position: static; border-right: none; border-bottom: 1px solid var(--border); padding: 0 0 16px; }
+    }
+    @media (max-width: 600px) {
+      .layout { padding: 24px 14px 64px; gap: 22px; }
+      table { display: block; overflow-x: auto; max-width: 100%; }
+    }
+  </style>
+</head>
+<body>
+
+<nav>
+  <div class="nav-inner">
+    <a href="/" class="brand">
+      <img src="/favicon.svg" alt="QuantaPay" width="26" height="26" />
+      <span>QuantaPay (QTP)</span>
+    </a>
+    <div class="wp-nav-links">
+      <a href="/">← Home</a>
+      <a href="/testnet.html">Testnet Guide</a>
+      <a href="/whitepaper.html">Whitepaper</a>
+      <a href="https://github.com/quantapay/quantapay/security/advisories" target="_blank" rel="noopener">GHSAs ↗</a>
+      <a href="https://github.com/quantapay/quantapay/discussions/2" target="_blank" rel="noopener">Validator Call ↗</a>
+    </div>
+  </div>
+</nav>
+
+<div class="layout">
+  <aside>
+    <div class="toc-title">Phase 1 Postmortem</div>
+    <a href="#summary">Summary</a>
+    <a href="#advisories">1. Six Published GHSAs</a>
+    <a href="#stark-v6">2. STARK v6 (F<sub>p⁴</sub>)</a>
+    <a href="#python-verifier">3. Independent Verifier</a>
+    <a href="#status">4. Current Status</a>
+  </aside>
+
+  <article>
+    <div class="meta">POSTMORTEM · v0.23.7 → v0.23.11-testnet · COMMIT da5d2b6 · DECEMBER 2026</div>
+    <h1 id="summary">Six Bugs That Broke Our Pure-Go zk-STARK Testnet — and Moving FRI to Johnson-Bound F<sub>p⁴</sub></h1>
+
+    <div class="abstract">
+      Writing a post-quantum shielded Layer-1 from scratch in pure Go 1.27 with zero external Go dependencies (<code>go list -m all == pqpay</code>) removes supply-chain risk — and puts 100% of cryptographic and state-machine edge cases on you. Before any external third-party audit or Mainnet launch, we ran a self-funded Phase 1 bug bounty on our public research testnet, expanded the pool from $3,000 to <strong>$3,700 USD</strong> to pay all qualifying first-reporter findings fairly, patched all six advisories across <code>v0.23.7</code>–<code>v0.23.11</code>, and published every GHSA openly.
+    </div>
+
+    <h2 id="advisories">1. Six Published GitHub Security Advisories (Phase 1)</h2>
+    <p>Every confirmed finding below is publicly archived in <a href="https://github.com/quantapay/quantapay/security/advisories" target="_blank" rel="noopener">GitHub Security Advisories</a>:</p>
+
+    <div class="advisory">
+      <h3><span class="sev sev-crit">Critical</span> <a href="https://github.com/quantapay/quantapay/security/advisories/GHSA-8w74-9p2w-735x" target="_blank" rel="noopener">GHSA-8w74-9p2w-735x</a> — Shielded balance wrap allows unlimited inflation via 256 outputs</h3>
+      <p><strong>Root cause:</strong> Over the 64-bit Goldilocks prime <code>p = 2^64 - 2^32 + 1</code>, each individual output was range-checked in <code>[0, 2^56)</code>, but <code>pkg/stark/shielded.go</code> lacked an aggregate wraparound guard. Choosing 256 outputs summing to <code>ModP + 999000</code> satisfied <code>sum(inputs) == sum(outputs) + fee</code> modulo <code>p</code>, allowing ~184 billion QTP inflation in a single transaction.</p>
+      <p><strong>Fix (<code>v0.23.7</code> / <code>v0.23.8</code>):</strong> Enforced strict aggregate <code>ModP</code> wraparound bounds in both the STARK AIR constraints and transaction validation.</p>
+    </div>
+
+    <div class="advisory">
+      <h3><span class="sev sev-crit">Critical</span> <a href="https://github.com/quantapay/quantapay/security/advisories/GHSA-3wjx-7q6x-h57r" target="_blank" rel="noopener">GHSA-3wjx-7q6x-h57r</a> — Self-signed Mainnet snapshots replace pool state and the active validator roster</h3>
+      <p><strong>Root cause:</strong> Remote snapshot verification checked that <code>tip.ProposerSig</code> matched <code>tip.ProposerPKHash</code> embedded in the same untrusted tip, without anchoring acceptance to an authenticated validator set.</p>
+      <p><strong>Fix (<code>v0.23.7</code> + <code>v0.23.11</code>):</strong> Anchored snapshot acceptance to authenticated validator quorum checks and added pre-bitmap SHA3-256 Merkle chunk verification before allocating snapshot sync bitmaps.</p>
+    </div>
+
+    <div class="advisory">
+      <h3><span class="sev sev-crit">Critical</span> <a href="https://github.com/quantapay/quantapay/security/advisories/GHSA-366f-2wcp-278v" target="_blank" rel="noopener">GHSA-366f-2wcp-278v</a> — Catch-up sync commits non-validator Mainnet blocks without a quorum certificate</h3>
+      <p><strong>Root cause:</strong> Live block ingest verified a stake-weighted ML-DSA-65 <code>QuorumCert</code> via <code>VerifyWeightedQuorumCert</code>, whereas <code>handleRemoteSyncBatch</code> omitted that check — allowing injected blocks from non-validators to persist and block honest blocks at the same height.</p>
+      <p><strong>Fix (<code>v0.23.7</code> + <code>v0.23.10</code>):</strong> Unified quorum verification across live and catch-up sync paths and tightened Mainnet quorum math to strict <code>&gt; 2/3</code> (<code>floor(2S/3) + 1</code>).</p>
+    </div>
+
+    <div class="advisory">
+      <h3><span class="sev sev-high">High</span> <a href="https://github.com/quantapay/quantapay/security/advisories/GHSA-96xr-cr7f-4mj7" target="_blank" rel="noopener">GHSA-96xr-cr7f-4mj7</a> — Nil transaction in peer-supplied <code>ZKBlock</code> panics <code>HeaderDigest</code></h3>
+      <p><strong>Root cause:</strong> A peer-supplied block containing a <code>null</code> entry in its JSON <code>txs</code> array decoded into a <code>nil</code> transaction pointer that <code>HeaderDigest</code> dereferenced before validation, crashing the daemon remotely.</p>
+      <p><strong>Fix (<code>v0.23.7</code> + <code>v0.23.10</code>):</strong> Added pre-hash nil/structural validation on wire input and migrated consensus state hashing to deterministic binary <code>AppStateRoot v2</code>.</p>
+    </div>
+
+    <div class="advisory">
+      <h3><span class="sev sev-med">Medium</span> <a href="https://github.com/quantapay/quantapay/security/advisories/GHSA-w724-mmcx-95fc" target="_blank" rel="noopener">GHSA-w724-mmcx-95fc</a> — QTP swap metadata reaches <code>LOCKED</code> / <code>CLAIMED</code> without escrow</h3>
+      <p><strong>Root cause:</strong> The native swap registry advanced a caller-chosen amount to <code>StatusLocked</code> and <code>StatusClaimed</code> after checking only request fields and caller signature, without an on-chain escrow lock or QTP transfer.</p>
+      <p><strong>Fix (<code>v0.23.7</code> + <code>v0.23.10</code>):</strong> Replaced metadata-driven transitions with Split-Boundary Native L1 Shielded Atomic Swap Escrows (Go SHA-256 / Ed25519 VM + EIP-1167 <code>CREATE2</code> EVM escrows + BTC BIP-199 P2WSH) and Mode C ML-KEM deterministic release recovery.</p>
+    </div>
+
+    <div class="advisory">
+      <h3><span class="sev sev-med">Medium</span> <a href="https://github.com/quantapay/quantapay/security/advisories/GHSA-3wqj-79w3-g7q5" target="_blank" rel="noopener">GHSA-3wqj-79w3-g7q5</a> — Bootstrap deadlock caused by our own <code>v0.23.7</code> hardening</h3>
+      <p><strong>Root cause:</strong> Commit <code>05476ad</code> capped the in-memory block ring at <code>MaxInMemoryBlocks = 512</code> while making <code>handleRemoteSnapshot</code> reject snapshots whenever <code>d.bft.enabled()</code> was false. Fresh nodes without a pre-configured roster hit a self-latching deadlock: <code>no roster -&gt; no snapshot -&gt; no staking state -&gt; no roster</code>.</p>
+      <p><strong>Fix (<code>v0.23.8</code> + <code>v0.23.11</code>):</strong> Fixed epoch-boundary roster-sync bootstrap, widened lookahead-gated BFT proposer/vote/QC handling to 64 rounds without false peer bans, and tracked pipelined <code>MsgZKSyncReq</code> accounting.</p>
+    </div>
+
+    <div class="callout">
+      <strong>Lesson re-learned:</strong> Every time a P2P sync or snapshot security invariant is tightened, test a cold-start node syncing from height <code>#0</code> against a chain well past its ring buffer (our live testnet is past height <code>#135,680</code>).
+    </div>
+
+    <h2 id="stark-v6">2. Moving FRI from Conjectured F<sub>p²</sub> to Proven Johnson-Bound F<sub>p⁴</sub> (STARK v6)</h2>
+    <p>Alongside patching those advisories, we upgraded <code>pkg/stark</code> in <code>v0.23.11-testnet</code> (<code>commit b209237</code>) from conjectured capacity-regime parameters (<code>STARK v4</code>, F<sub>p²</sub>, &rho; = 1/4, 56 queries) to proven Johnson-bound soundness (<code>STARK v6</code>, tag <code>"STK\x06"</code>) while keeping base execution traces in 64-bit Goldilocks F<sub>p</sub>:</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Parameter</th>
+          <th>Previous (STARK v4)</th>
+          <th>Current (STARK v6 · v0.23.11)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Base Trace Field</td>
+          <td>Goldilocks F<sub>p</sub> (<code>p = 2^64 - 2^32 + 1</code>)</td>
+          <td>Goldilocks F<sub>p</sub> (<code>p = 2^64 - 2^32 + 1</code>)</td>
+        </tr>
+        <tr>
+          <td>DEEP-ALI / FRI Field</td>
+          <td>F<sub>p²</sub> = F<sub>p</sub>[u]/(u² - 7) (~128-bit)</td>
+          <td>F<sub>p⁴</sub> = F<sub>p²</sub>[w]/(w² - u) (~256-bit)</td>
+        </tr>
+        <tr>
+          <td>FRI Rate &amp; Queries</td>
+          <td>&rho; = 1/4, 56 queries + 16-bit PoW</td>
+          <td>&rho; = 1/16 (64&times; blowup), 68 queries + 16-bit PoW</td>
+        </tr>
+        <tr>
+          <td>Soundness Bound</td>
+          <td>128-bit conjectured</td>
+          <td><strong>138-bit proven Johnson PQ (146-bit classical)</strong></td>
+        </tr>
+        <tr>
+          <td>1-in/2-out Proof Size</td>
+          <td>~82.6 KB</td>
+          <td>~146.0 KB (<code>BlockAggAIR</code>: ~183 KB / 256 txs)</td>
+        </tr>
+        <tr>
+          <td>Native Go Speed</td>
+          <td>—</td>
+          <td>~289.1 ms prove (~280.9 ms warm) · ~7.5 ms verify (5,588 TPS / 16c)</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2 id="python-verifier">3. Independent Pure-Python Second Implementation</h2>
+    <p>Writing both prover and verifier in the same codebase invites shared-assumption bugs. Every CI push (<code>make audit-verify</code>) cross-checks real Go <code>"STK\x06"</code> proofs (both <code>ShieldedAIR</code> and <code>BlockAggAIR</code>) plus the 21M supply schedule against an independent zero-dependency Python stdlib verifier (<code>audit/verifier_py/verify_stark.py</code>) using Barycentric Lagrange interpolation over F<sub>p⁴</sub>.</p>
+
+    <h2 id="status">4. Current Testnet Status &amp; Disclosure Policy</h2>
+    <ul>
+      <li><strong>Live Testnet Mesh (<code>v0.23.11-testnet</code>):</strong> 4 HotStuff ML-DSA-65 BFT validators (Sweden, Romania, Singapore, plus 1 <code>--tor</code> hidden validator with zero open inbound ports) and 1 web sentry currently running at <strong>~48–108 MiB RSS</strong> per node (<a href="https://explorer.quantapay.org" target="_blank" rel="noopener">explorer.quantapay.org</a>).</li>
+      <li><strong>Bug Bounty &amp; CVD:</strong> Phase 1 ($3,700 paid) is closed as of 2026-12-15. Private disclosures via <a href="https://github.com/quantapay/quantapay/security/advisories/new" target="_blank" rel="noopener">GitHub Private Security Advisories</a> remain open for GHSA credit / Security Hall of Fame recognition until paid Phase 2 opens ahead of Mainnet code freeze.</li>
+      <li><strong>External Validators &amp; Reviewers:</strong> Mainnet remains on hold until independent third-party audits complete and external validators stress-test upgrades, catch-up sync, and <code>--tor</code> peering alongside us. SHA-256 verified setup notes (no <code>curl | bash</code>): <a href="https://github.com/quantapay/quantapay/discussions/2" target="_blank" rel="noopener">GitHub Discussion #2</a>.</li>
+    </ul>
+    <p><em>Public Research Testnet Notice: Testnet QTP has zero monetary value, is not sold, and ledger state may be reset before Mainnet.</em></p>
+  </article>
+</div>
+
+</body>
+</html>

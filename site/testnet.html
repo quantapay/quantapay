@@ -448,7 +448,7 @@ sha256sum pqpayd-local</code></pre>
         </thead>
         <tbody>
           <tr><td><strong>Shielded Pool &amp; Nullifiers</strong></td><td>Double-spending spent nullifiers, uint64 overflow, unanchored Merkle roots</td></tr>
-          <tr><td><strong>Goldilocks STARK v4 / BlockAggAIR / VoteAIR</strong></td><td>Forged or truncated FRI proofs, insufficient query count, quadratic vote constraint bypass</td></tr>
+          <tr><td><strong>Goldilocks STARK v6 / BlockAggAIR / VoteAIR</strong></td><td>Forged or truncated FRI proofs, insufficient query count, quadratic vote constraint bypass</td></tr>
           <tr><td><strong>21M Constitution &amp; Epoch Rewards</strong></td><td>Exceeding 21,000,000 QTP supply cap, epoch payout vs. accrued mismatch, inflation governance proposals</td></tr>
           <tr><td><strong>BFT &amp; P2P Transport Security</strong></td><td>Equivocation double-signing (50% slash), tampered remote snapshots, P2P frame floods / malformed ML-DSA-87 auth</td></tr>
           <tr><td><strong>Web Wallet Isolation</strong></td><td>Bypassing strict <code>Content-Security-Policy</code> headers on <code>wallet.quantapay.org</code></td></tr>
@@ -456,9 +456,12 @@ sha256sum pqpayd-local</code></pre>
       </table>
 
       <div class="card" id="bounty" style="margin-top:18px;border-color:rgba(52,211,153,0.35);">
-        <h3 style="color:var(--emerald);margin-bottom:8px;">Public Research Testnet Bug Bounty ($3,000 Pool · Zero-KYC XMR / USDC)</h3>
+        <h3 style="color:var(--emerald);margin-bottom:8px;">Public Research Testnet Bug Bounty (Phase 1 Closed — $3,700 Paid)</h3>
         <p style="margin:0 0 10px;">
-          Valid, privately reported findings earn zero-KYC payouts in <strong>Monero (<code>XMR</code>)</strong> or <strong><code>USDC</code></strong> upon reproducible confirmation and coordinated fix (plus optional post-Mainnet <code>QTP</code> recognition from the constitutional <strong>10% Founder &amp; Core Dev stream</strong>, 0% pre-mine):
+          <strong>Status (2026-12-15):</strong> Phase 1 is now closed / pool exhausted. The original $3,000 pool was expanded to <strong>$3,700 USD</strong> (zero-KYC <code>XMR</code> / <code>USDC</code>) to reward all qualifying first-reporter findings patched in <code>v0.23.7</code>–<code>v0.23.8-testnet</code>. Read our <a href="/postmortem-phase1.html">Phase 1 Security Postmortem</a>.
+        </p>
+        <p style="margin:0 0 10px;">
+          We continue to welcome responsible private disclosures via GitHub Private Security Advisories for <strong>GHSA credit / Security Hall of Fame recognition</strong>; paid <strong>Phase 2</strong> bounty rounds will be announced separately ahead of Mainnet code freeze. For reference, Phase 1 tiers were:
         </p>
         <ul style="margin:0 0 10px;">
           <li><strong>Critical ($1,500):</strong> <code>pkg/stark</code> soundness break (forged proof / inflation / 21M cap bypass), BFT fork / safety break, or <code>contracts/evm</code> escrow theft / permanent lock.</li>
@@ -466,7 +469,7 @@ sha256sum pqpayd-local</code></pre>
           <li><strong>Medium ($150):</strong> Reproducible sync/snapshot stall, swap state mismatch, or Web Wallet strict CSP bypass.</li>
         </ul>
         <p class="sec-sub" style="margin:0;font-size:13px;">
-          First valid report per root cause wins. Reproduce DoS/consensus attacks locally via <code>go test</code> or <code>pqpay devnet</code> (do not attack live public testnet nodes). Full eligibility &amp; SLA rules: <a href="https://github.com/quantapay/quantapay/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md ↗</a>.
+          Reproduce DoS/consensus attacks locally via <code>go test</code> or <code>pqpay devnet</code> (do not attack live public testnet nodes). Full disclosure policy &amp; SLA rules: <a href="https://github.com/quantapay/quantapay/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md ↗</a>.
         </p>
       </div>
     </div>
@@ -480,13 +483,13 @@ sha256sum pqpayd-local</code></pre>
       </div>
       <div class="report-grid">
         <div class="card">
-          <h3 style="color:var(--rose);">Critical Security Issues ($3,000 Bounty)</h3>
-          <p>Eligible for Bug Bounty payouts (<strong>XMR / USDC</strong>). Never file public issues for consensus, STARK soundness, spend-key, or DoS vulnerabilities.</p>
+          <h3 style="color:var(--rose);">Critical Security Issues (CVD / GHSA)</h3>
+          <p>Phase 1 ($3,700) is closed; private reports earn <strong>GHSA credit / Hall of Fame</strong> ahead of Phase 2. Never file public issues for exploitable bugs.</p>
           <a href="https://github.com/quantapay/quantapay/security/advisories/new" target="_blank" rel="noopener">Private Security Advisory ↗</a>
         </div>
         <div class="card">
           <h3 style="color:var(--cyan);">Bugs &amp; UX Issues</h3>
-          <p>Include release tag (<code>v0.23.9-testnet</code>), OS/browser, reproduction steps, and <code>/api/status</code> height.</p>
+          <p>Include release tag (<code>v0.23.11-testnet</code>), OS/browser, reproduction steps, and <code>/api/status</code> height.</p>
           <a href="https://github.com/quantapay/quantapay/issues" target="_blank" rel="noopener">Open GitHub Issue ↗</a>
         </div>
         <div class="card">

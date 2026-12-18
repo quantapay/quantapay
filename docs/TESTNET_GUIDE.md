@@ -194,13 +194,15 @@ go run ./cmd/pqpay devnet --validators=5 --txs=15
 | Target Area | What to Attempt to Break |
 | :--- | :--- |
 | **Shielded Conservation & Replay** | Double-spending a nullifier, overflowing uint64 amounts, or spending uncommitted notes |
-| **Goldilocks STARK v4 / `BlockAggAIR` / `VoteAIR`** | Submitting forged/truncated FRI proofs, low-query proofs, or out-of-field witnesses |
+| **Goldilocks STARK v6 / `BlockAggAIR` / `VoteAIR`** | Submitting forged/truncated FRI proofs, low-query proofs, or out-of-field witnesses |
 | **Constitutional & Epoch Monetary Locks** | Exceeding `21,000,000 QTP` cap, tampering with validator/founder epoch payout amounts, or passing inflation governance proposals |
 | **BFT Consensus & P2P DoS Guard** | Double-voting (`SlashEquivocation` 50% slash), forged `PQ TLS 1.3` / `ML-DSA-87` handshakes, snapshot corruption, or P2P flood attacks |
 | **Web Wallet CSP & Client Isolation** | Bypassing strict `Content-Security-Policy` headers on `wallet.quantapay.org` or leaking spend keys over RPC |
 
-### Public Research Testnet Bug Bounty ($3,000 Pool)
-Valid, privately disclosed vulnerabilities during the Public Research Testnet earn zero-KYC payouts in **Monero (`XMR`)** or **`USDC`** (plus optional post-Mainnet `QTP` recognition from the constitutional **10% Founder & Core Development stream**, 0% pre-mine):
+### Public Research Testnet Bug Bounty (Phase 1 Closed — $3,700 Paid)
+> **Status (2026-12-15):** Phase 1 is now closed / pool exhausted. The original `$3,000 USD` pool was expanded to **`$3,700 USD`** to reward all qualifying first-reporter findings patched in `v0.23.7-testnet` and `v0.23.8-testnet` (see the [Phase 1 Security Postmortem](POSTMORTEM_PHASE1_STARK_V6.md)). Private disclosures via GitHub Private Security Advisories remain open for **GHSA credit / Security Hall of Fame recognition**; paid Phase 2 bounty rounds will be announced separately ahead of Mainnet code freeze.
+
+For reference, the Phase 1 zero-KYC severity tiers (`XMR` / `USDC`) were:
 
 | Severity | Reward | Qualifying Examples |
 | :--- | :---: | :--- |
@@ -208,7 +210,7 @@ Valid, privately disclosed vulnerabilities during the Public Research Testnet ea
 | **High** | **`$400`** | Reproducible remote crash / DoS, spend-key or stealth/ViewTag privacy leak, slashing bypass |
 | **Medium** | **`$150`** | Reproducible sync/snapshot stall, swap state mismatch, Web Wallet strict CSP bypass |
 
-- **Rules**: First valid report per root cause wins; reproduce DoS/consensus bugs locally via `go test` / `pqpay devnet` (no destructive attacks on live public testnet servers). See full eligibility rules in [SECURITY.md](../SECURITY.md).
+- **Rules**: Reproduce DoS/consensus bugs locally via `go test` / `pqpay devnet` (no destructive attacks on live public testnet servers). See full disclosure policy in [SECURITY.md](../SECURITY.md).
 
 ---
 
