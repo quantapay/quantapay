@@ -1,4 +1,4 @@
-# Six Bugs That Broke Our Pure-Go zk-STARK Testnet — and Moving FRI from $\mathbb{F}_{p^2}$ to Johnson-Bound $\mathbb{F}_{p^4}$
+# Six Bugs That Broke Our Pure-Go zk-STARK Testnet — and Moving FRI from $`\mathbb{F}_{p^2}`$ to Johnson-Bound $`\mathbb{F}_{p^4}`$
 
 *Published: December 2026 · Scope: `v0.23.7-testnet` → `v0.23.11-testnet` (`commit da5d2b6`)*  
 *Web edition: [https://quantapay.org/postmortem-phase1.html](https://quantapay.org/postmortem-phase1.html)*
@@ -7,7 +7,7 @@ When you write a post-quantum shielded Layer-1 from scratch in pure Go 1.27 with
 
 To uncover real bugs before any external third-party audit or Mainnet launch, we ran a self-funded Phase 1 bug bounty on our public research testnet (where testnet `QTP` carries zero monetary value). We originally budgeted \$3,000, expanded it to **\$3,700** to reward all qualifying first-reporter findings fairly, patched all six findings across `v0.23.7-testnet` through `v0.23.11-testnet`, and published every GitHub Security Advisory openly.
 
-This postmortem documents what actually broke, how one of our own hardening fixes briefly introduced a cold-start bootstrap deadlock, and why we used the same cycle to migrate our zk-STARK prover/verifier off conjectured $\mathbb{F}_{p^2}$ FRI bounds onto proven Johnson-bound $\mathbb{F}_{p^4}$ (`STARK v6`).
+This postmortem documents what actually broke, how one of our own hardening fixes briefly introduced a cold-start bootstrap deadlock, and why we used the same cycle to migrate our zk-STARK prover/verifier off conjectured $`\mathbb{F}_{p^2}`$ FRI bounds onto proven Johnson-bound $`\mathbb{F}_{p^4}`$ (`STARK v6`).
 
 ---
 
@@ -16,7 +16,7 @@ This postmortem documents what actually broke, how one of our own hardening fixe
 All six advisories are publicly archived in [GitHub Security Advisories](https://github.com/quantapay/quantapay/security/advisories):
 
 ### 1) [GHSA-8w74-9p2w-735x](https://github.com/quantapay/quantapay/security/advisories/GHSA-8w74-9p2w-735x) (Critical) — Shielded balance wrap allows unlimited inflation via 256 outputs
-- **Root cause:** Over the 64-bit Goldilocks prime $p = 2^{64} - 2^{32} + 1$, each individual shielded output was range-checked in `[0, 2^56)`, but `pkg/stark/shielded.go` had no output-count bound preventing the sum of up to 256 outputs from wrapping modulo `ModP`. Choosing 256 outputs summing to `ModP + 999000` passed individual range checks and satisfied `sum(inputs) == sum(outputs) + fee` in $\mathbb{F}_p$, minting ~184 billion QTP in a single transaction.
+- **Root cause:** Over the 64-bit Goldilocks prime $`p = 2^{64} - 2^{32} + 1`$, each individual shielded output was range-checked in `[0, 2^56)`, but `pkg/stark/shielded.go` had no output-count bound preventing the sum of up to 256 outputs from wrapping modulo `ModP`. Choosing 256 outputs summing to `ModP + 999000` passed individual range checks and satisfied `sum(inputs) == sum(outputs) + fee` in $`\mathbb{F}_p`$, minting ~184 billion QTP in a single transaction.
 - **Fix (`v0.23.7` / `v0.23.8`, commits `05476ad`, `0793e7a`):** Enforced strict aggregate `ModP` wraparound bounds in both the STARK AIR constraints and transaction validation so summed values can never approach `ModP`.
 
 ### 2) [GHSA-3wjx-7q6x-h57r](https://github.com/quantapay/quantapay/security/advisories/GHSA-3wjx-7q6x-h57r) (Critical) — Self-signed Mainnet snapshots replace pool state and the active bonded-validator roster
@@ -43,24 +43,24 @@ All six advisories are publicly archived in [GitHub Security Advisories](https:/
 
 ---
 
-## 2. Moving FRI from Conjectured $\mathbb{F}_{p^2}$ to Proven Johnson-Bound $\mathbb{F}_{p^4}$ (`STARK v6`)
+## 2. Moving FRI from Conjectured $`\mathbb{F}_{p^2}`$ to Proven Johnson-Bound $`\mathbb{F}_{p^4}`$ (`STARK v6`)
 
-Previously (`STARK v4`), our Goldilocks zk-STARK ran DEEP-ALI and FRI over the quadratic extension $\mathbb{F}_{p^2}$ (~128 bits) at FRI rate $\rho = 1/4$ with 56 queries + 16-bit PoW — relying on **conjectured** capacity-regime proximity bounds (`128-bit conjectured`).
+Previously (`STARK v4`), our Goldilocks zk-STARK ran DEEP-ALI and FRI over the quadratic extension $`\mathbb{F}_{p^2}`$ (~128 bits) at FRI rate $`\rho = 1/4`$ with 56 queries + 16-bit PoW — relying on **conjectured** capacity-regime proximity bounds (`128-bit conjectured`).
 
 In `v0.23.11-testnet` (`commit b209237`), we shipped **STARK v6 (`"STK\x06"`)** to move onto proven Johnson-bound soundness without sacrificing base-field NTT trace speed:
 
 | Parameter | Previous (`STARK v4`) | Current (`STARK v6`, `v0.23.11-testnet`) |
 | :--- | :--- | :--- |
-| **Base Trace Field** | Goldilocks $\mathbb{F}_p$ ($p = 2^{64} - 2^{32} + 1$) | Goldilocks $\mathbb{F}_p$ ($p = 2^{64} - 2^{32} + 1$) |
-| **DEEP-ALI / FRI Extension** | $\mathbb{F}_{p^2} = \mathbb{F}_p[u]/(u^2 - 7)$ (~128 bits) | $\mathbb{F}_{p^4} = \mathbb{F}_{p^2}[w]/(w^2 - u)$ (~256 bits) |
-| **FRI Rate & Blowup** | $\rho = 1/4$ | $\rho = 1/16$ (`64×` LDE blowup on degree `< 4N` quotient) |
+| **Base Trace Field** | Goldilocks $`\mathbb{F}_p`$ ($`p = 2^{64} - 2^{32} + 1`$) | Goldilocks $`\mathbb{F}_p`$ ($`p = 2^{64} - 2^{32} + 1`$) |
+| **DEEP-ALI / FRI Extension** | $`\mathbb{F}_{p^2} = \mathbb{F}_p[u]/(u^2 - 7)`$ (~128 bits) | $`\mathbb{F}_{p^4} = \mathbb{F}_{p^2}[w]/(w^2 - u)`$ (~256 bits) |
+| **FRI Rate & Blowup** | $`\rho = 1/4`$ | $`\rho = 1/16`$ (`64×` LDE blowup on degree `< 4N` quotient) |
 | **Queries + Grinding** | `56` queries + `16`-bit PoW | `68` deduplicated queries + `16`-bit SHA3-256 PoW |
 | **Soundness Regime** | 128-bit conjectured | **138-bit proven Johnson PQ (146-bit classical)** |
 | **1-in/2-out Proof Size** | ~82.6 KB | `~146.0 KB` (`BlockAggAIR`: `~183 KB` for 256 txs) |
 | **Native Prove / Verify** | — | `~289.1 ms` prove (`~280.9 ms` warm) / `~7.5 ms` verify (`5,588 TPS` on 16 cores; `BlockAggAIR` `~16.9 ms`) |
 
 ### Independent Second-Implementation Verification
-Writing both prover and verifier in the same language makes shared-assumption bugs easy to miss. On every CI push (`make audit-verify`), our zero-dependency pure-Python stdlib verifier ([`audit/verifier_py/verify_stark.py`](../audit/verifier_py/verify_stark.py)) independently verifies real Go `"STK\x06"` proofs (both `ShieldedAIR` and `BlockAggAIR`) via Barycentric Lagrange interpolation over $\mathbb{F}_{p^4}$, alongside the 21M supply schedule.
+Writing both prover and verifier in the same language makes shared-assumption bugs easy to miss. On every CI push (`make audit-verify`), our zero-dependency pure-Python stdlib verifier ([`audit/verifier_py/verify_stark.py`](../audit/verifier_py/verify_stark.py)) independently verifies real Go `"STK\x06"` proofs (both `ShieldedAIR` and `BlockAggAIR`) via Barycentric Lagrange interpolation over $`\mathbb{F}_{p^4}`$, alongside the 21M supply schedule.
 
 ---
 

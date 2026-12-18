@@ -13,7 +13,7 @@ QuantaPay (`QTP`) is an open-source, post-quantum, 100% shielded digital cash pr
 ## Core Architecture (4 Pillars)
 
 1. **138-Bit Proven Johnson-Bound Goldilocks zk-STARK v6 (`pkg/stark`)**
-   - Base execution traces stay in the 64-bit Goldilocks prime field ($\mathbb{F}_p$, $p = 2^{64} - 2^{32} + 1$), while DEEP-ALI and FRI run over the subfield-compatible quartic extension tower $\mathbb{F}_{p^4} = \mathbb{F}_{p^2}[w]/(w^2 - u)$ (~256 bits).
+   - Base execution traces stay in the 64-bit Goldilocks prime field ($`\mathbb{F}_p`$, $`p = 2^{64} - 2^{32} + 1`$), while DEEP-ALI and FRI run over the subfield-compatible quartic extension tower $`\mathbb{F}_{p^4} = \mathbb{F}_{p^2}[w]/(w^2 - u)`$ (~256 bits).
    - FRI rate $\rho = 1/16$ (`64×` blowup), `68` deduplicated queries + `16`-bit SHA3-256 PoW = **138-bit proven Johnson-bound post-quantum soundness (146-bit classical)**, with zero trusted setup.
    - Measured native Go (`1-in/2-out` `ShieldedAIR`, `"STK\x06"`): `~146.0 KB` proof, `~289.1 ms` avg prove (`~280.9 ms` warm), `~7.5 ms` single-thread verify, `~5,588 TPS` parallel 16-core verify. `BlockAggAIR` verifies 256 shielded txs in `~16.9 ms` (`~183 KB`).
    - Independently cross-verified on every CI push by a zero-dependency pure-Python stdlib verifier (`audit/verifier_py/verify_stark.py`, `make audit-verify`).
@@ -139,8 +139,8 @@ These modules live in the same repository for end-to-end integration testing and
 
 | Path | Responsibility |
 | :--- | :--- |
-| `pkg/stark` | Pure-Go Goldilocks $\mathbb{F}_p$/$\mathbb{F}_{p^4}$ DEEP-ALI + FRI zk-STARK v6 engine (`air_v6.go`, `fri_v6.go`, `field_ext4.go`), Poseidon-Goldilocks, Shielded Tx AIR, Block Aggregator, Quadratic Vote AIR, binary codec |
-| `audit/verifier_py/` | Independent zero-dependency Python stdlib STARK v4/v5/v6 (Barycentric Lagrange over $\mathbb{F}_{p^4}$) & 21M supply verifier (`make audit-verify`) |
+| `pkg/stark` | Pure-Go Goldilocks $`\mathbb{F}_p`$/$`\mathbb{F}_{p^4}`$ DEEP-ALI + FRI zk-STARK v6 engine (`air_v6.go`, `fri_v6.go`, `field_ext4.go`), Poseidon-Goldilocks, Shielded Tx AIR, Block Aggregator, Quadratic Vote AIR, binary codec |
+| `audit/verifier_py/` | Independent zero-dependency Python stdlib STARK v4/v5/v6 (Barycentric Lagrange over $`\mathbb{F}_{p^4}`$) & 21M supply verifier (`make audit-verify`) |
 | `pkg/pqcrypto` | NIST ML-DSA-87/65, ML-KEM-1024 + AES-256-GCM stealth notes, ViewTag fast-reject, SHA3-256 |
 | `pkg/zkpool` | Full zero-knowledge shielded pool, replicable `ZKBlock`s, historical Merkle snapshots, verified snapshot fast-sync, deterministic binary `AppStateRoot v2` |
 | `pkg/merkle` | Depth-32 SHA3-256 commitment tree with stateless inclusion proofs |
