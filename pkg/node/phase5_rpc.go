@@ -32,6 +32,9 @@ func (d *Daemon) handleListVaults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleCreateVault(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "vault") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
@@ -55,6 +58,9 @@ func (d *Daemon) handleCreateVault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleApproveVaultRecovery(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "vault") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
@@ -78,6 +84,9 @@ func (d *Daemon) handleApproveVaultRecovery(w http.ResponseWriter, r *http.Reque
 }
 
 func (d *Daemon) handleCancelVaultRecovery(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "vault") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
@@ -101,6 +110,9 @@ func (d *Daemon) handleCancelVaultRecovery(w http.ResponseWriter, r *http.Reques
 }
 
 func (d *Daemon) handleExecuteVaultRecovery(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "vault") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return

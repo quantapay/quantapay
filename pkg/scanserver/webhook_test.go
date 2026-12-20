@@ -140,6 +140,7 @@ func TestScanServerStripeCompatibleHMACWebhookDeliveryRetryAndSecurity(t *testin
 		WebhookURL:          merchantHook.URL,
 		WebhookSecret:       secret,
 		WebhookRetryBase:    25 * time.Millisecond,
+		AllowPrivateWebhook: true,
 	})
 	if err != nil {
 		t.Fatalf("start scan server: %v", err)
@@ -178,4 +179,23 @@ func TestScanServerStripeCompatibleHMACWebhookDeliveryRetryAndSecurity(t *testin
 	}
 	t.Logf("Phase 10.5C Stripe-compatible HMAC-SHA3-256 webhook verified: id=%s order=%s amount=%s refund_ptr=%s... retries=%d",
 		ev.ID, ev.OrderRef, ev.ValueQTP, ev.RefundPointer[:14], attempts.Load()-1)
+}
+
+func TestScanServerWebhookSSRFProtection(t *testing.T) {
+	for _, bad := range []string{
+		"http://127.0.0.1:9999/hook",
+		"http://[::1]:9999/hook",
+		"http://[::ffff:127.0.0.1]:9999/hook",
+		"http://[::ffff:169.254.169.254]/latest/meta-data/",
+		"http://localhost:8080/hook",
+		"http://10.0.0.1/hook",
+		"http://192.168.1.5/hook",
+	} {
+		if err := validateWebhookURL(bad, false); err == nil {
+			t.Fatalf("SECURITY FAILURE: expected validateWebhookURL(%q, false) to block SSRF", bad)
+		}
+	}
+	if err := validateWebhookURL("https://merchant.example.com/webhook", false); err != nil {
+		t.Fatalf("expected public HTTPS webhook URL to be accepted, got %v", err)
+	}
 }

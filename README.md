@@ -12,9 +12,9 @@ QuantaPay (`QTP`) is an open-source, post-quantum, 100% shielded digital cash pr
 
 ## Core Architecture (4 Pillars)
 
-1. **138-Bit Proven Johnson-Bound Goldilocks zk-STARK v6 (`pkg/stark`)**
+1. **Johnson-Bound Goldilocks zk-STARK v6 (`pkg/stark`)**
    - Base execution traces stay in the 64-bit Goldilocks prime field ($`\mathbb{F}_p`$, $`p = 2^{64} - 2^{32} + 1`$), while DEEP-ALI and FRI run over the subfield-compatible quartic extension tower $`\mathbb{F}_{p^4} = \mathbb{F}_{p^2}[w]/(w^2 - u)`$ (~256 bits).
-   - FRI rate $\rho = 1/16$ (`64×` blowup), `68` deduplicated queries + `16`-bit SHA3-256 PoW = **138-bit proven Johnson-bound post-quantum soundness (146-bit classical)**, with zero trusted setup.
+   - FRI rate $\rho = 1/16$ (`64×` blowup), `68` deduplicated queries + `16`-bit SHA3-256 PoW = **~146-bit proven classical Johnson-bound soundness** (~73-bit unconditional QROM Grover query-grinding, 128-bit Grover preimage / 85.3-bit BHT quantum collision on SHA3-256, >160-bit DEEP-ALI / commit-phase soundness), with zero trusted setup.
    - Measured native Go (`1-in/2-out` `ShieldedAIR`, `"STK\x06"`): `~146.0 KB` proof, `~289.1 ms` avg prove (`~280.9 ms` warm), `~7.5 ms` single-thread verify, `~5,588 TPS` parallel 16-core verify. `BlockAggAIR` verifies 256 shielded txs in `~16.9 ms` (`~183 KB`).
    - Independently cross-verified on every CI push by a zero-dependency pure-Python stdlib verifier (`audit/verifier_py/verify_stark.py`, `make audit-verify`).
 

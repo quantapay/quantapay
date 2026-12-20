@@ -69,7 +69,7 @@ const state = {
   consolidateRunning: false,
   consolidateCancel: false,
   consolidatePromise: null,
-  autoConsolidateEnabled: localStorage.getItem('quantapay_auto_consolidate_v1') !== 'off',
+  autoConsolidateEnabled: localStorage.getItem('quantapay_auto_consolidate_v1') === 'on',
   autoConsolidateTimer: null,
   autoConsolidateDoneTxs: 0,
   sseSource: null,
@@ -253,8 +253,14 @@ async function decryptVaultPayload(vaultObj, passphrase) {
   return parsed.seed_hex;
 }
 
-// ---------- Go-WASM Boot (+ Parallel Multi-Core Web Worker Pool for 4-6x Faster Proving) ----------
-const WASM_POOL_MAX = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1 || 2));
+// ---------- Go-WASM Boot (+ Parallel Multi-Core Web Worker Pool for Desktop; 1-Worker Cap on Mobile/Low-RAM) ----------
+const IS_MOBILE_OR_CONSTRAINED = (typeof navigator !== 'undefined') && (
+  /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent || '') ||
+  (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4)
+);
+const WASM_POOL_MAX = IS_MOBILE_OR_CONSTRAINED
+  ? 1
+  : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1 || 2));
 const WASM_HEAVY_PROVE_FNS = new Set(['buildAndProvePayment']);
 const WASM_WORKER_MAX_HEAVY_CALLS = 1;
 const WASM_WORKER_MAX_TOTAL_CALLS = 150;
@@ -4364,8 +4370,9 @@ async function doVerifyPaymentProof() {
 
     // 2. Live on-chain confirmation check via RPC POST /api/proof/verify
     let chainStatus = 'Offline WASM Verified (RPC check skipped)';
+    let recipientVerified = Boolean(expectedAddr);
+    let recipientWarning = '';
     try {
-      const base = state.rpcUrl.replace(/\/+$/, '');
       const resp = await rpcFetch(`/api/proof/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4376,6 +4383,8 @@ async function doVerifyPaymentProof() {
         if (!chainData.valid) {
           throw new Error(chainData.error || 'On-chain proof verification rejected');
         }
+        recipientVerified = Boolean(chainData.recipient_verified);
+        if (chainData.warning) recipientWarning = chainData.warning;
         if (chainData.confirmed_on_chain) {
           chainStatus = `✓ CONFIRMED ON-CHAIN (Block #${chainData.block_height}, Leaf #${chainData.leaf_index})`;
         } else {
@@ -4386,16 +4395,24 @@ async function doVerifyPaymentProof() {
       if (rpcErr.message && rpcErr.message.includes('rejected')) throw rpcErr;
       chainStatus = `✓ Local WASM Poseidon Opening Verified (RPC unreachable: ${rpcErr.message})`;
     }
+    if (!recipientVerified && !recipientWarning) {
+      recipientWarning = 'No Expected Recipient Address supplied — verify the OwnerPK matches your wallet address to prevent recipient-substitution spoofing.';
+    }
 
+    const warnHtml = recipientWarning
+      ? `<div style="margin-top:8px; padding:7px 10px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); color:var(--amber); font-size:12px;">⚠ ${escapeHtml(recipientWarning)}</div>`
+      : '';
     resEl.innerHTML = `
       <strong>Payment Proof Cryptographically Verified!</strong><br/>
       <span class="mono" style="font-size:12.5px;">
         Status: <strong>${escapeHtml(chainStatus)}</strong><br/>
+        Recipient Binding: <strong style="color:${recipientVerified ? 'var(--emerald)' : 'var(--amber)'};">${recipientVerified ? '✓ VERIFIED AGAINST EXPECTED ADDRESS' : 'NOT VERIFIED'}</strong><br/>
         Proven Amount: <strong style="color:var(--emerald);">${escapeHtml(localRes.value_qtp)}</strong><br/>
         Memo: ${escapeHtml(localRes.memo || '—')}<br/>
         Recipient OwnerPK: ${escapeHtml(localRes.recipient_owner_pk.slice(0, 24))}…<br/>
         Poseidon Commitment: ${escapeHtml(localRes.commitment.slice(0, 24))}…
       </span>
+      ${warnHtml}
     `;
     resEl.classList.remove('hidden');
   } catch (e) {
@@ -4647,6 +4664,52 @@ function copyAllPaymentProofs() {
 }
 
 async function fetchConsistentMerklePaths(base, notes) {
+  const realLeaves = notes.map(n => Number(n.leaf_index));
+  const maxReal = realLeaves.reduce((m, v) => Math.max(m, v), 0);
+  const upperBound = Math.max(Number(state.scannedUntil || 0), maxReal + 1);
+  const targetBatch = IS_MOBILE_OR_CONSTRAINED ? 8 : 16;
+  const batchSet = new Set(realLeaves);
+  if (upperBound > batchSet.size) {
+    const randBuf = new Uint32Array(targetBatch * 4);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(randBuf);
+    } else {
+      for (let i = 0; i < randBuf.length; i++) randBuf[i] = Math.floor(Math.random() * 0xffffffff);
+    }
+    let ri = 0;
+    while (batchSet.size < Math.min(targetBatch, upperBound) && ri < randBuf.length) {
+      batchSet.add(randBuf[ri++] % upperBound);
+    }
+  }
+  const leavesParam = Array.from(batchSet).sort((a, b) => a - b).join(',');
+
+  // Preferred atomic decoy-batched endpoint (/api/merkle/paths): single state_root & hides real spent leaf.
+  try {
+    const batchResp = await rpcFetch(`/api/merkle/paths?leaves=${encodeURIComponent(leavesParam)}`);
+    if (batchResp.ok) {
+      const batchData = await batchResp.json();
+      const anchorRoot = batchData?.state_root || '';
+      const pathsMap = batchData?.paths || {};
+      if (anchorRoot && notes.every(n => Boolean(pathsMap[String(n.leaf_index)]))) {
+        return {
+          anchorRoot,
+          lightInputs: notes.map(n => ({
+            leaf_index: n.leaf_index,
+            commitment: n.commitment,
+            value_atomic: n.value_atomic,
+            blinding_hex: n.blinding_hex,
+            path: pathsMap[String(n.leaf_index)],
+          })),
+        };
+      }
+    } else if (batchResp.status !== 404) {
+      throw new Error(`RPC /api/merkle/paths returned HTTP ${batchResp.status}`);
+    }
+  } catch (e) {
+    if (e && e.message && e.message.startsWith('RPC /api/merkle/paths')) throw e;
+    // Fall back to legacy single-leaf endpoint if node doesn't support /api/merkle/paths yet.
+  }
+
   for (let attempt = 0; attempt < 3; attempt++) {
     const results = await Promise.all(notes.map(async (n) => {
       const resp = await rpcFetch(`/api/merkle/path?leaf=${n.leaf_index}`);

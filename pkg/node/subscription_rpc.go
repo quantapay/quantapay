@@ -127,6 +127,9 @@ func (d *Daemon) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 }
 
 func (d *Daemon) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "subscription") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
@@ -174,6 +177,9 @@ func (d *Daemon) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 }
 
 func (d *Daemon) handlePullSubscription(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "subscription") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
@@ -222,6 +228,9 @@ func (d *Daemon) handlePullSubscription(w http.ResponseWriter, r *http.Request) 
 }
 
 func (d *Daemon) handleTopUpSubscription(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "subscription") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
@@ -269,6 +278,9 @@ func (d *Daemon) handleTopUpSubscription(w http.ResponseWriter, r *http.Request)
 }
 
 func (d *Daemon) handleCancelSubscription(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "subscription") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return

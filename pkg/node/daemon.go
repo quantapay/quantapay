@@ -93,6 +93,7 @@ type Daemon struct {
 	net        *p2p.Node
 	httpSrv    *http.Server
 	bft        *bftState
+	mvmSchedule zkpool.MVMSchedule
 
 	mu                   sync.Mutex
 	syncMu               sync.Mutex
@@ -274,6 +275,7 @@ func Start(cfg Config) (*Daemon, error) {
 	govCfg.MinQuorumWeight = 1
 	govCfg.VotingPeriodBlocks = 6
 	gov := governance.NewEngine(govCfg, host, []pqcrypto.Hash{id.SpendPKHash})
+	gov.SetStrictSTARKV6(pool.StrictChainID())
 
 	if len(cfg.Validators) == 0 && !cfg.Validator {
 		if defaults := zkpool.DefaultTrustedValidatorsForChain(cfg.ChainID); len(defaults) > 0 {
@@ -381,6 +383,7 @@ func Start(cfg Config) (*Daemon, error) {
 					if newHost, herr := pqruntime.NewHost(pqruntime.DefaultConstitution(cfg.TimelockBlks), mr); herr == nil {
 						host = newHost
 						gov = governance.NewEngine(govCfg, host, []pqcrypto.Hash{id.SpendPKHash})
+						gov.SetStrictSTARKV6(pool.StrictChainID())
 						pool.SetPolicy(mr.Policy)
 					}
 				}
@@ -525,6 +528,7 @@ func Start(cfg Config) (*Daemon, error) {
 		events:         newEventHub(),
 		feeMarket:      newFeeMarketState(oracleEng.AutoBaseFeeAtomic(host.ActiveRuntime().MinTxFee), cfg.MaxBlockTxs),
 		bft:            bft,
+		mvmSchedule:    zkpool.MVMScheduleForChain(cfg.ChainID),
 		mempool:        make(map[pqcrypto.Hash]*zkpool.ZKTransaction),
 		stateOpPool:    make(map[pqcrypto.Hash]zkpool.StateOp),
 		recentTxs:      make(map[pqcrypto.Hash]*zkpool.ZKTransaction),

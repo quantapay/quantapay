@@ -3,6 +3,7 @@ package node
 import (
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -137,6 +138,64 @@ func (d *Daemon) handleMerklePath(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// MaxMerklePathBatch caps unique leaf indices requested via /api/merkle/paths (decoy-batched privacy).
+const MaxMerklePathBatch = 32
+
+// handleMerklePaths serves up to MaxMerklePathBatch 32-level Poseidon Merkle paths atomically
+// against a single state_root so light wallets can blend real spent leaves with historical decoys.
+func (d *Daemon) handleMerklePaths(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("leaves"))
+	if raw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "leaves query parameter required (comma-separated)"})
+		return
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[uint64]struct{}, len(parts))
+	leafIdxs := make([]uint64, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		idx, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid leaf index: " + part})
+			return
+		}
+		if _, dup := seen[idx]; dup {
+			continue
+		}
+		seen[idx] = struct{}{}
+		leafIdxs = append(leafIdxs, idx)
+		if len(leafIdxs) > MaxMerklePathBatch {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("batch exceeds MaxMerklePathBatch (%d)", MaxMerklePathBatch)})
+			return
+		}
+	}
+	if len(leafIdxs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least one valid leaf index required"})
+		return
+	}
+	root, pathsByLeaf, err := d.pool.PathBatchForLeaves(leafIdxs)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	paths := make(map[string]*stark.PoseidonMerklePath, len(pathsByLeaf))
+	for idx, path := range pathsByLeaf {
+		paths[strconv.FormatUint(idx, 10)] = path
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"height":     d.pool.Height(),
+		"state_root": root.Hex(),
+		"paths":      paths,
+	})
+}
+
 // handleVerifyPaymentProof cryptographically verifies a selective-disclosure "qtppayproof1..."
 // receipt against both Poseidon commitment math AND live confirmed on-chain state.
 func (d *Daemon) handleVerifyPaymentProof(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +207,7 @@ func (d *Daemon) handleVerifyPaymentProof(w http.ResponseWriter, r *http.Request
 	var req struct {
 		PaymentProof    string `json:"payment_proof"`
 		ExpectedAddress string `json:"expected_address,omitempty"`
+		Strict          bool   `json:"strict,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
@@ -171,14 +231,28 @@ func (d *Daemon) handleVerifyPaymentProof(w http.ResponseWriter, r *http.Request
 			})
 			return
 		}
+	} else if req.Strict {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"valid":              false,
+			"recipient_verified": false,
+			"error":              "expected_address is required when strict=true",
+		})
+		return
 	}
 
 	onChain, confirmed := d.pool.FindOutputByCommitment(pp.Commitment)
-	if err := zkpool.VerifyPaymentProof(pp, onChain, expectedAddr); err != nil {
+	var verifyErr error
+	if req.Strict {
+		verifyErr = zkpool.VerifyPaymentProofStrict(pp, onChain, expectedAddr)
+	} else {
+		verifyErr = zkpool.VerifyPaymentProof(pp, onChain, expectedAddr)
+	}
+	if verifyErr != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"valid":              false,
 			"confirmed_on_chain": confirmed,
-			"error":              err.Error(),
+			"recipient_verified": expectedAddr != nil,
+			"error":              verifyErr.Error(),
 		})
 		return
 	}
@@ -186,12 +260,16 @@ func (d *Daemon) handleVerifyPaymentProof(w http.ResponseWriter, r *http.Request
 	resp := map[string]any{
 		"valid":              true,
 		"confirmed_on_chain": confirmed,
+		"recipient_verified": expectedAddr != nil,
 		"commitment":         pp.Commitment.Hex(),
 		"recipient_owner_pk": pp.RecipientOwnerPK.Hex(),
 		"value_atomic":       pp.Value,
 		"value_qtp":          monetary.FormatQTP(pp.Value),
 		"memo":               pp.Memo,
 		"note_digest":        pqcrypto.Hash(pp.NoteDigest).Hex(),
+	}
+	if expectedAddr == nil {
+		resp["warning"] = "No expected_address supplied — recipient identity was NOT verified against your wallet address."
 	}
 	if confirmed && onChain != nil {
 		resp["block_height"] = onChain.BlockHeight

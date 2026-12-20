@@ -143,12 +143,20 @@ func DefaultConfig() Config {
 
 // Engine coordinates bicameral governance proposals and forkless runtime activation.
 type Engine struct {
-	mu        sync.RWMutex
-	cfg       Config
-	host      *runtime.Host
-	citizens  map[pqcrypto.Hash]struct{} // Registered 1-person-1-vote ML-DSA-87 Citizen seats
-	proposals map[uint64]*Proposal
-	nextID    uint64
+	mu            sync.RWMutex
+	cfg           Config
+	host          *runtime.Host
+	citizens      map[pqcrypto.Hash]struct{} // Registered 1-person-1-vote ML-DSA-87 Citizen seats
+	proposals     map[uint64]*Proposal
+	nextID        uint64
+	strictSTARKV6 bool
+}
+
+// SetStrictSTARKV6 enforces STARK v6 ("STK\x06") magic prefix validation on CastZKVote ballots.
+func (e *Engine) SetStrictSTARKV6(strict bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.strictSTARKV6 = strict
 }
 
 // NewEngine creates a bicameral governance engine wired to runtime.Host.
@@ -210,7 +218,18 @@ func (e *Engine) CastZKVote(ballot *stark.VoteProof, currentHeight uint64) error
 		return errors.New("nil ZK ballot")
 	}
 	e.mu.RLock()
+	strictV6 := e.strictSTARKV6
 	p, ok := e.proposals[ballot.Public.ProposalID]
+	if !ok {
+		e.mu.RUnlock()
+		return fmt.Errorf("unknown proposal %d", ballot.Public.ProposalID)
+	}
+	e.mu.RUnlock()
+	if strictV6 && (len(ballot.ProofBytes) < 4 || string(ballot.ProofBytes[:4]) != "STK\x06") {
+		return errors.New("strict network requires Johnson-hardened STARK v6 (STK\\x06) vote proof")
+	}
+	e.mu.RLock()
+	p, ok = e.proposals[ballot.Public.ProposalID]
 	if !ok {
 		e.mu.RUnlock()
 		return fmt.Errorf("unknown proposal %d", ballot.Public.ProposalID)

@@ -28,7 +28,7 @@ const (
 	DefaultMinStakeQTP          uint64 = 100       // 100 QTP minimum testnet validator bond
 	MainnetBootstrapMinStakeQTP uint64 = 250       // 250 QTP Day-0 mainnet minimum validator bond (attainable on Day 1 under 0% pre-mine)
 	MainnetMinStakeQTP          uint64 = 10_000    // 10,000 QTP permanent Day-90+ anti-Sybil mainnet validator bond ceiling
-	MainnetMinStakeRampBlocks   uint64 = 2_592_000 // 90-day linear ramp at 3s blocks (90 * 28,800) tracking circulating supply growth
+	MainnetMinStakeRampBlocks   uint64 = 10_368_000 // 360-day linear ramp at 3s blocks (360 * 28,800) tracking circulating supply growth for 15-64 validators
 	DefaultMinDelegationQTP     uint64 = 10        // 10 QTP minimum delegation so everyday holders can stake under a validator
 	DefaultCommissionBps        uint16 = 500       // 5.00% default validator commission on delegated block rewards
 	MaxCommissionBps            uint16 = 5000      // 50.00% hard cap on validator commission
@@ -38,7 +38,7 @@ const (
 	MainnetUnbondBlocks         uint64 = 403_200   // 14-day unbonding cooldown at 3s blocks (Long-Range Attack weak-subjectivity defense)
 	DefaultMaxActivations             int    = 2         // Rate-limited validator entry per epoch (anti-flash-Sybil)
 	MainnetMaxActivations             int    = 1         // Mainnet churn cap: 1 new validator activation per epoch
-	MainnetBootstrapGuardBlks         uint64 = 7200      // 6h mainnet bootstrap guard (~7,200 blks @ 3s, past ~6,675-blk 4-val 250 QTP auto-bond crossover)
+	MainnetBootstrapGuardBlks         uint64 = 57_600    // 48h mainnet bootstrap guard (57,600 blks @ 3s; exact multiple of 200/600 epochs, spans up to 30 Genesis vals hitting 250 QTP auto-bond)
 	DefaultMaxDelegationMultiplier    uint64 = 20        // Hard ceiling: delegated stake <= 20x validator self-bond
 	DefaultSaturationCapBps           uint16 = 1500      // Cardano-style 15.00% single-validator BFT voting & reward saturation cap
 	DefaultMinValidatorsForSaturation int    = 8         // Saturation activates once >= 8 active validators exist (8 * 15% = 120% > 100%)

@@ -232,6 +232,12 @@ func AttachBlockAggProof(b *ZKBlock) error {
 // VerifyBlockAggProof cryptographically verifies a block's WitnessRoot (when raw witnesses are
 // present) and 128-bit Goldilocks BlockAggProof (when present).
 func VerifyBlockAggProof(b *ZKBlock) error {
+	return VerifyBlockAggProofStrict(b, false)
+}
+
+// VerifyBlockAggProofStrict verifies a block's WitnessRoot and BlockAggProof, additionally
+// requiring the Johnson-hardened STARK v6 ("STK\x06") format when strict is true (Mainnet).
+func VerifyBlockAggProofStrict(b *ZKBlock, strict bool) error {
 	if b == nil || len(b.Txs) == 0 {
 		if !b.WitnessRoot.IsZero() || len(b.BlockAggProof) > 0 {
 			return errors.New("empty block must not carry WitnessRoot or BlockAggProof")
@@ -251,6 +257,9 @@ func VerifyBlockAggProof(b *ZKBlock) error {
 		}
 		// Legacy v0.13 block without BlockAggProof: permitted when all raw per-tx STARK proofs are present.
 		return nil
+	}
+	if strict && (len(b.BlockAggProof) < 4 || string(b.BlockAggProof[:4]) != "STK\x06") {
+		return errors.New("strict network requires Johnson-hardened STARK v6 (STK\\x06) BlockAggProof")
 	}
 	if b.WitnessRoot.IsZero() {
 		return errors.New("BlockAggProof present without WitnessRoot")
@@ -300,6 +309,8 @@ func (p *ZKPool) filterValidCandidatesLocked(candidates []*ZKTransaction) ([]*ZK
 	// in priority order BEFORE spending CPU on any STARK verifications.
 	pre := make([]*ZKTransaction, 0, len(candidates))
 	seenNF := make(map[stark.Digest]struct{}, len(candidates)*2)
+	maxBytes := p.maxBlockBytesLocked()
+	estBytes := 0
 	for _, tx := range candidates {
 		if tx == nil {
 			continue
@@ -317,6 +328,10 @@ func (p *ZKPool) filterValidCandidatesLocked(candidates []*ZKTransaction) ([]*ZK
 		if conflict {
 			continue
 		}
+		txBytes := EstimateTxWireBytes(tx)
+		if len(pre) > 0 && estBytes+txBytes > maxBytes {
+			break
+		}
 		for _, nf := range tx.Nullifiers {
 			seenNF[nf] = struct{}{}
 		}
@@ -324,6 +339,7 @@ func (p *ZKPool) filterValidCandidatesLocked(candidates []*ZKTransaction) ([]*ZK
 			break
 		}
 		pre = append(pre, tx)
+		estBytes += txBytes
 	}
 	if len(pre) == 0 {
 		return nil, 0

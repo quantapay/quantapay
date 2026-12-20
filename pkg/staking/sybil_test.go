@@ -188,11 +188,14 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 	if got := pol.EffectiveMinStakeAtomic(0); got != 250*monetary.AtomicUnitsPerCoin {
 		t.Fatalf("Day-0 EffectiveMinStakeAtomic = %d, want 250 QTP", got)
 	}
-	if got := pol.EffectiveMinStakeAtomic(864_000); got != 3_500*monetary.AtomicUnitsPerCoin {
-		t.Fatalf("Day-30 EffectiveMinStakeAtomic = %d, want 3500 QTP", got)
+	if got := pol.EffectiveMinStakeAtomic(864_000); got != 106_250_000_000 {
+		t.Fatalf("Day-30 EffectiveMinStakeAtomic = %d, want 1062.5 QTP (106250000000)", got)
+	}
+	if got := pol.EffectiveMinStakeAtomic(2_592_000); got != 268_750_000_000 {
+		t.Fatalf("Day-90 EffectiveMinStakeAtomic = %d, want 2687.5 QTP (268750000000)", got)
 	}
 	if got := pol.EffectiveMinStakeAtomic(MainnetMinStakeRampBlocks); got != 10_000*monetary.AtomicUnitsPerCoin {
-		t.Fatalf("Day-90 EffectiveMinStakeAtomic = %d, want 10000 QTP", got)
+		t.Fatalf("Day-360 EffectiveMinStakeAtomic = %d, want 10000 QTP", got)
 	}
 	// Overflow-safety check at huge height.
 	if got := pol.EffectiveMinStakeAtomic(^uint64(0)); got != 10_000*monetary.AtomicUnitsPerCoin {
@@ -212,8 +215,8 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 	if wMap := reg.ActiveWeights(); wMap[genVID] != 1 {
 		t.Fatalf("expected unit bootstrap BFT weight 1 for 0-stake genesis validator, got %d", wMap[genVID])
 	}
-	if pol.BootstrapGuardBlocks < 7200 {
-		t.Fatalf("expected MainnetBootstrapGuardBlks >= 7200 to span Block ~6675 crossover, got %d", pol.BootstrapGuardBlocks)
+	if pol.BootstrapGuardBlocks != 57_600 {
+		t.Fatalf("expected MainnetBootstrapGuardBlks == 57600 (48h) for 15-30 Genesis validators, got %d", pol.BootstrapGuardBlocks)
 	}
 	auto1, liq1 := reg.AccrueGenesisAutoBond(genVID, 100*monetary.AtomicUnitsPerCoin)
 	if auto1 != 75*monetary.AtomicUnitsPerCoin || liq1 != 25*monetary.AtomicUnitsPerCoin {
@@ -302,7 +305,7 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 		t.Fatal("expected 200 QTP bond to be rejected below Day-0 250 QTP floor")
 	}
 
-	// 2. 300 QTP bond at Day 90 (h=2,592,000) MUST BE REJECTED (below 10,000 QTP ceiling).
+	// 2. 300 QTP bond at Day 360 (h=10,368,000) MUST BE REJECTED (below 10,000 QTP ceiling).
 	okBond, err := zkpool.CreateStakingBondTx(w, pool, valID, 300*monetary.AtomicUnitsPerCoin, 10_000)
 	if err != nil {
 		t.Fatalf("create 300 QTP bond: %v", err)
@@ -310,7 +313,7 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 	okReq, _ := SignRegister(candID, "day0-val", "", "", 300*monetary.AtomicUnitsPerCoin)
 	okReq.BondTx = okBond
 	if _, err := reg.RegisterWithPool(okReq, MainnetMinStakeRampBlocks, pool); err == nil {
-		t.Fatal("expected 300 QTP bond to be rejected at Day-90 10,000 QTP ceiling")
+		t.Fatal("expected 300 QTP bond to be rejected at Day-360 10,000 QTP ceiling")
 	}
 
 	// 3. Same 300 QTP bond at Day 0 (h=100) MUST SUCCEED cleanly!
@@ -320,5 +323,68 @@ func TestMainnetProgressiveMinStakeRampAndGenesisWeight(t *testing.T) {
 	}
 	if !rec.BondVerified || rec.StakeAtomic != 300*monetary.AtomicUnitsPerCoin {
 		t.Fatalf("unexpected Day-0 validator record: %+v", rec)
+	}
+}
+
+func TestGenesisAutoBond21Validators360DaySimulation(t *testing.T) {
+	pol := DefaultMainnetPolicy()
+	mp := monetary.MainnetPolicy()
+	valSubPerBlk, _ := mp.BlockSubsidySplit(1, 0, 0)
+	if valSubPerBlk == 0 {
+		t.Fatal("expected non-zero Epoch-0 validator subsidy")
+	}
+	target := uint64(MainnetBootstrapMinStakeQTP) * monetary.AtomicUnitsPerCoin
+
+	for _, n := range []int{21, 30} {
+		ids := make([]pqcrypto.Hash, n)
+		for i := 0; i < n; i++ {
+			id, err := pqcrypto.GenerateIdentity()
+			if err != nil {
+				t.Fatalf("gen val %d: %v", i, err)
+			}
+			ids[i] = consensus.ValidatorID(id)
+		}
+		reg := NewRegistry(pol, ids)
+		for h := uint64(1); h <= pol.BootstrapGuardBlocks; h++ {
+			proposer := ids[int(h-1)%n]
+			reg.AccrueGenesisAutoBond(proposer, valSubPerBlk)
+			if h%pol.EpochBlocks == 0 {
+				reg.AdvanceEpochWeights(h)
+			}
+		}
+		byID := make(map[pqcrypto.Hash]*ValidatorRecord, n)
+		for _, rec := range reg.List() {
+			byID[rec.ValidatorID] = rec
+		}
+		for i, id := range ids {
+			rec, ok := byID[id]
+			if !ok || rec == nil {
+				t.Fatalf("N=%d missing validator %d", n, i)
+			}
+			if rec.StakeAtomic < target {
+				t.Fatalf("N=%d validator %d auto-bonded %d < target %d at guard expiry #%d",
+					n, i, rec.StakeAtomic, target, pol.BootstrapGuardBlocks)
+			}
+			if !rec.BondVerified {
+				t.Fatalf("N=%d validator %d expected BondVerified=true at #%d", n, i, pol.BootstrapGuardBlocks)
+			}
+		}
+	}
+
+	// Verify 64 * EffectiveMinStakeAtomic(h) stays strictly below cumulative emitted validator supply
+	// at both Day 90 (2,592,000) and Day 360 (10,368,000).
+	for _, tc := range []struct {
+		label  string
+		height uint64
+	}{
+		{"Day-90", 2_592_000},
+		{"Day-360", MainnetMinStakeRampBlocks},
+	} {
+		cumValSupply := valSubPerBlk * tc.height
+		needed64 := uint64(MaxValidators) * pol.EffectiveMinStakeAtomic(tc.height)
+		if needed64 >= cumValSupply {
+			t.Fatalf("%s: 64*EffectiveMinStake (%d) >= cumulative validator supply (%d)",
+				tc.label, needed64, cumValSupply)
+		}
 	}
 }

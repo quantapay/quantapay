@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -172,5 +173,50 @@ func TestDomainAddressSignVerifyWellKnownAndDNSTXTFallback(t *testing.T) {
 		if _, _, _, pErr := ParseDomainAddress(bad); pErr == nil {
 			t.Fatalf("expected ParseDomainAddress(%q) to fail", bad)
 		}
+	}
+}
+
+func TestIsSafePublicIPUnmappedVectorsAndSafeClient(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1",
+		"::1",
+		"::ffff:127.0.0.1",
+		"::ffff:169.254.169.254",
+		"::ffff:0.0.0.0",
+		"::ffff:100.64.0.1",
+		"10.0.0.1",
+		"192.168.1.1",
+		"172.16.0.1",
+		"100.64.0.10",
+		"198.18.0.1",
+		"169.254.169.254",
+		"0.0.0.0",
+		"fc00::1",
+		"fe80::1",
+	}
+	for _, s := range blocked {
+		ip := netip.MustParseAddr(s)
+		if IsSafePublicIP(ip) {
+			t.Fatalf("SECURITY FAILURE: IsSafePublicIP(%q) returned true", s)
+		}
+	}
+	allowed := []string{"1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"}
+	for _, s := range allowed {
+		ip := netip.MustParseAddr(s)
+		if !IsSafePublicIP(ip) {
+			t.Fatalf("expected IsSafePublicIP(%q) to return true", s)
+		}
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer ts.Close()
+	c := NewSafeHTTPClient(2 * time.Second)
+	if _, err := c.Get(ts.URL); err == nil {
+		t.Fatal("SECURITY FAILURE: NewSafeHTTPClient allowed loopback fetch")
+	}
+	if err := c.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("expected CheckRedirect to disable redirects, got %v", err)
 	}
 }

@@ -55,7 +55,7 @@ In `v0.23.11-testnet` (`commit b209237`), we shipped **STARK v6 (`"STK\x06"`)** 
 | **DEEP-ALI / FRI Extension** | $`\mathbb{F}_{p^2} = \mathbb{F}_p[u]/(u^2 - 7)`$ (~128 bits) | $`\mathbb{F}_{p^4} = \mathbb{F}_{p^2}[w]/(w^2 - u)`$ (~256 bits) |
 | **FRI Rate & Blowup** | $`\rho = 1/4`$ | $`\rho = 1/16`$ (`64×` LDE blowup on degree `< 4N` quotient) |
 | **Queries + Grinding** | `56` queries + `16`-bit PoW | `68` deduplicated queries + `16`-bit SHA3-256 PoW |
-| **Soundness Regime** | 128-bit conjectured | **138-bit proven Johnson PQ (146-bit classical)** |
+| **Soundness Regime** | 128-bit conjectured | **~146-bit proven classical Johnson (~73-bit unconditional QROM query-grinding; 128b preimage / 85.3b BHT SHA3-256; >160b DEEP-ALI)** |
 | **1-in/2-out Proof Size** | ~82.6 KB | `~146.0 KB` (`BlockAggAIR`: `~183 KB` for 256 txs) |
 | **Native Prove / Verify** | — | `~289.1 ms` prove (`~280.9 ms` warm) / `~7.5 ms` verify (`5,588 TPS` on 16 cores; `BlockAggAIR` `~16.9 ms`) |
 

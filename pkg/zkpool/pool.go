@@ -1258,6 +1258,26 @@ func (p *ZKPool) PathForLeaf(leafIdx uint64) (*stark.PoseidonMerklePath, error) 
 	return p.tree.Path(leafIdx)
 }
 
+// PathBatchForLeaves returns 32-level Poseidon Merkle authentication paths for all requested
+// leaf indices under a single read lock, guaranteeing every path shares the exact same Root.
+func (p *ZKPool) PathBatchForLeaves(leafIdxs []uint64) (stark.Digest, map[uint64]*stark.PoseidonMerklePath, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	root := p.tree.Root()
+	out := make(map[uint64]*stark.PoseidonMerklePath, len(leafIdxs))
+	for _, idx := range leafIdxs {
+		if _, exists := out[idx]; exists {
+			continue
+		}
+		path, err := p.tree.Path(idx)
+		if err != nil {
+			return stark.Digest{}, nil, err
+		}
+		out[idx] = path
+	}
+	return root, out, nil
+}
+
 // SnapshotTree returns an isolated clone of the current Poseidon Merkle tree and its root
 // so governance proposals can generate valid historical inclusion proofs even as new blocks arrive.
 func (p *ZKPool) SnapshotTree() (*stark.PoseidonTree, stark.Digest) {
@@ -1341,6 +1361,44 @@ func ValidateZKTxBasic(tx *ZKTransaction) error {
 		}
 	}
 	return nil
+}
+
+const (
+	// MainnetMaxBlockBytes caps total estimated transaction wire bytes per block on Mainnet (2 MiB,
+	// ~12-13 STARK v6 transactions fitting comfortably inside 3s Tor and clearnet BFT slots).
+	MainnetMaxBlockBytes = 2 << 20
+	// DefaultMaxBlockBytes caps total estimated transaction wire bytes per block on Testnet/Devnet (16 MiB).
+	DefaultMaxBlockBytes = 16 << 20
+)
+
+// EstimateTxWireBytes returns a deterministic wire-size estimate for tx used for block byte-cap enforcement.
+func EstimateTxWireBytes(tx *ZKTransaction) int {
+	if tx == nil {
+		return 0
+	}
+	sz := 64 + len(tx.ProofBytes) + (len(tx.Nullifiers)+len(tx.OutCommitments)+len(tx.AnchorRoots))*32
+	for _, enc := range tx.EncryptedNotes {
+		if enc != nil {
+			sz += len(enc.KEMCiphertext) + len(enc.Nonce) + len(enc.Ciphertext) + 32
+		}
+	}
+	return sz
+}
+
+// EstimateBlockTxBytes sums EstimateTxWireBytes across all transactions in a block.
+func EstimateBlockTxBytes(txs []*ZKTransaction) int {
+	total := 0
+	for _, tx := range txs {
+		total += EstimateTxWireBytes(tx)
+	}
+	return total
+}
+
+func (p *ZKPool) maxBlockBytesLocked() int {
+	if p.chainID == MainnetChainID {
+		return MainnetMaxBlockBytes
+	}
+	return DefaultMaxBlockBytes
 }
 
 // ValidateZKBlockBasic performs stateless structural validation on a ZKBlock and its transactions,
@@ -1882,10 +1940,15 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
 		return errors.New("proposer PK hash mismatch")
 	}
+	if len(b.Txs) > 1 {
+		if est, capBytes := EstimateBlockTxBytes(b.Txs), p.maxBlockBytesLocked(); est > capBytes {
+			return fmt.Errorf("candidate block tx bytes %d exceeds MaxBlockBytes (%d)", est, capBytes)
+		}
+	}
 	if err := p.verifyBatchLocked(b.Txs, 0); err != nil {
 		return fmt.Errorf("candidate STARK batch failed: %w", err)
 	}
-	if err := VerifyBlockAggProof(b); err != nil {
+	if err := VerifyBlockAggProofStrict(b, p.strictChainIDLocked()); err != nil {
 		return fmt.Errorf("candidate block agg STARK failed: %w", err)
 	}
 	if len(b.BlockAggProof) > 0 {
@@ -2257,6 +2320,11 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
 		return errors.New("proposer PK hash mismatch")
 	}
+	if len(b.Txs) > 1 {
+		if est, capBytes := EstimateBlockTxBytes(b.Txs), p.maxBlockBytesLocked(); est > capBytes {
+			return fmt.Errorf("replicated block tx bytes %d exceeds MaxBlockBytes (%d)", est, capBytes)
+		}
+	}
 	if len(b.Txs) > 0 {
 		if allowPrunedWAL && !blockHasAllWitnesses(b.Txs) {
 			// Locally pruned post-finality WAL block: enforce all stateful checks + 128-bit BlockAggProof.
@@ -2277,7 +2345,7 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 				return fmt.Errorf("replicated block STARK batch failed: %w", err)
 			}
 		}
-		if err := VerifyBlockAggProof(b); err != nil {
+		if err := VerifyBlockAggProofStrict(b, p.strictChainIDLocked()); err != nil {
 			return fmt.Errorf("replicated block agg STARK failed: %w", err)
 		}
 		if len(b.BlockAggProof) > 0 {

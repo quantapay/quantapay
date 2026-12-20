@@ -40,6 +40,7 @@ type Policy struct {
 	FeeVaultReleaseBps          uint64 // Basis points of Fee Smoothing Vault released per block (0 = vault disabled, 100% immediate)
 	RewardBatchEpochBlocks      uint64 // Blocks per epoch-batched shielded coinbase payout (0 or 1 = legacy per-block minting)
 	RewardBatchActivationHeight uint64 // First block height >=1 at which epoch-batched payouts activate (0 defaults to 1 when RewardBatchEpochBlocks > 1)
+	FounderVestingStartHeight   uint64 // Optional height before which Epoch-0 founder rewards accrue transparently without minting liquid notes (0 = immediate)
 }
 
 // MainnetPolicy targets canonical 3-second blocks with exact 4-year halvings
@@ -60,6 +61,7 @@ func MainnetPolicy() Policy {
 		FeeVaultReleaseBps:          5,                     // 0.05% smooth per-block vault release
 		RewardBatchEpochBlocks:      600,                   // 1 consolidated coinbase note per validator/founder per 600-block (~30m) epoch
 		RewardBatchActivationHeight: 1,                     // Active from Mainnet Block #1 Genesis
+		FounderVestingStartHeight:   2_592_000,             // 90-day Day-0 founder vesting lock (0 liquid founder float during Days 0-90)
 	}
 }
 

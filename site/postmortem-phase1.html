@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QuantaPay (QTP) — Phase 1 Security Postmortem &amp; STARK v6 Migration</title>
-  <meta name="description" content="Six published GitHub Security Advisories from QuantaPay's $3,700 self-funded Phase 1 testnet bug bounty, how we patched them, and moving Goldilocks FRI from conjectured F_{p^2} to 138-bit proven Johnson-bound F_{p^4} (STARK v6)." />
+  <meta name="description" content="Six published GitHub Security Advisories from QuantaPay's $3,700 self-funded Phase 1 testnet bug bounty, how we patched them, and moving Goldilocks FRI from conjectured F_{p^2} to ~146-bit proven classical Johnson-bound F_{p^4} (STARK v6)." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -215,7 +215,7 @@
         <tr>
           <td>Soundness Bound</td>
           <td>128-bit conjectured</td>
-          <td><strong>138-bit proven Johnson PQ (146-bit classical)</strong></td>
+          <td><strong>~146-bit proven classical Johnson</strong> (~73-bit unconditional QROM query-grinding; 128b preimage / 85.3b BHT SHA3-256; &gt;160b DEEP-ALI)</td>
         </tr>
         <tr>
           <td>1-in/2-out Proof Size</td>

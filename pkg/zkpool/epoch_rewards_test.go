@@ -281,3 +281,55 @@ func TestEpochBatchedRewardsMidChainActivationSnapshotAndAdversarialSecurity(t *
 		t.Fatalf("founder cumulative balance across legacy+epoch transition: got %d, want %d", got, want)
 	}
 }
+
+func TestMainnetFounderVestingLock90Days(t *testing.T) {
+	mp := monetary.MainnetPolicy()
+	if mp.FounderVestingStartHeight != 2_592_000 {
+		t.Fatalf("MainnetPolicy().FounderVestingStartHeight = %d, want 2592000 (Day 90)", mp.FounderVestingStartHeight)
+	}
+
+	founderID, _ := pqcrypto.GenerateIdentity()
+	founderWallet := NewZKWallet(founderID)
+	valID, _ := pqcrypto.GenerateIdentity()
+	valWallet := NewZKWallet(valID)
+
+	pol := monetary.DevnetStreamingPolicy()
+	pol.RewardBatchEpochBlocks = 20
+	pol.RewardBatchActivationHeight = 1
+	pol.FounderVestingStartHeight = 60
+
+	pool := NewZKPool(pol, founderWallet.Address())
+	for h := uint64(1); h <= 59; h++ {
+		blk, err := pool.ProduceBlock(valID, valWallet.Address(), nil)
+		if err != nil {
+			t.Fatalf("ProduceBlock #%d: %v", h, err)
+		}
+		if blk.FounderOutput != nil || blk.FounderPayoutMinted != 0 {
+			t.Fatalf("height #%d (< vesting cliff 60): expected zero minted FounderOutput", h)
+		}
+	}
+	stats59 := pool.EpochRewardStats()
+	if stats59.NextFounderPayoutBlock != 60 {
+		t.Fatalf("NextFounderPayoutBlock at #59 = %d, want 60", stats59.NextFounderPayoutBlock)
+	}
+	wantAcc59 := uint64(59) * 10 * monetary.AtomicUnitsPerCoin
+	if stats59.PendingFounderAtomic != wantAcc59 {
+		t.Fatalf("PendingFounderAtomic at #59 = %d, want %d", stats59.PendingFounderAtomic, wantAcc59)
+	}
+
+	blk60, err := pool.ProduceBlock(valID, valWallet.Address(), nil)
+	if err != nil {
+		t.Fatalf("ProduceBlock #60: %v", err)
+	}
+	wantFlush := uint64(60) * 10 * monetary.AtomicUnitsPerCoin
+	if blk60.FounderOutput == nil || blk60.FounderPayoutMinted != wantFlush {
+		t.Fatalf("height #60: expected flushed founder output of %d, got minted=%d output=%v",
+			wantFlush, blk60.FounderPayoutMinted, blk60.FounderOutput != nil)
+	}
+	if _, err := founderWallet.Scan(pool); err != nil {
+		t.Fatalf("founder scan: %v", err)
+	}
+	if founderWallet.Balance() != wantFlush {
+		t.Fatalf("founder balance at #60 = %d, want %d", founderWallet.Balance(), wantFlush)
+	}
+}

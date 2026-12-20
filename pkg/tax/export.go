@@ -434,6 +434,27 @@ func BuildReport(vk *zkpool.ViewingKey, outputs []zkpool.ZKOutputRecord, cfg Exp
 	return rows, summary, nil
 }
 
+// SanitizeCSVField neutralizes spreadsheet formula injection (CWE-1236) by prefixing
+// values that begin (raw or after leading spaces/tabs) with '=', '+', '-', '@', '\t', or '\r'
+// with a single apostrophe.
+func SanitizeCSVField(s string) string {
+	if s == "" {
+		return s
+	}
+	first := s[0]
+	if first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r' {
+		return "'" + s
+	}
+	trimmed := strings.TrimLeft(s, " \t")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@', '\r':
+			return "'" + s
+		}
+	}
+	return s
+}
+
 // WriteCSV streams RFC-4180 tax rows to w and returns the lowercase hex SHA-256 checksum
 // of the exact emitted CSV bytes for tamper-evident archival and CPA verification.
 func WriteCSV(w io.Writer, rows []TaxRow, currencies []string) (string, error) {
@@ -467,10 +488,10 @@ func WriteCSV(w io.Writer, rows []TaxRow, currencies []string) (string, error) {
 			strconv.FormatUint(r.BlockHeight, 10),
 			r.TimestampUTC,
 			strconv.FormatUint(r.LeafIndex, 10),
-			r.Category,
+			SanitizeCSVField(r.Category),
 			r.AmountQTP,
 			strconv.FormatUint(r.AmountAtomic, 10),
-			r.Memo,
+			SanitizeCSVField(r.Memo),
 			r.Commitment,
 		)
 		for _, ccy := range currencies {
@@ -479,10 +500,10 @@ func WriteCSV(w io.Writer, rows []TaxRow, currencies []string) (string, error) {
 				rec = append(rec,
 					fmt.Sprintf("%.6f", v.Rate),
 					FormatFiat(v.Value, ccy),
-					v.Source,
+					SanitizeCSVField(v.Source),
 				)
 			} else {
-				rec = append(rec, "", "", v.Source)
+				rec = append(rec, "", "", SanitizeCSVField(v.Source))
 			}
 		}
 		if err := cw.Write(rec); err != nil {

@@ -118,12 +118,14 @@ func (p *ZKPool) planCoinbaseLocked(nextHeight uint64, proposerID pqcrypto.Hash,
 		nextValPend = accVal
 	}
 
-	// Accumulate Epoch-0 founder subsidy globally until the exact epoch boundary block.
+	// Accumulate Epoch-0 founder subsidy globally until the exact epoch boundary block
+	// AND after any configured FounderVestingStartHeight cliff.
 	accFnd, carry := bits.Add64(p.pendingFounderReward, fndBlockPay, 0)
 	if carry != 0 {
 		return coinbasePlan{}, errors.New("pending founder reward overflow")
 	}
-	flushFnd := isBoundary && accFnd > 0 && p.founderAddr != nil
+	vested := p.policy.FounderVestingStartHeight == 0 || nextHeight >= p.policy.FounderVestingStartHeight
+	flushFnd := isBoundary && vested && accFnd > 0 && p.founderAddr != nil
 	var fndMint, nextFndPend uint64
 	if flushFnd {
 		fndMint = accFnd
@@ -297,13 +299,17 @@ func (p *ZKPool) EpochRewardStats() EpochRewardStats {
 		}
 	}
 	act := p.policy.EffectiveRewardBatchActivationHeight()
+	nextFnd := p.policy.NextRewardEpochBoundary(p.height)
+	if p.policy.FounderVestingStartHeight > 0 && p.height < p.policy.FounderVestingStartHeight {
+		nextFnd = p.policy.NextRewardEpochBoundary(p.policy.FounderVestingStartHeight - 1)
+	}
 	return EpochRewardStats{
 		Enabled:                p.policy.RewardBatchEpochBlocks > 1,
 		ActiveAtCurrentHeight:  p.policy.RewardBatchingActive(p.height),
 		EpochBlocks:            p.policy.RewardBatchEpochBlocks,
 		ActivationHeight:       act,
 		CurrentRewardEpoch:     p.policy.RewardPayoutEpoch(p.height),
-		NextFounderPayoutBlock: p.policy.NextRewardEpochBoundary(p.height),
+		NextFounderPayoutBlock: nextFnd,
 		PendingValidatorsCount: pendCount,
 		PendingValidatorAtomic: totalPendVal,
 		PendingValidatorQTP:    monetary.FormatQTP(totalPendVal),

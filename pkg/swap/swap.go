@@ -34,8 +34,8 @@ const (
 	StatusEscrowPunished = "PUNISHED"
 
 	MinRefundBlocks         uint64 = 4
-	MinStrictRefundBlocks   uint64 = 400 // 20 minutes at 3s blocks (safe finality margin without multi-hour LP option decay)
-	MinDirectedTimelockGapSec uint64 = 1800 // 30 minutes directed first-locked > second-locked safety gap
+	MinStrictRefundBlocks     uint64 = 28_800 // 24 hours at 3s blocks (safe against BTC tail & L2 force-inclusion delays)
+	MinDirectedTimelockGapSec uint64 = 43_200 // 12 hours directed first-locked > second-locked safety gap
 	MinPunishGap            uint64 = 4
 	MaxSwaps                       = 2048
 
@@ -396,7 +396,7 @@ func CreateDigest(req *CreateSwapRequest) pqcrypto.Hash {
 // ValidateDirectedTimelocks enforces directed HTLC lock safety: the first-locked leg MUST
 // have at least MinDirectedTimelockGapSec more timeout than the second-locked leg so it
 // never expires before counterparty finality. On strict networks (Mainnet), also requires
-// CounterpartyTimeoutSec > 0 and RefundBlocks >= MinStrictRefundBlocks (20 minutes at 3s).
+// CounterpartyTimeoutSec > 0 and RefundBlocks >= MinStrictRefundBlocks (24 hours at 3s).
 func ValidateDirectedTimelocks(req *CreateSwapRequest, blockIntervalSec uint64, strict bool) error {
 	if req == nil {
 		return errors.New("nil CreateSwapRequest")

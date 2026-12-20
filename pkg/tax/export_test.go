@@ -180,3 +180,43 @@ func TestTaxExportMultiCurrencyViewingKeyOnly(t *testing.T) {
 		t.Fatalf("row 1 JPY formatted value = %q, want 4800.00", recs[1][jpyValCol])
 	}
 }
+
+func TestTaxCSVFormulaSanitization(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"=HYPERLINK(\"http://evil.example\")", "'=HYPERLINK(\"http://evil.example\")"},
+		{"+cmd|'/C calc'!A0", "'+cmd|'/C calc'!A0"},
+		{"-1+1", "'-1+1"},
+		{"@SUM(A1:A10)", "'@SUM(A1:A10)"},
+		{"\t=1+1", "'\t=1+1"},
+		{"\r=1+1", "'\r=1+1"},
+		{"  =1+1", "'  =1+1"},
+		{"normal invoice memo", "normal invoice memo"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := SanitizeCSVField(tc.in); got != tc.want {
+			t.Fatalf("SanitizeCSVField(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	var buf bytes.Buffer
+	rows := []TaxRow{{
+		BlockHeight: 1,
+		Category:    CategoryShieldedIncome,
+		AmountQTP:   "1.00000000",
+		Memo:        "=1+1",
+		Valuations:  map[string]CurrencyValuation{"USD": {Source: "+evil"}},
+	}}
+	if _, err := WriteCSV(&buf, rows, []string{"USD"}); err != nil {
+		t.Fatalf("WriteCSV: %v", err)
+	}
+	recs, err := csv.NewReader(&buf).ReadAll()
+	if err != nil {
+		t.Fatalf("parse sanitized CSV: %v", err)
+	}
+	if recs[1][6] != "'=1+1" || recs[1][10] != "'+evil" {
+		t.Fatalf("CSV formula injection not sanitized: memo=%q source=%q", recs[1][6], recs[1][10])
+	}
+}

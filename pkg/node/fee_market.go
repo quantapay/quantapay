@@ -1,9 +1,11 @@
 package node
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"sync"
 
 	"pqpay/pkg/directory"
@@ -175,9 +177,11 @@ func (f *feeMarketState) SyncBaseFloor(newBaseMinFee uint64) {
 
 // BaseMinTxFee returns the active epoch base minimum fee: the deterministic BFT 2/3 TWAP
 // USD-targeted fee capped strictly at the governance runtime ceiling (ActiveRuntime.MinTxFee).
+// When the oracle module is frozen by the MVM schedule (Mainnet Genesis Days 0-90), it locks
+// cleanly to the static governance ceiling with zero dynamic oracle fee mutations.
 func (d *Daemon) BaseMinTxFee() uint64 {
 	ceiling := d.host.ActiveRuntime().MinTxFee
-	if d.oracle == nil {
+	if d.oracle == nil || !d.mvmSchedule.IsModuleEnabled("oracle", d.pool.Height()) {
 		return ceiling
 	}
 	return d.oracle.AutoBaseFeeAtomic(ceiling)
@@ -272,8 +276,32 @@ func (d *Daemon) oracleTWAPSnapshot() (uint64, bool) {
 	return d.oracle.TWAPPriceMicroUSD(), d.oracle.IsStaleFrozen()
 }
 
+func (d *Daemon) isStateOpAllowedAtHeight(op zkpool.StateOp, height uint64) error {
+	if !d.mvmSchedule.IsStateOpEnabled(op.Kind, height) {
+		return fmt.Errorf("state op kind %d frozen by MVM schedule at height %d", op.Kind, height)
+	}
+	if op.Kind == zkpool.StateOpSwapLock && !d.mvmSchedule.IsModuleEnabled("xmr_swap", height) {
+		var hdr struct {
+			Direction    string        `json:"direction"`
+			EVMToken     string        `json:"evm_token"`
+			EVMMode      string        `json:"evm_mode"`
+			XMRRefundPub pqcrypto.Hash `json:"xmr_refund_pub"`
+		}
+		if err := json.Unmarshal(op.Payload, &hdr); err == nil {
+			if strings.EqualFold(hdr.Direction, "QTP_TO_XMR") || strings.EqualFold(hdr.EVMToken, "XMR") ||
+				strings.EqualFold(hdr.EVMMode, "XMR_ED25519") || !hdr.XMRRefundPub.IsZero() {
+				return fmt.Errorf("xmr_swap module frozen by MVM schedule until height %d", d.mvmSchedule.XMRSwapActivationHeight)
+			}
+		}
+	}
+	return nil
+}
+
 func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	if err := op.ValidateBasic(); err != nil {
+		return false
+	}
+	if err := d.isStateOpAllowedAtHeight(op, d.pool.Height()+1); err != nil {
 		return false
 	}
 	switch {
@@ -432,6 +460,9 @@ func (d *Daemon) planBlockStateOpsAndEscrowReleases(
 	oracleWeights := d.activeOracleWeights()
 	twap, stale := d.oracleTWAPSnapshot()
 	for _, op := range ops {
+		if err := d.isStateOpAllowedAtHeight(op, height); err != nil {
+			continue
+		}
 		switch {
 		case op.Kind == zkpool.StateOpDirectoryRegister:
 			if dirClone == nil {
@@ -515,6 +546,9 @@ func (d *Daemon) validateBlockStateOps(b *zkpool.ZKBlock) error {
 	twap, stale := d.oracleTWAPSnapshot()
 	var wantReleases []*zkpool.ZKOutputRecord
 	for i, op := range b.StateOps {
+		if err := d.isStateOpAllowedAtHeight(op, b.Height); err != nil {
+			return fmt.Errorf("block #%d state_op[%d] frozen: %w", b.Height, i, err)
+		}
 		switch {
 		case op.Kind == zkpool.StateOpDirectoryRegister:
 			if dirClone == nil {
@@ -578,6 +612,10 @@ func (d *Daemon) applyBlockStateOps(b *zkpool.ZKBlock) {
 	oracleWeights := d.activeOracleWeights()
 	twap, stale := d.oracleTWAPSnapshot()
 	for i, op := range b.StateOps {
+		if err := d.isStateOpAllowedAtHeight(op, b.Height); err != nil {
+			log.Printf("[pqpayd] WARN: block #%d state_op[%d] skipped (MVM frozen): %v", b.Height, i, err)
+			continue
+		}
 		switch {
 		case op.Kind == zkpool.StateOpDirectoryRegister:
 			if d.directory != nil {

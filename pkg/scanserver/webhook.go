@@ -13,7 +13,9 @@ import (
 	"hash"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -148,7 +150,7 @@ func buildPaymentWebhookEvent(ownerHex string, co CompactOutput, valueAtomic uin
 	}
 }
 
-func validateWebhookURL(raw string) error {
+func validateWebhookURL(raw string, allowPrivate bool) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
@@ -157,7 +159,65 @@ func validateWebhookURL(raw string) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return fmt.Errorf("invalid webhook URL %q (must be http:// or https://)", raw)
 	}
+	if !allowPrivate {
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+			return fmt.Errorf("blocked non-public webhook host %q (SSRF protection)", host)
+		}
+		if ip, pErr := netip.ParseAddr(host); pErr == nil && !directory.IsSafePublicIP(ip) {
+			return fmt.Errorf("blocked non-public webhook IP %s (SSRF protection)", ip)
+		}
+	}
 	return nil
+}
+
+func newWebhookHTTPClient(allowPrivate bool, timeout time.Duration) *http.Client {
+	if allowPrivate {
+		return &http.Client{Timeout: timeout}
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid webhook dial address %q: %w", addr, err)
+		}
+		if parsed, pErr := netip.ParseAddr(host); pErr == nil {
+			if !directory.IsSafePublicIP(parsed) {
+				return nil, fmt.Errorf("blocked non-public webhook IP %s (SSRF protection)", parsed)
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(parsed.Unmap().String(), port))
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve webhook host %q: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("resolve webhook host %q: no IP addresses", host)
+		}
+		for _, ip := range ips {
+			if !directory.IsSafePublicIP(ip) {
+				return nil, fmt.Errorf("blocked non-public webhook IP %s for %q (SSRF protection)", ip, host)
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+		return nil, lastErr
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func (s *Server) enqueueWebhook(ev WebhookEvent) {
@@ -227,7 +287,11 @@ func (s *Server) postWebhookOnce(ctx context.Context, eventID string, raw []byte
 	if s.cfg.WebhookSecret != "" {
 		req.Header.Set(WebhookSignatureHeader, FormatWebhookSignatureHeader(s.cfg.WebhookSecret, time.Now().Unix(), raw))
 	}
-	resp, err := s.httpClient.Do(req)
+	client := s.webhookClient
+	if client == nil {
+		client = newWebhookHTTPClient(s.cfg.AllowPrivateWebhook, 10*time.Second)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

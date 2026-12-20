@@ -47,41 +47,41 @@ func TestValidateDirectedTimelocks(t *testing.T) {
 		RecipientPKHash: rec.SpendPKHash,
 		QTPAmountAtomic: 10 * monetary.AtomicUnitsPerCoin,
 		HashLock:        hl,
-		RefundBlocks:    MinStrictRefundBlocks, // 400 blocks = 1200s = 20m at 3s
+		RefundBlocks:    MinStrictRefundBlocks, // 28,800 blocks = 86,400s = 24h at 3s
 	}
 
-	// Mainnet (strict=true) rejects < 400 blocks or CounterpartyTimeoutSec == 0.
+	// Mainnet (strict=true) rejects < 28,800 blocks or CounterpartyTimeoutSec == 0.
 	if err := ValidateDirectedTimelocks(base, 3, true); err == nil {
 		t.Fatal("expected strict validation to reject CounterpartyTimeoutSec == 0")
 	}
 	short := *base
-	short.RefundBlocks = 100
-	short.CounterpartyTimeoutSec = 3600
+	short.RefundBlocks = 400 // legacy 20m floor MUST now be rejected in strict mode
+	short.CounterpartyTimeoutSec = 129_600
 	short.SwapRole = RoleResponderSecond
 	if err := ValidateDirectedTimelocks(&short, 3, true); err == nil {
-		t.Fatal("expected strict validation to reject RefundBlocks < 400")
+		t.Fatal("expected strict validation to reject RefundBlocks < 28,800 (legacy 400)")
 	}
 
-	// Inverted INITIATOR_FIRST (QTP 1200s < ETH 3600s) MUST be rejected on both strict & non-strict.
+	// Inverted INITIATOR_FIRST (QTP 24h < ETH 36h) MUST be rejected on both strict & non-strict.
 	invertedFirst := *base
-	invertedFirst.CounterpartyTimeoutSec = 3600
+	invertedFirst.CounterpartyTimeoutSec = 129_600
 	invertedFirst.SwapRole = RoleInitiatorFirst
 	if err := ValidateDirectedTimelocks(&invertedFirst, 3, true); err == nil {
-		t.Fatal("expected INITIATOR_FIRST with QTP < counterparty+1800s to be rejected")
+		t.Fatal("expected INITIATOR_FIRST with QTP < counterparty+12h to be rejected")
 	}
 	if err := ValidateDirectedTimelocks(&invertedFirst, 3, false); err == nil {
 		t.Fatal("expected non-strict mode to also reject inverted directed INITIATOR_FIRST timelocks")
 	}
 
-	// Valid RESPONDER_SECOND: ETH maker locked 3600s, QTP responder locks 1200s (gap = 2400s >= 1800s).
+	// Valid RESPONDER_SECOND: ETH maker locked 36h (129,600s), QTP responder locks 24h (86,400s) -> gap = 12h.
 	validSecond := *base
-	validSecond.CounterpartyTimeoutSec = 3600
+	validSecond.CounterpartyTimeoutSec = 129_600
 	validSecond.SwapRole = RoleResponderSecond
 	if err := ValidateDirectedTimelocks(&validSecond, 3, true); err != nil {
 		t.Fatalf("expected valid RESPONDER_SECOND timelock to pass: %v", err)
 	}
 
-	// Insufficient gap in RESPONDER_SECOND (ETH 2000s vs QTP 1200s -> gap 800s < 1800s) MUST fail.
+	// Insufficient gap in RESPONDER_SECOND (ETH 30h vs QTP 24h -> gap 6h < 12h) MUST fail.
 	tightSecond := *base
 	tightSecond.CounterpartyTimeoutSec = 2000
 	tightSecond.SwapRole = RoleResponderSecond

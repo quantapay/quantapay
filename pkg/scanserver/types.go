@@ -69,6 +69,7 @@ type Config struct {
 	WebhookURL          string        // Optional Stripe-compatible merchant webhook HTTP(S) endpoint
 	WebhookSecret       string        // Optional shared secret for HMAC-SHA3-256 X-QuantaPay-Signature
 	WebhookRetryBase    time.Duration // Optional retry base delay (default 500ms)
+	AllowPrivateWebhook bool          // Allow loopback/private webhook URLs (tests / local reverse proxies only)
 }
 
 // DeriveAccountAuthToken derives a deterministic 256-bit account authentication token from

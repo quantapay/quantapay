@@ -33,6 +33,9 @@ func (d *Daemon) handleOracleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleOracleVote(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "oracle") {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return

@@ -374,6 +374,18 @@ func ParsePaymentProof(encoded string) (*PaymentProof, error) {
 	return &pp, nil
 }
 
+// VerifyPaymentProofStrict enforces both a mandatory expectedRecipient AND confirmed
+// on-chain output matching, preventing recipient-substitution presentation attacks.
+func VerifyPaymentProofStrict(proof *PaymentProof, onChainRec *ZKOutputRecord, expectedRecipient *ZKAddress) error {
+	if expectedRecipient == nil {
+		return errors.New("expected recipient address is required for strict payment proof verification")
+	}
+	if onChainRec == nil {
+		return errors.New("confirmed on-chain output is required for strict payment proof verification")
+	}
+	return VerifyPaymentProof(proof, onChainRec, expectedRecipient)
+}
+
 // VerifyPaymentProof cryptographically verifies that proof opens Commitment to exact (Value, Recipient).
 // When onChainRec is non-nil, it also proves the note is confirmed on-chain at that exact commitment.
 func VerifyPaymentProof(proof *PaymentProof, onChainRec *ZKOutputRecord, expectedRecipient *ZKAddress) error {

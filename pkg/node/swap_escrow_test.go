@@ -89,8 +89,8 @@ func TestNativeL1ShieldedSwapEscrowEndToEndClaimZeroInflation(t *testing.T) {
 		EVMChain:               "Base",
 		EVMToken:               "USDC",
 		EVMAmount:              "50.00",
-		RefundBlocks:           swap.MinStrictRefundBlocks, // 400 blocks (20m)
-		CounterpartyTimeoutSec: 3600,                       // 60m EVM maker lock -> 40m directed safety gap
+		RefundBlocks:           swap.MinStrictRefundBlocks, // 28,800 blocks (24h)
+		CounterpartyTimeoutSec: 129_600,                    // 36h EVM maker lock -> 12h directed safety gap
 		SwapRole:               swap.RoleResponderSecond,
 		Nonce:                  9001,
 	}
@@ -309,7 +309,7 @@ func TestNativeL1SwapEscrowRefundAndXMRPunish(t *testing.T) {
 		HashLock:               hl,
 		EVMToken:               "USDC",
 		RefundBlocks:           4,
-		CounterpartyTimeoutSec: 3600,
+		CounterpartyTimeoutSec: 86_400,
 		SwapRole:               swap.RoleResponderSecond,
 		Nonce:                  301,
 	}
@@ -485,7 +485,7 @@ func TestSwapEscrowReleaseModeCImplicitRejectionRecovery(t *testing.T) {
 		HashLock:               hashLock,
 		EVMToken:               "USDC",
 		RefundBlocks:           12,
-		CounterpartyTimeoutSec: 3600,
+		CounterpartyTimeoutSec: 86_400,
 		SwapRole:               swap.RoleResponderSecond,
 		Nonce:                  777,
 	}

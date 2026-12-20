@@ -43,6 +43,7 @@ func (d *Daemon) startRPC() error {
 	mux.HandleFunc("/api/outputs/compact", withPublicCORS(d.handleCompactOutputs))
 	mux.HandleFunc("/api/events", withPublicCORS(d.handleEvents))
 	mux.HandleFunc("/api/merkle/path", withPublicCORS(d.handleMerklePath))
+	mux.HandleFunc("/api/merkle/paths", withPublicCORS(d.handleMerklePaths))
 	mux.HandleFunc("/api/proof/verify", withPublicCORS(d.handleVerifyPaymentProof))
 	mux.HandleFunc("/api/nullifiers/check", withPublicCORS(d.handleCheckNullifiers))
 	mux.HandleFunc("/api/tx/submit", withPublicCORS(d.handleSubmitRawTx))
@@ -307,6 +308,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"quorum_stake_qtp":          monetary.FormatQTP(zkpool.WeightedQuorumThresholdFor(d.staking.TotalVotingWeight(), d.pool.StrictChainID())),
 		"require_on_chain_bond":  d.staking.Policy().RequireOnChainBond,
 		"staking_epoch_blocks":   d.staking.Policy().EpochBlocks,
+		"mvm_schedule":           d.mvmSchedule,
 		"next_staking_epoch":     d.staking.NextEpochBoundary(d.pool.Height()),
 	})
 }
@@ -598,7 +600,25 @@ func (d *Daemon) handleProposals(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"proposals": out})
 }
 
+func (d *Daemon) rejectIfModuleFrozen(w http.ResponseWriter, module string) bool {
+	h := d.pool.Height()
+	if d.mvmSchedule.IsModuleEnabled(module, h) {
+		return false
+	}
+	act := d.mvmSchedule.ActivationHeight(module)
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error":             fmt.Sprintf("module %s frozen at Mainnet Genesis until activation height %d", module, act),
+		"module":            module,
+		"activation_height": act,
+		"current_height":    h,
+	})
+	return true
+}
+
 func (d *Daemon) handlePropose(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "governance") {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
 		Title        string `json:"title"`
@@ -641,6 +661,9 @@ func (d *Daemon) handlePropose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleVote(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "governance") {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var req struct {
 		ProposalID uint64 `json:"proposal_id"`
@@ -670,6 +693,9 @@ func (d *Daemon) handleVote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) handleTally(w http.ResponseWriter, r *http.Request) {
+	if d.rejectIfModuleFrozen(w, "governance") {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var req struct {
 		ProposalID uint64 `json:"proposal_id"`

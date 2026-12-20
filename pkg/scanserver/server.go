@@ -64,10 +64,11 @@ type persistedState struct {
 
 // Server is a standalone read-only Viewing Key (qtpvk1...) Light Scan Server.
 type Server struct {
-	cfg        Config
-	httpClient *http.Client
-	sseClient  *http.Client
-	httpSrv    *http.Server
+	cfg           Config
+	httpClient    *http.Client
+	sseClient     *http.Client
+	webhookClient *http.Client
+	httpSrv       *http.Server
 	listenAddr string
 
 	mu             sync.RWMutex
@@ -117,7 +118,7 @@ func Start(cfg Config) (*Server, error) {
 		cfg.PollInterval = DefaultPollInterval
 	}
 	cfg.WebhookURL = strings.TrimSpace(cfg.WebhookURL)
-	if err := validateWebhookURL(cfg.WebhookURL); err != nil {
+	if err := validateWebhookURL(cfg.WebhookURL, cfg.AllowPrivateWebhook); err != nil {
 		return nil, err
 	}
 
@@ -126,10 +127,12 @@ func Start(cfg Config) (*Server, error) {
 	if cfg.WebhookURL != "" {
 		webhookCh = make(chan WebhookEvent, webhookQueueCapacity)
 	}
+	webhookClient := newWebhookHTTPClient(cfg.AllowPrivateWebhook, 10*time.Second)
 	s := &Server{
-		cfg:          cfg,
-		httpClient:   newUpstreamHTTPClient(cfg.TorProxy, 30*time.Second),
-		sseClient:    newUpstreamHTTPClient(cfg.TorProxy, 0),
+		cfg:           cfg,
+		httpClient:    newUpstreamHTTPClient(cfg.TorProxy, 30*time.Second),
+		sseClient:     newUpstreamHTTPClient(cfg.TorProxy, 0),
+		webhookClient: webhookClient,
 		accounts:     make(map[string]*accountState),
 		tokenToOwner: make(map[string]string),
 		webhookCh:    webhookCh,

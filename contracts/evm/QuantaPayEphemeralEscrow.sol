@@ -192,9 +192,9 @@ contract QuantaPayEscrowFactory {
         bytes32 hashLock,
         uint256 refundTime,
         bytes32 qtpSwapId
-    ) public pure returns (bytes32) {
+    ) public view returns (bytes32) {
         return keccak256(
-            abi.encodePacked(sender, recipient, token, amount, hashLock, refundTime, qtpSwapId)
+            abi.encodePacked(block.chainid, sender, recipient, token, amount, hashLock, refundTime, qtpSwapId)
         );
     }
 

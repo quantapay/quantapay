@@ -259,8 +259,25 @@ func Ed25519AddPoints(pA, pB []byte) ([32]byte, error) {
 	return edEncodePoint(edPointAdd(ptA, ptB)), nil
 }
 
-// Ed25519ValidatePoint checks that p32 is a valid canonically encoded Ed25519 point.
+func edIsIdentity(p edExtPoint) bool {
+	if p.X == nil || p.Y == nil || p.Z == nil {
+		return false
+	}
+	return edMod(p.X).Sign() == 0 && edMod(p.Y).Cmp(edMod(p.Z)) == 0
+}
+
+// Ed25519ValidatePoint checks that p32 is a valid canonically encoded, non-identity
+// Ed25519 point strictly inside the prime-order subgroup (rejects all 8-torsion points).
 func Ed25519ValidatePoint(p32 []byte) error {
-	_, err := edDecodePoint(p32)
-	return err
+	pt, err := edDecodePoint(p32)
+	if err != nil {
+		return err
+	}
+	if edIsIdentity(pt) {
+		return errors.New("ed25519 identity point rejected")
+	}
+	if !edIsIdentity(edScalarMult(pt, edL)) {
+		return errors.New("ed25519 point has non-trivial cofactor/torsion component")
+	}
+	return nil
 }

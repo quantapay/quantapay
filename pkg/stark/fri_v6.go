@@ -14,7 +14,8 @@ const (
 	//   - Extension field: subfield-compatible quartic tower F_{p^4} = F_{p^2}[w]/(w^2 - u)
 	//   - Blowup 64 / deg(Q)<4N => FRI rate rho = 1/16 (1.91254 bits/query @ GS m=8)
 	//   - 68 deduplicated FRI queries + 16-bit SHA3-256 PoW => ~130.05b pure query,
-	//     138.05b Grover-PQ / 146.05b classical Johnson soundness, and >160b commit/ALI!
+	//     ~146.05b proven classical Johnson-bound soundness (~73b unconditional QROM Grover query-grinding,
+	//     plus 128b Grover preimage / 85.3b BHT quantum collision on SHA3-256), and >160b commit/ALI!
 	STARKProofVersionV6 uint8 = 6
 
 	V6BlowupFactor = 64

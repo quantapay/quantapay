@@ -422,3 +422,77 @@ func TestStrictWeightedQuorumThreshold(t *testing.T) {
 		t.Fatalf("expected strict VerifyZKQuorumCertStrict to accept 5000/6000: %v", err)
 	}
 }
+
+func TestVerifyBlockAggProofStrictRejectsLegacyMagic(t *testing.T) {
+	tx := &ZKTransaction{
+		Version:        2,
+		ProofBytes:     []byte("STK\x06dummy"),
+		Nullifiers:     []stark.Digest{stark.DigestFromBytes("test.nf", []byte("1"))},
+		OutCommitments: []stark.Digest{stark.DigestFromBytes("test.cm", []byte("1"))},
+	}
+	blk := &ZKBlock{
+		Height:        1,
+		Txs:           []*ZKTransaction{tx},
+		WitnessRoot:   ComputeWitnessRoot([]*ZKTransaction{tx}),
+		BlockAggProof: []byte("STK\x04legacy-block-agg"),
+	}
+	if err := VerifyBlockAggProofStrict(blk, true); err == nil {
+		t.Fatal("SECURITY FAILURE: VerifyBlockAggProofStrict accepted STK\\x04 proof")
+	}
+	blk.BlockAggProof = []byte("STK\x05legacy-block-agg")
+	if err := VerifyBlockAggProofStrict(blk, true); err == nil {
+		t.Fatal("SECURITY FAILURE: VerifyBlockAggProofStrict accepted STK\\x05 proof")
+	}
+	// Non-strict delegates past magic check into stark.VerifyBlockAgg (fails decoding, not magic gate).
+	if err := VerifyBlockAggProofStrict(blk, false); err == nil || err.Error() == "strict network requires Johnson-hardened STARK v6 (STK\\x06) BlockAggProof" {
+		t.Fatalf("expected non-strict mode to bypass strict v6 magic gate, got: %v", err)
+	}
+}
+
+func TestMainnetMaxBlockBytesRejectsOversizedBlock(t *testing.T) {
+	proposerID, _ := pqcrypto.GenerateIdentity()
+	founderID, _ := pqcrypto.GenerateIdentity()
+	founderW := NewZKWallet(founderID)
+	valW := NewZKWallet(proposerID)
+
+	pool := NewZKPool(monetary.MainnetPolicy(), founderW.Address())
+	pool.SetChainID(MainnetChainID)
+	if pool.maxBlockBytesLocked() != MainnetMaxBlockBytes {
+		t.Fatalf("expected Mainnet maxBlockBytes=%d, got %d", MainnetMaxBlockBytes, pool.maxBlockBytesLocked())
+	}
+
+	// Build two synthetic transactions whose combined ProofBytes exceed MainnetMaxBlockBytes (2 MiB).
+	bigProof := make([]byte, (MainnetMaxBlockBytes/2)+1024)
+	tx1 := &ZKTransaction{Version: 2, ChainID: MainnetChainID, ProofBytes: bigProof}
+	tx2 := &ZKTransaction{Version: 2, ChainID: MainnetChainID, ProofBytes: bigProof}
+	blk := &ZKBlock{
+		Height:         1,
+		ChainID:        MainnetChainID,
+		ParentRoot:     pool.Root(),
+		Txs:            []*ZKTransaction{tx1, tx2},
+		ProposerPKHash: pqcrypto.HashDomain("pqpay.pkhash.v1", []byte{byte(pqcrypto.SigAlgMLDSA65)}, proposerID.ConsensusKey.PublicKey().Bytes()),
+	}
+	hd := blk.HeaderDigest()
+	sig, err := pqcrypto.SignMessage(proposerID.ConsensusKey, pqcrypto.CtxBlockPropose, hd[:])
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	blk.ProposerSig = sig
+	if err := pool.VerifyCandidateBlock(blk); err == nil {
+		t.Fatal("SECURITY FAILURE: VerifyCandidateBlock accepted oversized >2 MiB Mainnet block")
+	}
+	if err := pool.ApplyReplicatedBlock(blk); err == nil {
+		t.Fatal("SECURITY FAILURE: ApplyReplicatedBlock accepted oversized >2 MiB Mainnet block")
+	}
+
+	// Sanity check: EstimateBlockTxBytes reflects sum of wire sizes & Testnet retains 16 MiB cap.
+	_ = valW
+	if est := EstimateBlockTxBytes(blk.Txs); est <= MainnetMaxBlockBytes {
+		t.Fatalf("expected EstimateBlockTxBytes > %d, got %d", MainnetMaxBlockBytes, est)
+	}
+	testnetPool := NewZKPool(monetary.DevnetPolicy(), founderW.Address())
+	testnetPool.SetChainID(TestnetChainID)
+	if testnetPool.maxBlockBytesLocked() != DefaultMaxBlockBytes {
+		t.Fatalf("expected Testnet maxBlockBytes=%d, got %d", DefaultMaxBlockBytes, testnetPool.maxBlockBytesLocked())
+	}
+}

@@ -1,6 +1,7 @@
 package governance
 
 import (
+	"strings"
 	"testing"
 
 	"pqpay/pkg/monetary"
@@ -171,5 +172,39 @@ func TestBicameralZKQuadraticGovernanceAndForklessUpgrade(t *testing.T) {
 	badSupply.Policy.MaxSupply = monetary.DefaultMaxSupply * 2
 	if _, err := gov.SubmitProposal("Double Supply to 42M", TierConstitutional, snapRoot, 35, badSupply); err == nil {
 		t.Fatalf("expected Constitutional host guardrail to reject 42M supply proposal")
+	}
+}
+
+func TestGovernanceStrictSTARKV6RejectsLegacyVoteProof(t *testing.T) {
+	id, _ := pqcrypto.GenerateIdentity()
+	host, err := runtime.NewHost(runtime.DefaultConstitution(2), nil)
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+	gov := NewEngine(DefaultConfig(), host, []pqcrypto.Hash{id.SpendPKHash})
+	gov.SetStrictSTARKV6(true)
+
+	rt2 := host.ActiveRuntime()
+	rt2.Version = 2
+	rt2.Name = "v2-strict"
+	prop, err := gov.SubmitProposal("Strict V6 Vote Test", TierStandard, stark.Digest{}, 1, rt2)
+	if err != nil {
+		t.Fatalf("SubmitProposal: %v", err)
+	}
+	legacyBallot := &stark.VoteProof{
+		Public: stark.VotePublicInputs{
+			ProposalID: prop.ID,
+			VoteWeight: 1,
+			Choice:     stark.VoteYes,
+		},
+		ProofBytes: []byte("STK\x04legacy-bytes"),
+	}
+	if err := gov.CastZKVote(legacyBallot, 1); err == nil || !strings.Contains(err.Error(), "STARK v6") {
+		t.Fatalf("expected strict STARK v6 rejection for STK\\x04 ballot, got %v", err)
+	}
+	legacyV5 := *legacyBallot
+	legacyV5.ProofBytes = []byte("STK\x05legacy-bytes")
+	if err := gov.CastZKVote(&legacyV5, 1); err == nil || !strings.Contains(err.Error(), "STARK v6") {
+		t.Fatalf("expected strict STARK v6 rejection for STK\\x05 ballot, got %v", err)
 	}
 }

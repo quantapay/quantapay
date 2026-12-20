@@ -20,8 +20,8 @@ const (
 	// LegacyV4NumQueries preserves backward verification compatibility with STARK v4/v3 proofs.
 	LegacyV4NumQueries = 56
 
-	// DefaultNumQueries = 64 gives 4^(-64) = 2^(-128) pure FRI query soundness on its own,
-	// guaranteeing >= 128-bit PQ soundness even under Grover's quadratic speedup on 16-bit PoW.
+	// DefaultNumQueries = 64 gives 4^(-64) = 2^(-128) legacy conjectured FRI query soundness
+	// (superseded by STARK v6 rho=1/16, q=68 over F_{p^4} for proven classical Johnson soundness).
 	DefaultNumQueries = 64
 
 	// DefaultFRIPoWBits = 16 adds 16-bit classical (8-bit Grover quantum) SHA3-256 Fiat-Shamir PoW grinding.
@@ -44,8 +44,10 @@ func zkBlindingDegreeForHeight(n int) int {
 	return DefaultZKBlindingDegree
 }
 
-// SoundnessBits returns the active Johnson-bound Grover-adjusted post-quantum FRI + PoW
-// soundness level in bits for STARK v6 (rho=1/16, q=68, GS m=8 -> 130 + 8 = 138 bits).
+// SoundnessBits returns the active Johnson-bound Grover-PoW-adjusted FRI + PoW
+// soundness level in bits for STARK v6 (rho=1/16, q=68, GS m=8 -> 130 + 8 = 138 bits;
+// note that unconditional QROM Grover query-grinding halves the full query+PoW term to ~73 bits,
+// while SHA3-256 provides 128b Grover preimage / 85.3b BHT quantum collision security).
 func SoundnessBits() int {
 	return 138
 }
@@ -319,7 +321,7 @@ func randomElem() (Elem, error) {
 }
 
 // Prove generates a transparent zk-STARK v6 proof over F_{p^4} at rho=1/16
-// (68 FRI queries + 16-bit PoW = ~130b pure query / 138b PQ / 146b classical Johnson soundness) for air and trace.
+// (68 FRI queries + 16-bit PoW = ~130b pure query / ~146b proven classical Johnson / ~73b QROM query-grinding, >160b commit/ALI) for air and trace.
 func Prove(air AIR, trace [][]Elem) (*Proof, error) {
 	return proveV6(air, trace)
 }

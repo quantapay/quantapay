@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -27,8 +28,8 @@ const (
 	// DomainWellKnownPath is the standard HTTPS endpoint serving ML-DSA-87 signed domain records.
 	DomainWellKnownPath = "/.well-known/quantapay.json"
 
-	// MaxDomainDocBytes bounds /.well-known/quantapay.json HTTP response bodies (256 KiB).
-	MaxDomainDocBytes = 256 << 10
+	// MaxDomainDocBytes bounds /.well-known/quantapay.json HTTP response bodies (64 KiB).
+	MaxDomainDocBytes = 64 << 10
 
 	// DomainAddressVersion is the canonical schema version for DomainRecord / WellKnownDocument.
 	DomainAddressVersion = 1
@@ -424,6 +425,75 @@ func ParseDNSTXT(txt string) (*DNSTXTRecord, error) {
 	return out, nil
 }
 
+var (
+	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
+	benchmarkPrefix = netip.MustParsePrefix("198.18.0.0/15")
+)
+
+// IsSafePublicIP reports whether ip is a globally routable unicast address safe for
+// outbound HTTP fetches (after unmapping IPv4-mapped IPv6 forms like ::ffff:127.0.0.1).
+func IsSafePublicIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if ip.Is4() && (cgnatPrefix.Contains(ip) || benchmarkPrefix.Contains(ip)) {
+		return false
+	}
+	return true
+}
+
+// NewSafeHTTPClient returns an HTTP client whose transport resolves DNS at dial time,
+// rejects any non-public IP (preventing SSRF and DNS rebinding, including ::ffff:*),
+// and disables redirects.
+func NewSafeHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
+		}
+		if parsed, pErr := netip.ParseAddr(host); pErr == nil {
+			if !IsSafePublicIP(parsed) {
+				return nil, fmt.Errorf("blocked non-public IP %s (SSRF protection)", parsed)
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(parsed.Unmap().String(), port))
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %q: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("resolve %q: no IP addresses", host)
+		}
+		for _, ip := range ips {
+			if !IsSafePublicIP(ip) {
+				return nil, fmt.Errorf("blocked non-public IP %s for %q (SSRF protection)", ip, host)
+			}
+		}
+		// Dial the validated IP directly to defeat DNS rebinding.
+		var lastErr error
+		for _, ip := range ips {
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+		return nil, lastErr
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // ResolveDomainAddress resolves user@domain.tld by checking HTTPS /.well-known/quantapay.json
 // first (ML-DSA-87 verified locally), with optional fallback to DNS TXT (<user>._quantapay.<domain>).
 func ResolveDomainAddress(ctx context.Context, identifier string, opts DomainResolveOptions) (*DomainRecord, string, error) {
@@ -442,7 +512,11 @@ func ResolveDomainAddress(ctx context.Context, identifier string, opts DomainRes
 	}
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		if opts.AllowHTTPForTest {
+			client = &http.Client{Timeout: 8 * time.Second}
+		} else {
+			client = NewSafeHTTPClient(8 * time.Second)
+		}
 	}
 	return resolveDomainWithFallback(ctx, user, domain, canonicalID, now, opts, client, scheme)
 }
@@ -567,7 +641,7 @@ func readBoundedBody(resp *http.Response) ([]byte, error) {
 		return nil, err
 	}
 	if len(raw) > MaxDomainDocBytes {
-		return nil, errors.New("response exceeds 256 KiB")
+		return nil, errors.New("response exceeds 64 KiB")
 	}
 	return raw, nil
 }
