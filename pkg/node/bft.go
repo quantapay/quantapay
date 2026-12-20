@@ -1054,7 +1054,7 @@ func (d *Daemon) sendLinearVote(roundLeader pqcrypto.Hash, v *zkpool.ZKVote) {
 }
 
 func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
-	if b == nil || !d.bft.enabled() {
+	if b == nil || !d.bft.enabled() || d.snapshotApplying.Load() {
 		return
 	}
 	cur := d.pool.Height()
@@ -1163,7 +1163,7 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 }
 
 func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
-	if v == nil || !d.bft.enabled() {
+	if v == nil || !d.bft.enabled() || d.snapshotApplying.Load() {
 		return
 	}
 	curHeight := d.pool.Height()
@@ -1206,7 +1206,7 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 // verifying all ML-DSA-65 signatures in parallel across CPU cores (~2-3ms at 64 validators).
 // Returns (valid, relay) so the P2P layer penalizes forged QCs and never relays stale/invalid ones.
 func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, relay bool) {
-	if qc == nil || !d.bft.enabled() {
+	if qc == nil || !d.bft.enabled() || d.snapshotApplying.Load() {
 		return true, false
 	}
 	curHeight := d.pool.Height()

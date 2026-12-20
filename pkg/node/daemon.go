@@ -115,7 +115,8 @@ type Daemon struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	wg             sync.WaitGroup
-	bftLoopStarted atomic.Bool
+	bftLoopStarted   atomic.Bool
+	snapshotApplying atomic.Bool
 }
 
 // Start initializes storage, restores persisted chain state (if any), starts PQ TLS 1.3 P2P,
@@ -1178,17 +1179,19 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 		d.syncMu.Unlock()
 		return
 	}
+	d.snapshotApplying.Store(true)
 	if err := d.pool.ReplaceFromSnapshot(snap, trustedWeights); err != nil {
+		d.snapshotApplying.Store(false)
 		log.Printf("[pqpayd] Rejected remote state snapshot #%d: %v", snap.Height, err)
 		d.syncMu.Unlock()
 		return
 	}
+	stakingAccepted := false
 	if len(snap.AuxStateJSON) > 0 {
 		var aux poolAuxSnapshot
 		if err := json.Unmarshal(snap.AuxStateJSON, &aux); err != nil {
 			log.Printf("[pqpayd] WARN: failed to decode snapshot aux_state_json at #%d: %v", snap.Height, err)
 		} else {
-			stakingAccepted := false
 			if aux.Staking != nil && d.staking != nil {
 				if err := d.verifySnapshotAuxStaking(snap, aux.Staking, trustedWeights); err != nil {
 					log.Printf("[pqpayd] REJECTED unverified snapshot staking/BFT aux state at #%d: %v", snap.Height, err)
@@ -1196,6 +1199,10 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 					log.Printf("[pqpayd] WARN: failed to apply snapshot staking state #%d: %v", snap.Height, err)
 				} else {
 					stakingAccepted = true
+					if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 && d.bft.enabled() {
+						d.bft.UpdateWeightedRoster(activeWeights)
+						d.ensureBFTLoopRunning()
+					}
 				}
 			}
 			if aux.Directory != nil && d.directory != nil {
@@ -1233,16 +1240,11 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 					d.pool.SetPolicy(mr.Policy)
 				}
 			}
-			if stakingAccepted && d.staking != nil {
-				if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 && d.bft.enabled() {
-					d.bft.UpdateWeightedRoster(activeWeights)
-					d.ensureBFTLoopRunning()
-				}
-			}
 		}
 	} else {
 		log.Printf("[pqpayd] WARN: peer sent legacy pool-only snapshot #%d without aux_state_json (staking/directory state unchanged)", snap.Height)
 	}
+	_ = stakingAccepted
 	d.saveCheckpointLocked()
 	newHeight := d.pool.Height()
 	d.bft.mu.Lock()
@@ -1250,6 +1252,7 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 	activeVals := len(d.bft.roster)
 	d.bft.mu.Unlock()
 	rootShort := d.pool.Root().Short()
+	d.snapshotApplying.Store(false)
 	d.syncMu.Unlock()
 
 	log.Printf("[pqpayd] Fast-synced verified state snapshot -> Height #%d | outputs=%d | active_vals=%d | root=%s",
