@@ -989,7 +989,7 @@ func TestBFTFutureRoundFloodRejected(t *testing.T) {
 	}
 	d.handleRemoteVote(vote)
 	d.bft.mu.Lock()
-	voteCount := len(d.bft.prevotesByDigest[fakeDigest])
+	voteCount := len(d.bft.prevotesByDigest[digestRoundKey{digest: fakeDigest, round: hugeRound}])
 	d.bft.mu.Unlock()
 	if voteCount != 0 {
 		t.Fatalf("expected future-round vote (round=%d) to be dropped, recorded %d", hugeRound, voteCount)

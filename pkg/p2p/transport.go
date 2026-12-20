@@ -144,6 +144,7 @@ type peerConn struct {
 	id              pqcrypto.Hash
 	validatorID     pqcrypto.Hash
 	addr            string
+	aliases         []string
 	conn            *tls.Conn
 	writeMu         sync.Mutex
 	curveID         tls.CurveID
@@ -151,6 +152,23 @@ type peerConn struct {
 	compactBlocks   bool
 	hotstuffLinear  bool
 	softwareVersion string
+}
+
+const maxPeerAliases = 8
+
+func (p *peerConn) addAlias(addr string) {
+	if addr == "" || addr == p.addr {
+		return
+	}
+	for _, existing := range p.aliases {
+		if existing == addr {
+			return
+		}
+	}
+	if len(p.aliases) >= maxPeerAliases {
+		return
+	}
+	p.aliases = append(p.aliases, addr)
 }
 
 func (p *peerConn) send(env *Envelope) error {
@@ -618,12 +636,17 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	var replacedConn *tls.Conn
 	if existing, dup := n.peers[pc.id]; dup {
 		if existing.softwareVersion == pc.softwareVersion {
+			existing.addAlias(remoteAddr)
 			n.mu.Unlock()
 			_ = conn.Close()
 			return nil
 		}
 		// Peer reconnected after a rolling binary upgrade while the previous TCP/Tor
 		// socket is still half-open: promote the fresh authenticated connection cleanly.
+		pc.addAlias(existing.addr)
+		for _, a := range existing.aliases {
+			pc.addAlias(a)
+		}
 		replacedConn = existing.conn
 	}
 	if replacedConn == nil && len(n.peers) >= n.guard.maxPeers() {
@@ -1524,6 +1547,7 @@ func (n *Node) PeerAddrs() []string {
 	out := make([]string, 0, len(n.peers))
 	for _, p := range n.peers {
 		out = append(out, p.addr)
+		out = append(out, p.aliases...)
 	}
 	return out
 }

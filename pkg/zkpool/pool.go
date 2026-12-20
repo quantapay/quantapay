@@ -884,11 +884,23 @@ func VerifyWeightedQuorumCert(b *ZKBlock, activeWeights map[pqcrypto.Hash]uint64
 
 // VerifyWeightedQuorumCertStrict verifies in parallel across CPU cores that a finalized ZKBlock
 // carries valid ML-DSA-65 Commit votes meeting the quorum threshold (strict > 2/3 when strict=true).
+// Every vote in QuorumCert must share a uniform round qcRound >= b.Round, supporting Tendermint
+// higher-round re-vote recovery on Polka-backed blocks.
 func VerifyWeightedQuorumCertStrict(b *ZKBlock, activeWeights map[pqcrypto.Hash]uint64, strict bool) error {
 	if b == nil {
 		return errors.New("nil ZKBlock")
 	}
-	return verifyWeightedVotesParallelWithMode(b.QuorumCert, b.Height, b.Round, VotePhaseCommit, b.HeaderDigest(), activeWeights, strict)
+	qcRound := b.Round
+	if len(b.QuorumCert) > 0 {
+		if b.QuorumCert[0] == nil {
+			return errors.New("invalid QC vote: nil vote")
+		}
+		qcRound = b.QuorumCert[0].Round
+		if qcRound < b.Round {
+			return fmt.Errorf("QC vote round %d < block round %d", qcRound, b.Round)
+		}
+	}
+	return verifyWeightedVotesParallelWithMode(b.QuorumCert, b.Height, qcRound, VotePhaseCommit, b.HeaderDigest(), activeWeights, strict)
 }
 
 // VerifyQuorumCert verifies that a finalized ZKBlock carries at least `quorum` distinct
@@ -900,6 +912,13 @@ func VerifyQuorumCert(b *ZKBlock, activeSet map[pqcrypto.Hash]struct{}, quorum i
 	if quorum <= 0 || len(activeSet) == 0 {
 		return errors.New("cannot verify quorum: empty active validator set or non-positive threshold")
 	}
+	qcRound := b.Round
+	if len(b.QuorumCert) > 0 && b.QuorumCert[0] != nil {
+		qcRound = b.QuorumCert[0].Round
+		if qcRound < b.Round {
+			return fmt.Errorf("QC vote round %d < block round %d", qcRound, b.Round)
+		}
+	}
 	hd := b.HeaderDigest()
 	seen := make(map[pqcrypto.Hash]struct{}, len(b.QuorumCert))
 	for _, v := range b.QuorumCert {
@@ -909,7 +928,7 @@ func VerifyQuorumCert(b *ZKBlock, activeSet map[pqcrypto.Hash]struct{}, quorum i
 		if v.Phase != VotePhaseCommit {
 			return errors.New("QC contains non-commit prevote")
 		}
-		if v.Height != b.Height || v.Round != b.Round || v.BlockDigest != hd {
+		if v.Height != b.Height || v.Round != qcRound || v.BlockDigest != hd {
 			return errors.New("QC vote height/round/digest mismatch")
 		}
 		if _, authorized := activeSet[v.VoterID]; !authorized {

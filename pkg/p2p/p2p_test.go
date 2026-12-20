@@ -400,3 +400,51 @@ func TestP2PAuditHardeningPreAuthGzipVotesAndCompactBounds(t *testing.T) {
 	}
 	_ = net.IP{}
 }
+
+func TestDuplicatePeerDialRecordsAliasInPeerAddrs(t *testing.T) {
+	id1, _ := pqcrypto.GenerateIdentity()
+	id2, _ := pqcrypto.GenerateIdentity()
+	n1, err := NewNode(id1, "127.0.0.1:0", Handlers{})
+	if err != nil {
+		t.Fatalf("NewNode 1: %v", err)
+	}
+	defer n1.Close()
+	n2, err := NewNode(id2, "127.0.0.1:0", Handlers{})
+	if err != nil {
+		t.Fatalf("NewNode 2: %v", err)
+	}
+	defer n2.Close()
+
+	// n2 connects inbound to n1; n1 records n2's ephemeral remote address.
+	if err := n2.Connect(n1.Addr()); err != nil {
+		t.Fatalf("n2 connect n1: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && n1.PeerCount() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n1.PeerCount() == 0 {
+		t.Fatal("n1 did not register inbound peer n2")
+	}
+
+	// n1 now dials n2 by its distinct listen address (e.g. DNS name in production).
+	_, port, err := net.SplitHostPort(n2.Addr())
+	if err != nil {
+		t.Fatalf("split n2 addr: %v", err)
+	}
+	alias := "localhost:" + port
+	if err := n1.Connect(alias); err != nil {
+		t.Fatalf("n1 duplicate connect alias %s: %v", alias, err)
+	}
+
+	found := false
+	for _, a := range n1.PeerAddrs() {
+		if a == alias {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected PeerAddrs() to record alias %q, got %v", alias, n1.PeerAddrs())
+	}
+}

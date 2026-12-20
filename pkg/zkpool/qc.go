@@ -210,6 +210,13 @@ func VerifySnapshotTipWeightedQCStrict(b *ZKBlock, trustedWeights map[pqcrypto.H
 	if len(b.QuorumCert) == 0 {
 		return errors.New("snapshot tip block missing ML-DSA-65 QuorumCert")
 	}
+	if b.QuorumCert[0] == nil {
+		return errors.New("invalid snapshot QC vote: nil vote")
+	}
+	qcRound := b.QuorumCert[0].Round
+	if qcRound < b.Round {
+		return fmt.Errorf("snapshot QC vote round %d < block round %d", qcRound, b.Round)
+	}
 
 	needed := WeightedQuorumThresholdFor(totalTrusted, strict)
 	hd := b.HeaderDigest()
@@ -223,7 +230,7 @@ func VerifySnapshotTipWeightedQCStrict(b *ZKBlock, trustedWeights map[pqcrypto.H
 		if v.Phase != VotePhaseCommit {
 			return fmt.Errorf("snapshot QC vote phase mismatch: got %d, want %d", v.Phase, VotePhaseCommit)
 		}
-		if v.Height != b.Height || v.Round != b.Round || v.BlockDigest != hd {
+		if v.Height != b.Height || v.Round != qcRound || v.BlockDigest != hd {
 			return errors.New("snapshot QC vote height/round/digest mismatch")
 		}
 		if _, dup := seen[v.VoterID]; dup {
