@@ -839,3 +839,228 @@ func TestBFTNoDeadlockOn2vs2SplitLockRecoveryAtHigherRound(t *testing.T) {
 		t.Fatalf("higher-round recovery QC failed VerifySnapshotTipWeightedQCStrict: %v", err)
 	}
 }
+
+func TestBFTPacemakerFPlusOneCatchUpAndBackoffBreaksStaggeredClockLivelock(t *testing.T) {
+	base := 3 * time.Second
+	if got := bftRoundDuration(base, 0); got != base {
+		t.Fatalf("round 0 duration: got %v want %v", got, base)
+	}
+	if got := bftRoundDuration(base, 1); got != base {
+		t.Fatalf("round 1 duration: got %v want %v", got, base)
+	}
+	if got := bftRoundDuration(base, 2); got <= base {
+		t.Fatalf("expected round 2 duration > %v, got %v", base, got)
+	}
+	if got := bftRoundDuration(base, 50); got != 6*base {
+		t.Fatalf("expected capped round duration %v, got %v", 6*base, got)
+	}
+	if got := bftRoundForElapsed(base, base); got != 0 {
+		t.Fatalf("elapsed=base: got round %d want 0", got)
+	}
+	if got := bftRoundForElapsed(base, 2*base); got != 1 {
+		t.Fatalf("elapsed=2*base: got round %d want 1", got)
+	}
+	if got := bftRoundForElapsed(base, 3*base); got != 2 {
+		t.Fatalf("elapsed=3*base: got round %d want 2", got)
+	}
+
+	id1, _ := pqcrypto.GenerateIdentity()
+	id2, _ := pqcrypto.GenerateIdentity()
+	id3, _ := pqcrypto.GenerateIdentity()
+	id4, _ := pqcrypto.GenerateIdentity()
+	valIDs := []string{
+		consensus.ValidatorID(id1).Hex(),
+		consensus.ValidatorID(id2).Hex(),
+		consensus.ValidatorID(id3).Hex(),
+		consensus.ValidatorID(id4).Hex(),
+	}
+	d, err := Start(Config{
+		DataDir:       t.TempDir(),
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    valIDs,
+		BlockInterval: 10 * time.Second,
+		Policy:        monetary.DevnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start d: %v", err)
+	}
+	defer d.Stop()
+	d.identity = id4
+	d.bft.mu.Lock()
+	d.bft.selfID = consensus.ValidatorID(id4)
+	d.bft.selfInRoster = true
+	d.bft.heightEnteredAt = time.Now()
+	d.bft.mu.Unlock()
+
+	w1 := zkpool.NewZKWallet(id1)
+	cand7, err := d.pool.BuildCandidateBlock(id1, w1.Address(), nil, 7)
+	if err != nil {
+		t.Fatalf("build cand7: %v", err)
+	}
+	hd7 := cand7.HeaderDigest()
+
+	// 1. Single validator (1/4 <= 1/3 stake) at round 10 MUST NOT trigger f+1 round catch-up.
+	pv1r10, _ := zkpool.SignZKPhaseVote(id1, 1, 10, zkpool.VotePhasePrevote, hd7)
+	d.bft.mu.Lock()
+	d.bft.candidates[hd7] = cand7
+	d.bft.lockedDigest[1] = hd7
+	d.bft.lockedRound[1] = 7
+	d.bft.lockedBlock[1] = cand7
+	d.recordVoteLocked(pv1r10)
+	if d.maybeSyncRoundFromVotesLocked(1) {
+		d.bft.mu.Unlock()
+		t.Fatal("SAFETY FAILURE: 1/4 (<= 1/3) stake triggered f+1 round catch-up")
+	}
+	d.bft.mu.Unlock()
+
+	// 2. Second validator (2/4 > 1/3 stake) at round 10 MUST advance lagging node to round 10.
+	pv2r10, _ := zkpool.SignZKPhaseVote(id2, 1, 10, zkpool.VotePhasePrevote, hd7)
+	d.bft.mu.Lock()
+	d.recordVoteLocked(pv2r10)
+	if !d.maybeSyncRoundFromVotesLocked(1) {
+		d.bft.mu.Unlock()
+		t.Fatal("LIVENESS FAILURE: 2/4 (> 1/3) stake failed to trigger f+1 round catch-up")
+	}
+	srH := d.bft.syncedRoundHeight
+	sr := d.bft.syncedRound
+	srAt := d.bft.syncedRoundEnteredAt
+	curR := d.currentBFTRoundLocked()
+	d.bft.mu.Unlock()
+	if srH != 1 || sr != 10 || srAt.IsZero() || curR != 10 {
+		t.Fatalf("expected syncedRound=(h=1,r=10,non-zero time,cur=10), got (h=%d,r=%d,zero=%v,cur=%d)",
+			srH, sr, srAt.IsZero(), curR)
+	}
+
+	// 3. Re-vote recovery at round 10 with id3 commit converges & finalizes cand7 cleanly.
+	pv3r10, _ := zkpool.SignZKPhaseVote(id3, 1, 10, zkpool.VotePhasePrevote, hd7)
+	cm1r10, _ := zkpool.SignZKPhaseVote(id1, 1, 10, zkpool.VotePhaseCommit, hd7)
+	cm2r10, _ := zkpool.SignZKPhaseVote(id2, 1, 10, zkpool.VotePhaseCommit, hd7)
+	d.bft.mu.Lock()
+	d.recordVoteLocked(pv3r10)
+	d.recordVoteLocked(cm1r10)
+	d.recordVoteLocked(cm2r10)
+	pv4r10, err := d.bft.signVoteLocked(id4, 1, 10, zkpool.VotePhasePrevote, hd7)
+	if err != nil || pv4r10 == nil {
+		d.bft.mu.Unlock()
+		t.Fatalf("sign Prevote(r=10): pv=%v err=%v", pv4r10 != nil, err)
+	}
+	d.recordVoteLocked(pv4r10)
+	_, c10, fin10, _ := d.advanceConsensusLocked(hd7, 10)
+	weights := make(map[pqcrypto.Hash]uint64, len(d.bft.weights))
+	for k, v := range d.bft.weights {
+		weights[k] = v
+	}
+	d.bft.mu.Unlock()
+
+	if c10 == nil || fin10 == nil {
+		t.Fatalf("LIVENESS FAILURE: lagging validator failed to commit & finalize at caught-up round 10: c10=%v fin10=%v",
+			c10 != nil, fin10 != nil)
+	}
+	if err := zkpool.VerifyWeightedQuorumCertStrict(fin10, weights, false); err != nil {
+		t.Fatalf("caught-up finalized block failed VerifyWeightedQuorumCertStrict: %v", err)
+	}
+}
+
+func TestBFTRestartWithLockedBlockAndHigherMaxSignedRoundResumesAtSyncedRound(t *testing.T) {
+	id1, _ := pqcrypto.GenerateIdentity()
+	id2, _ := pqcrypto.GenerateIdentity()
+	id3, _ := pqcrypto.GenerateIdentity()
+	valIDs := []string{
+		consensus.ValidatorID(id1).Hex(),
+		consensus.ValidatorID(id2).Hex(),
+		consensus.ValidatorID(id3).Hex(),
+	}
+	dir := t.TempDir()
+	d, err := Start(Config{
+		DataDir:       dir,
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    valIDs,
+		BlockInterval: 10 * time.Second,
+		Policy:        monetary.DevnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("start d: %v", err)
+	}
+	w1 := zkpool.NewZKWallet(id1)
+	cand7, err := d.pool.BuildCandidateBlock(id1, w1.Address(), nil, 7)
+	if err != nil {
+		d.Stop()
+		t.Fatalf("build cand7: %v", err)
+	}
+	hd7 := cand7.HeaderDigest()
+	d.Stop()
+
+	st := bftPersistState{
+		FinalizedHeight: 0,
+		MaxSignedHeight: 1,
+		MaxSignedRound:  500,
+		SignedVotes: []bftSignedVoteRecord{
+			{Height: 1, Round: 500, Phase: zkpool.VotePhasePrevote, Digest: hd7},
+		},
+		LockedHeight: 1,
+		LockedRound:  7,
+		LockedDigest: hd7,
+		LockedBlock:  cand7,
+	}
+	raw, err := json.Marshal(&st)
+	if err != nil {
+		t.Fatalf("marshal bft_state.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bft_state.json"), raw, 0o600); err != nil {
+		t.Fatalf("write bft_state.json: %v", err)
+	}
+
+	dReboot, err := Start(Config{
+		DataDir:       dir,
+		P2PListen:     "127.0.0.1:0",
+		RPCListen:     "127.0.0.1:0",
+		Validators:    valIDs,
+		BlockInterval: 10 * time.Second,
+		Policy:        monetary.DevnetPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("restart dReboot: %v", err)
+	}
+	defer dReboot.Stop()
+	dReboot.identity = id2
+	dReboot.bft.mu.Lock()
+	dReboot.bft.selfID = consensus.ValidatorID(id2)
+	dReboot.bft.selfInRoster = true
+	sr := dReboot.bft.syncedRound
+	srAt := dReboot.bft.syncedRoundEnteredAt
+	curR := dReboot.currentBFTRoundLocked()
+	dReboot.bft.mu.Unlock()
+
+	if sr != 501 || srAt.IsZero() || curR < 501 {
+		t.Fatalf("expected locked restart to resume at syncedRound=501 (non-zero time, cur>=501), got sr=%d zero=%v curR=%d",
+			sr, srAt.IsZero(), curR)
+	}
+
+	pv1r501, _ := zkpool.SignZKPhaseVote(id1, 1, 501, zkpool.VotePhasePrevote, hd7)
+	cm1r501, _ := zkpool.SignZKPhaseVote(id1, 1, 501, zkpool.VotePhaseCommit, hd7)
+	dReboot.bft.mu.Lock()
+	pv2r501, err := dReboot.bft.signVoteLocked(id2, 1, 501, zkpool.VotePhasePrevote, hd7)
+	if err != nil || pv2r501 == nil {
+		dReboot.bft.mu.Unlock()
+		t.Fatalf("sign Prevote(r=501): pv=%v err=%v", pv2r501 != nil, err)
+	}
+	dReboot.recordVoteLocked(pv1r501)
+	dReboot.recordVoteLocked(pv2r501)
+	dReboot.recordVoteLocked(cm1r501)
+	_, c501, fin501, _ := dReboot.advanceConsensusLocked(hd7, 501)
+	weights := make(map[pqcrypto.Hash]uint64, len(dReboot.bft.weights))
+	for k, v := range dReboot.bft.weights {
+		weights[k] = v
+	}
+	dReboot.bft.mu.Unlock()
+
+	if c501 == nil || fin501 == nil {
+		t.Fatalf("LIVENESS FAILURE: restarted locked node failed to finalize at round 501: c501=%v fin501=%v",
+			c501 != nil, fin501 != nil)
+	}
+	if err := zkpool.VerifyWeightedQuorumCertStrict(fin501, weights, false); err != nil {
+		t.Fatalf("post-restart finalized block failed VerifyWeightedQuorumCertStrict: %v", err)
+	}
+}

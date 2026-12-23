@@ -356,7 +356,7 @@ func (n *Node) broadcastBlockAdaptive(exclude pqcrypto.Hash, b *zkpool.ZKBlock, 
 		compactMsgType = MsgZKCompactProposal
 	}
 
-	for _, p := range targets {
+	sendOne := func(p *peerConn) {
 		if compact != nil && p.compactBlocks {
 			if err := p.sendTyped(compactMsgType, 0, compact, &n.wire); err == nil {
 				n.wire.compactSent.Add(1)
@@ -364,8 +364,21 @@ func (n *Node) broadcastBlockAdaptive(exclude pqcrypto.Hash, b *zkpool.ZKBlock, 
 					n.wire.compactBytesSaved.Add(savedEstimate - uint64(len(compact.TxHashes)*32))
 				}
 			}
-			continue
+			return
 		}
 		_ = p.sendTyped(fullMsgType, 0, b, &n.wire)
 	}
+	if len(targets) == 1 {
+		sendOne(targets[0])
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for _, p := range targets {
+		go func(pc *peerConn) {
+			defer wg.Done()
+			sendOne(pc)
+		}(p)
+	}
+	wg.Wait()
 }

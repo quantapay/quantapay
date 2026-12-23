@@ -171,6 +171,13 @@ func (p *peerConn) addAlias(addr string) {
 	p.aliases = append(p.aliases, addr)
 }
 
+func peerWriteDeadline(payloadBytes int) time.Duration {
+	if payloadBytes <= 64*1024 {
+		return 5 * time.Second
+	}
+	return 15 * time.Second
+}
+
 func (p *peerConn) send(env *Envelope) error {
 	raw, err := json.Marshal(env)
 	if err != nil {
@@ -184,7 +191,7 @@ func (p *peerConn) send(env *Envelope) error {
 
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	_ = p.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_ = p.conn.SetWriteDeadline(time.Now().Add(peerWriteDeadline(len(raw))))
 	if _, err := p.conn.Write(hdr[:]); err != nil {
 		return err
 	}
@@ -1415,25 +1422,26 @@ func (n *Node) broadcastQCAdaptive(exclude pqcrypto.Hash, qc *zkpool.ZKQuorumCer
 
 	var binFrame []byte
 	for _, p := range targets {
+		if p.hotstuffLinear && p.binaryWire {
+			if payload, flags, err := encodeGobPayload(qc); err == nil {
+				binFrame, _ = marshalBinaryFrame(MsgZKQuorumCert, relayTTL, flags, payload)
+			}
+			break
+		}
+	}
+	sendOne := func(p *peerConn) {
 		if p.hotstuffLinear {
-			if p.binaryWire {
-				if binFrame == nil {
-					if payload, flags, err := encodeGobPayload(qc); err == nil {
-						binFrame, _ = marshalBinaryFrame(MsgZKQuorumCert, relayTTL, flags, payload)
-					}
+			if p.binaryWire && len(binFrame) > 0 {
+				if err := p.sendRawFrame(binFrame); err == nil {
+					n.wire.binarySent.Add(1)
+					n.wire.linearQCsSent.Add(1)
 				}
-				if binFrame != nil {
-					if err := p.sendRawFrame(binFrame); err == nil {
-						n.wire.binarySent.Add(1)
-						n.wire.linearQCsSent.Add(1)
-					}
-					continue
-				}
+				return
 			}
 			if err := p.sendTyped(MsgZKQuorumCert, relayTTL, qc, &n.wire); err == nil {
 				n.wire.linearQCsSent.Add(1)
 			}
-			continue
+			return
 		}
 		// Backward-compatible rolling upgrade fallback for pre-10.1 peers: send individual votes.
 		for _, v := range qc.Votes {
@@ -1442,6 +1450,19 @@ func (n *Node) broadcastQCAdaptive(exclude pqcrypto.Hash, qc *zkpool.ZKQuorumCer
 			}
 		}
 	}
+	if len(targets) == 1 {
+		sendOne(targets[0])
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for _, p := range targets {
+		go func(pc *peerConn) {
+			defer wg.Done()
+			sendOne(pc)
+		}(p)
+	}
+	wg.Wait()
 }
 
 func (n *Node) markQCSeen(id pqcrypto.Hash) bool {
@@ -1606,10 +1627,22 @@ func (n *Node) broadcastExcept(exclude pqcrypto.Hash, env *Envelope) {
 		}
 	}
 	n.mu.RUnlock()
-
-	for _, p := range targets {
-		_ = p.sendEnvelopeFrame(env, &n.wire)
+	if len(targets) == 0 {
+		return
 	}
+	if len(targets) == 1 {
+		_ = targets[0].sendEnvelopeFrame(env, &n.wire)
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for _, p := range targets {
+		go func(pc *peerConn) {
+			defer wg.Done()
+			_ = pc.sendEnvelopeFrame(env, &n.wire)
+		}(p)
+	}
+	wg.Wait()
 }
 
 // broadcastTypedExcept encodes v ONCE in binary (for CapBinaryWire peers) and ONCE in JSON
@@ -1648,7 +1681,7 @@ func (n *Node) broadcastTypedExcept(exclude pqcrypto.Hash, msgType MsgType, ttl 
 		}
 	}
 
-	for _, p := range targets {
+	sendOne := func(p *peerConn) {
 		if p.binaryWire && len(binFrame) > 0 {
 			if err := p.sendRawFrame(binFrame); err == nil {
 				n.wire.binarySent.Add(1)
@@ -1659,6 +1692,19 @@ func (n *Node) broadcastTypedExcept(exclude pqcrypto.Hash, msgType MsgType, ttl 
 			}
 		}
 	}
+	if len(targets) == 1 {
+		sendOne(targets[0])
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for _, p := range targets {
+		go func(pc *peerConn) {
+			defer wg.Done()
+			sendOne(pc)
+		}(p)
+	}
+	wg.Wait()
 }
 
 func (n *Node) pickStemPeer(exclude pqcrypto.Hash) *peerConn {

@@ -162,7 +162,7 @@ func (p *peerConn) sendRawFrame(frame []byte) error {
 
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	_ = p.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_ = p.conn.SetWriteDeadline(time.Now().Add(peerWriteDeadline(len(frame))))
 	if _, err := p.conn.Write(hdr[:]); err != nil {
 		return err
 	}

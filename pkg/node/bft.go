@@ -29,6 +29,50 @@ const MaxBFTRoundLookahead uint64 = 64
 // so prolonged round stalls cannot leak unbounded candidate blocks, votes, or QCs.
 const MaxBFTRoundHistory uint64 = 64
 
+// bftRoundDuration returns the pacemaker duration for the given round, keeping rounds 0 and 1
+// at base (preserving fast block interval and immediate failover) and backing off smoothly
+// for round >= 2 up to a 6x base cap so staggered validator clocks converge without spinning.
+func bftRoundDuration(base time.Duration, round uint64) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	if round <= 1 {
+		return base
+	}
+	step := round - 1
+	if step > 10 {
+		step = 10
+	}
+	return base + time.Duration(step)*(base/2)
+}
+
+func bftAdvanceRoundFrom(base time.Duration, startRound uint64, elapsed time.Duration) uint64 {
+	if base <= 0 || elapsed <= 0 {
+		return startRound
+	}
+	r := startRound
+	for r < 11 {
+		dur := bftRoundDuration(base, r)
+		if dur <= 0 || elapsed < dur {
+			return r
+		}
+		elapsed -= dur
+		r++
+	}
+	maxDur := bftRoundDuration(base, 11)
+	if maxDur > 0 && elapsed >= maxDur {
+		r += uint64(elapsed / maxDur)
+	}
+	return r
+}
+
+func bftRoundForElapsed(base time.Duration, elapsed time.Duration) uint64 {
+	if base <= 0 || elapsed < base {
+		return 0
+	}
+	return bftAdvanceRoundFrom(base, 0, elapsed-base)
+}
+
 func (d *Daemon) currentBFTRoundLocked() uint64 {
 	if d == nil || d.cfg.BlockInterval <= 0 || d.bft.heightEnteredAt.IsZero() {
 		return 0
@@ -40,13 +84,15 @@ func (d *Daemon) currentBFTRoundLocked() uint64 {
 			return 0
 		}
 	}
-	var round uint64
-	elapsed := time.Since(d.bft.heightEnteredAt)
-	if elapsed >= d.cfg.BlockInterval {
-		round = uint64(elapsed/d.cfg.BlockInterval) - 1
-	}
-	if d.bft.syncedRoundHeight == d.bft.trackedHeight+1 && d.bft.syncedRound > round {
-		round = d.bft.syncedRound
+	round := bftRoundForElapsed(d.cfg.BlockInterval, time.Since(d.bft.heightEnteredAt))
+	if d.bft.syncedRoundHeight == d.bft.trackedHeight+1 && d.bft.syncedRound > 0 {
+		sr := d.bft.syncedRound
+		if !d.bft.syncedRoundEnteredAt.IsZero() {
+			sr = bftAdvanceRoundFrom(d.cfg.BlockInterval, sr, time.Since(d.bft.syncedRoundEnteredAt))
+		}
+		if sr > round {
+			round = sr
+		}
 	}
 	return round
 }
@@ -151,10 +197,12 @@ type bftState struct {
 	selfID           pqcrypto.Hash
 	selfInRoster     bool
 	quorum           int
-	trackedHeight     uint64
-	heightEnteredAt   time.Time
-	syncedRoundHeight uint64
-	syncedRound       uint64
+	trackedHeight        uint64
+	heightEnteredAt      time.Time
+	syncedRoundHeight    uint64
+	syncedRound          uint64
+	syncedRoundEnteredAt time.Time
+	highestRoundByVoter  map[pqcrypto.Hash]uint64
 	proposed         map[heightRoundKey]bool
 	prevotedRound    map[heightRoundKey]pqcrypto.Hash
 	lockedDigest     map[uint64]pqcrypto.Hash
@@ -183,8 +231,9 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 	bs := &bftState{
 		rosterSet:        make(map[pqcrypto.Hash]struct{}),
 		weights:          make(map[pqcrypto.Hash]uint64),
-		selfID:           selfID,
-		heightEnteredAt:  time.Now(),
+		selfID:              selfID,
+		heightEnteredAt:     time.Now(),
+		highestRoundByVoter: make(map[pqcrypto.Hash]uint64),
 		proposed:         make(map[heightRoundKey]bool),
 		prevotedRound:    make(map[heightRoundKey]pqcrypto.Hash),
 		lockedDigest:     make(map[uint64]pqcrypto.Hash),
@@ -372,7 +421,9 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 	if b.syncedRoundHeight <= committedHeight {
 		b.syncedRoundHeight = 0
 		b.syncedRound = 0
+		b.syncedRoundEnteredAt = time.Time{}
 	}
+	b.highestRoundByVoter = make(map[pqcrypto.Hash]uint64)
 	b.restartedLock = false
 	if b.lastCommitVote != nil && b.lastCommitVote.Height <= committedHeight {
 		b.lastCommitVote = nil
@@ -574,9 +625,16 @@ func (b *bftState) AttachStateFile(path string, restoredHeight uint64) error {
 			b.bestPolkaQC[st.LockedHeight] = st.LockedPolkaQC
 		}
 	}
-	if maxR, ok := b.maxSignedRound[restoredHeight+1]; ok && b.lockedBlock[restoredHeight+1] == nil {
+	if maxR, ok := b.maxSignedRound[restoredHeight+1]; ok {
 		b.syncedRoundHeight = restoredHeight + 1
-		b.syncedRound = maxR + 1
+		if b.lockedBlock[restoredHeight+1] != nil && b.lockedRound[restoredHeight+1] == maxR {
+			b.syncedRound = maxR
+		} else {
+			b.syncedRound = maxR + 1
+		}
+		if b.syncedRound > 0 {
+			b.syncedRoundEnteredAt = time.Now()
+		}
 	}
 	if st.CommittedHeight > restoredHeight {
 		b.committedRound[st.CommittedHeight] = st.CommittedRound
@@ -861,17 +919,12 @@ func (d *Daemon) bftTick() {
 	if hasPending && d.cfg.FastBlockDelay > 0 && d.cfg.FastBlockDelay < round0Wait {
 		round0Wait = d.cfg.FastBlockDelay
 	}
-	if elapsed < round0Wait {
+	hasSyncedRound := d.bft.syncedRoundHeight == nextHeight && d.bft.syncedRound > 0
+	if !hasSyncedRound && elapsed < round0Wait {
 		d.bft.mu.Unlock()
 		return
 	}
-	var round uint64
-	if elapsed >= d.cfg.BlockInterval {
-		round = uint64(elapsed/d.cfg.BlockInterval) - 1
-	}
-	if d.bft.syncedRoundHeight == nextHeight && d.bft.syncedRound > round {
-		round = d.bft.syncedRound
-	}
+	round := d.currentBFTRoundLocked()
 	d.bft.pruneOldRoundsLocked(nextHeight, round)
 	leader := d.bft.leaderFor(nextHeight, round)
 	key := heightRoundKey{height: nextHeight, round: round}
@@ -899,6 +952,10 @@ func (d *Daemon) bftTick() {
 	if reVoteBlk != nil {
 		if (baseRound < round || (baseRound == round && d.bft.restartedLock)) && !d.bft.proposed[key] {
 			d.bft.proposed[key] = true
+			if round == 1 || round%5 == 0 {
+				log.Printf("[pqpayd] BFT re-voting Polka block #%d (base_round=%d -> round=%d, digest=%s)",
+					nextHeight, baseRound, round, baseDig.Short())
+			}
 			baseRK := digestRoundKey{digest: baseDig, round: baseRound}
 			if basePolkaQC == nil && len(d.bft.prevotesByDigest[baseRK]) > 0 {
 				pv := make([]*zkpool.ZKVote, 0, len(d.bft.prevotesByDigest[baseRK]))
@@ -1015,10 +1072,14 @@ func (d *Daemon) bftTick() {
 	// PolkaQC once >=2/3 prevotes arrive), sending individual vote frames only to legacy pre-10.1 peers.
 	d.sendLinearVote(roundLeader, prevote)
 	if polkaQC != nil {
-		d.broadcastLinearQC(polkaQC, false)
+		d.broadcastLinearQC(polkaQC, polkaQC.Round >= 2)
 	}
 	if myCommit != nil {
-		d.sendLinearVote(roundLeader, myCommit)
+		if myCommit.Round >= 2 {
+			_ = d.net.BroadcastZKVote(myCommit)
+		} else {
+			d.sendLinearVote(roundLeader, myCommit)
+		}
 	}
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
@@ -1152,10 +1213,14 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 		d.sendLinearVote(expectedLeader, myPrevote)
 	}
 	if polkaQC != nil {
-		d.broadcastLinearQC(polkaQC, false)
+		d.broadcastLinearQC(polkaQC, polkaQC.Round >= 2)
 	}
 	if myCommit != nil {
-		d.sendLinearVote(roundLeader, myCommit)
+		if myCommit.Round >= 2 {
+			_ = d.net.BroadcastZKVote(myCommit)
+		} else {
+			d.sendLinearVote(roundLeader, myCommit)
+		}
 	}
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
@@ -1186,16 +1251,25 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 	var myCommit *zkpool.ZKVote
 	var finalized *zkpool.ZKBlock
 	var roundLeader pqcrypto.Hash
+	var roundAdvanced bool
 	d.bft.mu.Lock()
 	d.recordVoteLocked(v)
+	roundAdvanced = d.maybeSyncRoundFromVotesLocked(v.Height)
 	polkaQC, myCommit, finalized, roundLeader = d.advanceConsensusLocked(v.BlockDigest, v.Round)
 	d.bft.mu.Unlock()
 
+	if roundAdvanced {
+		d.wakeBFT()
+	}
 	if polkaQC != nil {
-		d.broadcastLinearQC(polkaQC, false)
+		d.broadcastLinearQC(polkaQC, polkaQC.Round >= 2)
 	}
 	if myCommit != nil {
-		d.sendLinearVote(roundLeader, myCommit)
+		if myCommit.Round >= 2 {
+			_ = d.net.BroadcastZKVote(myCommit)
+		} else {
+			d.sendLinearVote(roundLeader, myCommit)
+		}
 	}
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
@@ -1234,14 +1308,23 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	var myCommit *zkpool.ZKVote
 	var finalized *zkpool.ZKBlock
 	var roundLeader pqcrypto.Hash
+	var roundAdvanced bool
 	d.bft.mu.Lock()
 	d.bft.pruneOldRoundsLocked(qc.Height, qc.Round)
-	if qc.Height == d.bft.trackedHeight+1 && qc.Round > d.bft.syncedRound {
-		d.bft.syncedRoundHeight = qc.Height
-		d.bft.syncedRound = qc.Round
+	if qc.Height == d.bft.trackedHeight+1 {
+		cur := d.currentBFTRoundLocked()
+		if qc.Round > cur {
+			d.bft.syncedRoundHeight = qc.Height
+			d.bft.syncedRound = qc.Round
+			d.bft.syncedRoundEnteredAt = time.Now()
+			roundAdvanced = true
+		}
 	}
 	for _, v := range qc.Votes {
 		d.recordVoteLocked(v)
+	}
+	if d.maybeSyncRoundFromVotesLocked(qc.Height) {
+		roundAdvanced = true
 	}
 	rk := digestRoundKey{digest: qc.BlockDigest, round: qc.Round}
 	if qc.Phase == zkpool.VotePhasePrevote {
@@ -1257,11 +1340,18 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	polkaQC, myCommit, finalized, roundLeader = d.advanceConsensusLocked(qc.BlockDigest, qc.Round)
 	d.bft.mu.Unlock()
 
+	if roundAdvanced {
+		d.wakeBFT()
+	}
 	if polkaQC != nil {
-		d.broadcastLinearQC(polkaQC, false)
+		d.broadcastLinearQC(polkaQC, polkaQC.Round >= 2)
 	}
 	if myCommit != nil {
-		d.sendLinearVote(roundLeader, myCommit)
+		if myCommit.Round >= 2 {
+			_ = d.net.BroadcastZKVote(myCommit)
+		} else {
+			d.sendLinearVote(roundLeader, myCommit)
+		}
 	}
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
@@ -1269,7 +1359,49 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	return true, true
 }
 
+// maybeSyncRoundFromVotesLocked implements Tendermint f+1 (> totalStake/3) round catch-up so
+// lagging validators jump to the active consensus round without being triggered by <= 1/3 Byzantine stake.
+func (d *Daemon) maybeSyncRoundFromVotesLocked(height uint64) bool {
+	if height != d.bft.trackedHeight+1 || d.bft.totalStake == 0 || len(d.bft.highestRoundByVoter) == 0 {
+		return false
+	}
+	seenRounds := make(map[uint64]struct{}, len(d.bft.highestRoundByVoter))
+	rounds := make([]uint64, 0, len(d.bft.highestRoundByVoter))
+	for _, r := range d.bft.highestRoundByVoter {
+		if _, dup := seenRounds[r]; !dup {
+			seenRounds[r] = struct{}{}
+			rounds = append(rounds, r)
+		}
+	}
+	sort.Slice(rounds, func(i, j int) bool { return rounds[i] > rounds[j] })
+	threshold := d.bft.totalStake / 3
+	for _, r := range rounds {
+		var stake uint64
+		for voterID, vr := range d.bft.highestRoundByVoter {
+			if vr >= r {
+				stake += d.bft.weights[voterID]
+			}
+		}
+		if stake > threshold {
+			cur := d.currentBFTRoundLocked()
+			if r > cur && r-cur <= MaxBFTRoundLookahead {
+				d.bft.syncedRoundHeight = height
+				d.bft.syncedRound = r
+				d.bft.syncedRoundEnteredAt = time.Now()
+				return true
+			}
+			return false
+		}
+	}
+	return false
+}
+
 func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
+	if v.Height == d.bft.trackedHeight+1 && d.bft.weights[v.VoterID] > 0 {
+		if prevR, ok := d.bft.highestRoundByVoter[v.VoterID]; !ok || v.Round > prevR {
+			d.bft.highestRoundByVoter[v.VoterID] = v.Round
+		}
+	}
 	vk := voterRoundPhaseKey{height: v.Height, round: v.Round, phase: v.Phase, voter: v.VoterID}
 	if prev, seen := d.bft.voterSightings[vk]; seen && prev != v.BlockDigest {
 		d.bft.equivocations++
@@ -1324,8 +1456,9 @@ func (d *Daemon) advanceConsensusLocked(digest pqcrypto.Hash, round uint64) (emi
 			}
 			qc := zkpool.BuildZKQuorumCert(cand.Height, round, zkpool.VotePhasePrevote, digest, pv)
 			d.bft.polkaQCByDigest[rk] = qc
-			// In HotStuff O(N), ONLY the round leader fans out PolkaQC once (1 -> N)!
-			if roundLeader == d.bft.selfID {
+			// In HotStuff O(N), ONLY the round leader fans out PolkaQC on rounds 0 & 1 (1 -> N);
+			// on recovery rounds >= 2, any node that observes the PolkaQC fans it out for liveness.
+			if roundLeader == d.bft.selfID || round >= 2 {
 				emitPolkaQC = qc
 			}
 		}
