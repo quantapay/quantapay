@@ -337,19 +337,12 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
 			return false
 		}
-		if ftx := swap.ExtractFundingTx(op); ftx != nil {
-			_ = d.SubmitRawZKTransaction(ftx)
-		}
 	default:
 		if d.staking == nil {
 			return false
 		}
 		if err := d.staking.ValidateStateOp(op, d.pool.Height()+1, d.pool); err != nil {
 			return false
-		}
-		// If the op carries a shielded BondTx, admit & gossip it via Dandelion++ too.
-		if btx := staking.ExtractBondTx(op); btx != nil {
-			_ = d.SubmitRawZKTransaction(btx)
 		}
 	}
 	oid := op.OpID()
@@ -364,6 +357,20 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	}
 	d.stateOpPool[oid] = zkpool.StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)}
 	d.mu.Unlock()
+	if swap.IsSwapStateOp(op.Kind) {
+		if ftx := swap.ExtractFundingTx(op); ftx != nil {
+			if err := d.SubmitRawZKTransaction(ftx); err != nil {
+				d.mu.Lock()
+				delete(d.stateOpPool, oid)
+				d.mu.Unlock()
+				return false
+			}
+		}
+	} else if !subscription.IsSubscriptionStateOp(op.Kind) && op.Kind != zkpool.StateOpDirectoryRegister && op.Kind != zkpool.StateOpOraclePriceVote && d.staking != nil {
+		if btx := staking.ExtractBondTx(op); btx != nil {
+			_ = d.SubmitRawZKTransaction(btx)
+		}
+	}
 	d.wakeBFT()
 	return true
 }

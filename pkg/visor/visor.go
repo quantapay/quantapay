@@ -94,13 +94,96 @@ type Config struct {
 
 // PersistedState tracks active, staged, previous, and rolled-back versions across restarts.
 type PersistedState struct {
-	CurrentVersion  string            `json:"current_version"`
-	PreviousVersion string            `json:"previous_version,omitempty"`
-	StagedVersion   string            `json:"staged_version,omitempty"`
-	LastUpgradeUTC  string            `json:"last_upgrade_utc,omitempty"`
-	LastRollbackUTC string            `json:"last_rollback_utc,omitempty"`
-	PendingSince    map[string]string `json:"pending_since,omitempty"`
-	BadVersions     map[string]string `json:"bad_versions,omitempty"`
+	CurrentVersion         string            `json:"current_version"`
+	PreviousVersion        string            `json:"previous_version,omitempty"`
+	StagedVersion          string            `json:"staged_version,omitempty"`
+	LastUpgradeUTC         string            `json:"last_upgrade_utc,omitempty"`
+	LastRollbackUTC        string            `json:"last_rollback_utc,omitempty"`
+	LastManifestCreatedUTC string            `json:"last_manifest_created_utc,omitempty"`
+	LastActivationHeight   uint64            `json:"last_activation_height,omitempty"`
+	PendingSince           map[string]string `json:"pending_since,omitempty"`
+	BadVersions            map[string]string `json:"bad_versions,omitempty"`
+}
+
+func isSafeReleaseTag(tag string) bool {
+	if tag == "" || tag == "." || tag == ".." || len(tag) > 128 {
+		return false
+	}
+	if strings.Contains(tag, "..") || filepath.Base(tag) != tag {
+		return false
+	}
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSemverCore(ver string) ([3]uint64, string, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	if s == "" {
+		return [3]uint64{}, "", false
+	}
+	var pre string
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		pre = s[idx+1:]
+		s = s[:idx]
+	}
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return [3]uint64{}, "", false
+	}
+	var nums [3]uint64
+	for i := 0; i < 3; i++ {
+		if parts[i] == "" {
+			return [3]uint64{}, "", false
+		}
+		var n uint64
+		for j := 0; j < len(parts[i]); j++ {
+			c := parts[i][j]
+			if c < '0' || c > '9' {
+				return [3]uint64{}, "", false
+			}
+			n = n*10 + uint64(c-'0')
+		}
+		nums[i] = n
+	}
+	return nums, pre, true
+}
+
+func compareSemver(a, b string) (int, bool) {
+	na, pa, oka := parseSemverCore(a)
+	nb, pb, okb := parseSemverCore(b)
+	if !oka || !okb {
+		return 0, false
+	}
+	for i := 0; i < 3; i++ {
+		if na[i] < nb[i] {
+			return -1, true
+		}
+		if na[i] > nb[i] {
+			return 1, true
+		}
+	}
+	if pa == pb {
+		return 0, true
+	}
+	if pa == "" {
+		return 1, true
+	}
+	if pb == "" {
+		return -1, true
+	}
+	if pa < pb {
+		return -1, true
+	}
+	return 1, true
 }
 
 // NodeStatus captures the minimal /api/status telemetry needed for health checks & wave hashing.
@@ -441,11 +524,19 @@ func (v *Visor) CheckAndApplyOnce(ctx context.Context) (*CheckResult, error) {
 		return &CheckResult{Action: "noop", Reason: "no published release"}, nil
 	}
 	ver := strings.TrimSpace(feed.TagName)
+	if !isSafeReleaseTag(ver) {
+		return nil, fmt.Errorf("unsafe release tag %q rejected", ver)
+	}
 	if !v.matchesChannel(ver) {
 		return &CheckResult{Action: "skipped_channel", Version: ver, Reason: "channel filter mismatch"}, nil
 	}
 	if ver == v.state.CurrentVersion {
 		return &CheckResult{Action: "noop", Version: ver, Reason: "already running latest version"}, nil
+	}
+	if v.state.CurrentVersion != "" {
+		if cmp, ok := compareSemver(ver, v.state.CurrentVersion); ok && cmp < 0 {
+			return &CheckResult{Action: "skipped_downgrade", Version: ver, Reason: fmt.Sprintf("refusing downgrade from %s to %s", v.state.CurrentVersion, ver)}, nil
+		}
 	}
 	if badReason, isBad := v.state.BadVersions[ver]; isBad {
 		return &CheckResult{Action: "skipped_bad", Version: ver, Reason: "previously auto-rolled back: " + badReason}, nil
@@ -463,6 +554,7 @@ func (v *Visor) CheckAndApplyOnce(ctx context.Context) (*CheckResult, error) {
 	// 1. Cryptographic Manifest (M-of-N ML-DSA-87 + Constitution) OR SHA256SUMS verification.
 	expectedHashes := make(map[string]string)
 	var activationHeight uint64
+	var manifestCreatedUTC string
 	manifestAsset, hasManifest := findAsset(feed.Assets, "RELEASE_MANIFEST.json")
 	if hasManifest || v.cfg.RequireManifest || len(v.cfg.TrustedSigners) > 0 {
 		if !hasManifest {
@@ -486,10 +578,21 @@ func (v *Visor) CheckAndApplyOnce(ctx context.Context) (*CheckResult, error) {
 		if err := VerifyManifest(&m, v.cfg.TrustedSigners, v.cfg.MinSigners, wantConst); err != nil {
 			return nil, err
 		}
+		if v.state.LastManifestCreatedUTC != "" && m.CreatedUTC != "" {
+			prevT, err1 := time.Parse(time.RFC3339, v.state.LastManifestCreatedUTC)
+			curT, err2 := time.Parse(time.RFC3339, m.CreatedUTC)
+			if err1 == nil && err2 == nil && curT.Before(prevT) {
+				return &CheckResult{Action: "skipped_downgrade", Version: ver, Reason: fmt.Sprintf("manifest created_utc %s precedes active %s", m.CreatedUTC, v.state.LastManifestCreatedUTC)}, nil
+			}
+		}
+		if v.state.LastActivationHeight > 0 && m.ActivationHeight > 0 && m.ActivationHeight < v.state.LastActivationHeight {
+			return &CheckResult{Action: "skipped_downgrade", Version: ver, Reason: fmt.Sprintf("manifest activation_height %d precedes active %d", m.ActivationHeight, v.state.LastActivationHeight)}, nil
+		}
 		for name, art := range m.Artifacts {
 			expectedHashes[name] = art.SHA256
 		}
 		activationHeight = m.ActivationHeight
+		manifestCreatedUTC = m.CreatedUTC
 	} else {
 		sumsAsset, hasSums := findAsset(feed.Assets, "SHA256SUMS.txt")
 		if !hasSums {
@@ -623,6 +726,12 @@ func (v *Visor) CheckAndApplyOnce(ctx context.Context) (*CheckResult, error) {
 	v.state.CurrentVersion = ver
 	v.state.StagedVersion = ""
 	v.state.LastUpgradeUTC = v.cfg.Now().UTC().Format(time.RFC3339)
+	if manifestCreatedUTC != "" {
+		v.state.LastManifestCreatedUTC = manifestCreatedUTC
+	}
+	if activationHeight > v.state.LastActivationHeight {
+		v.state.LastActivationHeight = activationHeight
+	}
 	delete(v.state.PendingSince, ver)
 	_ = v.saveState()
 

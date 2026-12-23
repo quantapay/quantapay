@@ -203,6 +203,20 @@ func (h *Host) ActiveRuntime() *RuntimeBundle {
 	return h.active.Clone()
 }
 
+// RestoreActiveRuntime atomically validates and replaces the active runtime bundle (e.g. after snapshot fast-sync).
+func (h *Host) RestoreActiveRuntime(bundle *RuntimeBundle) error {
+	if bundle == nil {
+		return errors.New("nil runtime bundle")
+	}
+	if err := h.checkConstitution(bundle); err != nil {
+		return fmt.Errorf("invalid snapshot runtime bundle: %w", err)
+	}
+	h.mu.Lock()
+	h.active = bundle.Clone()
+	h.mu.Unlock()
+	return nil
+}
+
 // ValidateUpgradeBundle enforces monotonic versioning, immutable Constitutional rules,
 // and strict post-Genesis immutability of the 21M monetary emission schedule.
 func (h *Host) ValidateUpgradeBundle(b *RuntimeBundle) error {
@@ -240,8 +254,13 @@ func (h *Host) ValidateUpgradeBundle(b *RuntimeBundle) error {
 		}
 		if b.Policy.FounderStreamEpochs != active.Policy.FounderStreamEpochs ||
 			b.Policy.FounderShareBps != active.Policy.FounderShareBps ||
-			b.Policy.FounderMaxTotal != active.Policy.FounderMaxTotal {
+			b.Policy.FounderMaxTotal != active.Policy.FounderMaxTotal ||
+			b.Policy.FounderVestingStartHeight != active.Policy.FounderVestingStartHeight {
 			return errors.New("constitutional violation: Epoch-0 founder stream parameters are immutably locked after Genesis")
+		}
+		if b.Policy.RewardBatchEpochBlocks != active.Policy.RewardBatchEpochBlocks ||
+			b.Policy.RewardBatchActivationHeight != active.Policy.RewardBatchActivationHeight {
+			return errors.New("constitutional violation: reward batching schedule is immutably locked after Genesis")
 		}
 	}
 	return nil

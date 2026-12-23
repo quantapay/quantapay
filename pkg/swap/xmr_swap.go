@@ -89,9 +89,18 @@ func BuildSharedXMRAddress(pubSpendAHex, pubSpendBHex, privViewAHex, privViewBHe
 		return nil, fmt.Errorf("privViewB: %w", err)
 	}
 
+	if err := pqcrypto.Ed25519ValidatePoint(pA[:]); err != nil {
+		return nil, fmt.Errorf("pubSpendA invalid point: %w", err)
+	}
+	if err := pqcrypto.Ed25519ValidatePoint(pB[:]); err != nil {
+		return nil, fmt.Errorf("pubSpendB invalid point: %w", err)
+	}
 	combPubSpend, err := pqcrypto.Ed25519AddPoints(pA[:], pB[:])
 	if err != nil {
 		return nil, fmt.Errorf("combine public spend keys: %w", err)
+	}
+	if err := pqcrypto.Ed25519ValidatePoint(combPubSpend[:]); err != nil {
+		return nil, fmt.Errorf("combined public spend key invalid point: %w", err)
 	}
 	combPrivView, err := pqcrypto.Ed25519AddScalars(vA[:], vB[:])
 	if err != nil {

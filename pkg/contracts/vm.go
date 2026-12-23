@@ -526,7 +526,12 @@ func Execute(prog *Program, witness *Witness, ctx EvalContext) (ExecResult, erro
 			var wantPK pqcrypto.Hash
 			copy(wantPK[:], pkHashBytes)
 
-			gotPK, err := verifyWitnessSig(int(sigIdxU64))
+			var gotPK pqcrypto.Hash
+			if sigIdxU64 >= uint64(len(witness.Signatures)) {
+				err = errors.New("signature index out of range")
+			} else {
+				gotPK, err = verifyWitnessSig(int(sigIdxU64))
+			}
 			if err != nil || gotPK != wantPK {
 				if err := pushBool(false); err != nil {
 					return ExecResult{GasUsed: gas}, err

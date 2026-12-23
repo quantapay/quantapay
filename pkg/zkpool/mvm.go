@@ -81,7 +81,7 @@ func (s MVMSchedule) IsModuleEnabled(module string, height uint64) bool {
 // XMR asset locks are additionally checked by inspecting the StateOpSwapLock payload.
 func (s MVMSchedule) IsStateOpEnabled(kind StateOpKind, height uint64) bool {
 	switch kind {
-	case StateOpStakeRegister, StateOpStakeUnbond, StateOpStakeDelegate, StateOpStakeUndelegate, StateOpStakeClaim:
+	case StateOpStakeRegister, StateOpStakeUnbond, StateOpStakeDelegate, StateOpStakeUndelegate, StateOpStakeClaim, StateOpStakeSlashEquivocation:
 		return true
 	case StateOpSwapLock, StateOpSwapClaim, StateOpSwapRefund:
 		return true

@@ -271,8 +271,8 @@ func (r *Registry) applyEscrowLock(
 	if req.FundingTx == nil {
 		return nil, nil, errors.New("L1 escrow swap requires funding_tx locked to SwapEscrowAddress()")
 	}
-	if req.QTPAmountAtomic == 0 || req.QTPAmountAtomic > stark.MaxShieldedValue {
-		return nil, nil, errors.New("qtp_amount_atomic out of 56-bit shielded range [1, MaxShieldedValue]")
+	if req.QTPAmountAtomic < MinEscrowSwapAtomic || req.QTPAmountAtomic > stark.MaxShieldedValue {
+		return nil, nil, fmt.Errorf("qtp_amount_atomic out of allowed range [%d, MaxShieldedValue]", MinEscrowSwapAtomic)
 	}
 	if req.HashLock.IsZero() {
 		return nil, nil, errors.New("32-byte hash_lock (or XMR Ed25519 claim pubkey) required")
@@ -358,8 +358,8 @@ func (r *Registry) applyEscrowLock(
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.swaps) >= MaxSwaps {
-		return nil, nil, errors.New("maximum swaps limit reached")
+	if r.activeSwapCountLocked() >= MaxSwaps {
+		return nil, nil, errors.New("maximum active swaps limit reached")
 	}
 	if _, dup := r.swaps[swapID]; dup {
 		return nil, nil, errors.New("swap already exists (use a different nonce)")
@@ -368,6 +368,7 @@ func (r *Registry) applyEscrowLock(
 		return nil, nil, fmt.Errorf("swap funding_tx %s already bound to an existing swap (replay rejected)", fundingTxHash.Short())
 	}
 	if mutate {
+		r.pruneSettledLocked()
 		r.swaps[swapID] = s
 		r.usedFundingTxs[fundingTxHash] = struct{}{}
 	}

@@ -324,12 +324,30 @@ func TestBFTCrashRecoveryWatermarkAndByzantineEquivocationSlashing(t *testing.T)
 	bvA, _ := zkpool.SignZKVote(id2, 2, 0, digA)
 	bvB, _ := zkpool.SignZKVote(id2, 2, 0, digB)
 	d2.bft.mu.Lock()
-	d2.recordVoteLocked(bvA)
-	d2.recordVoteLocked(bvB)
+	ev1, ev2 := d2.recordVoteLocked(bvA)
+	if ev1 != nil || ev2 != nil {
+		d2.bft.mu.Unlock()
+		t.Fatal("unexpected equivocation evidence on first vote")
+	}
+	ev1, ev2 = d2.recordVoteLocked(bvB)
 	eqCount := d2.bft.equivocations
 	d2.bft.mu.Unlock()
-	if eqCount == 0 {
-		t.Fatal("expected Byzantine equivocation counter > 0")
+	if eqCount == 0 || ev1 == nil || ev2 == nil {
+		t.Fatalf("expected Byzantine equivocation counter > 0 and evidence pair, got count=%d ev1=%v ev2=%v", eqCount, ev1, ev2)
+	}
+	// P1-01 invariant: local vote receipt MUST NOT slash outside block consensus!
+	for _, vr := range d2.staking.List() {
+		if vr.ValidatorID == valID2 && vr.StakeAtomic != preStake {
+			t.Fatalf("SECURITY FAILURE (P1-01): local recordVoteLocked mutated staking outside block execution (%d -> %d)", preStake, vr.StakeAtomic)
+		}
+	}
+	// Consensus-replicated StateOpStakeSlashEquivocation MUST slash 50% deterministically upon block apply.
+	slashOp, err := staking.EncodeSlashEquivocationOp(ev1, ev2)
+	if err != nil {
+		t.Fatalf("EncodeSlashEquivocationOp: %v", err)
+	}
+	if _, err := d2.staking.ApplyStateOp(slashOp, 2, d2.pool); err != nil {
+		t.Fatalf("ApplyStateOp(StateOpStakeSlashEquivocation): %v", err)
 	}
 	var postRec *staking.ValidatorRecord
 	for _, vr := range d2.staking.List() {

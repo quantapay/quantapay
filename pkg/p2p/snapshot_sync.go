@@ -96,8 +96,9 @@ type snapshotSyncState struct {
 	assemblies      map[pqcrypto.Hash]*snapshotAssembly
 	lastChunkRecv   time.Time
 	lastChunkPeer   pqcrypto.Hash
-	applying        bool
-	peerSending     map[pqcrypto.Hash]bool
+	applying           bool
+	syncRequestedUntil time.Time
+	peerSending        map[pqcrypto.Hash]bool
 	peerLastSent    map[pqcrypto.Hash]time.Time
 	cache           *cachedCompressedSnapshot
 	sendSem         chan struct{}
@@ -562,13 +563,11 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKSyncSnapshotChunk header", false)
 		return
 	}
-	// Pre-bitmap cryptographic verification: reject forged/corrupted chunks BEFORE recording them
-	// into the assembly buffer or HaveChunks bitmap.
-	if !chunk.ChunkRoot.IsZero() {
-		if !verifySnapshotChunkMerkle(chunk.ChunkRoot, chunk.ChunkIndex, chunk.TotalChunks, chunk.Data, chunk.ChunkProof) {
-			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid snapshot chunk merkle proof", false)
-			return
-		}
+	// Pre-bitmap cryptographic verification: require non-zero ChunkRoot and valid Merkle proof
+	// BEFORE recording the chunk into the assembly buffer or HaveChunks bitmap.
+	if chunk.ChunkRoot.IsZero() || !verifySnapshotChunkMerkle(chunk.ChunkRoot, chunk.ChunkIndex, chunk.TotalChunks, chunk.Data, chunk.ChunkProof) {
+		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "missing or invalid snapshot chunk merkle proof", false)
+		return
 	}
 
 	now := time.Now()
@@ -579,6 +578,12 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 
 	n.snapSync.mu.Lock()
 	if n.snapSync.applying {
+		n.snapSync.mu.Unlock()
+		return
+	}
+	// Reject unsolicited snapshot chunks unless a sync request window is active or this SnapshotID is already being resumed.
+	_, existingAsm := n.snapSync.assemblies[key]
+	if !existingAsm && now.After(n.snapSync.syncRequestedUntil) {
 		n.snapSync.mu.Unlock()
 		return
 	}
@@ -598,8 +603,22 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			}
 		}
 		if len(n.snapSync.assemblies) >= maxConcurrentSnapshotAssemblies {
-			n.snapSync.mu.Unlock()
-			return
+			// Evict the oldest/lowest-height assembly from another peer when a strictly higher snapshot arrives.
+			var evictKey pqcrypto.Hash
+			var evictAsm *snapshotAssembly
+			for k, a := range n.snapSync.assemblies {
+				if chunk.Height > a.height {
+					if evictAsm == nil || a.height < evictAsm.height || (a.height == evictAsm.height && a.updatedAt.Before(evictAsm.updatedAt)) {
+						evictKey = k
+						evictAsm = a
+					}
+				}
+			}
+			if evictAsm == nil {
+				n.snapSync.mu.Unlock()
+				return
+			}
+			delete(n.snapSync.assemblies, evictKey)
 		}
 		asm = &snapshotAssembly{
 			lastPeerID:  from,
@@ -623,6 +642,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		asm.lastPeerID = from
 	}
 
+	addedNew := false
 	if asm.chunks[chunk.ChunkIndex] == nil {
 		if asm.totalGot+uint64(len(chunk.Data)) > asm.totalBytes {
 			delete(n.snapSync.assemblies, key)
@@ -635,10 +655,14 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		asm.chunks[chunk.ChunkIndex] = cp
 		asm.received++
 		asm.totalGot += uint64(len(cp))
+		addedNew = true
 	}
-	asm.updatedAt = now
-	n.snapSync.lastChunkRecv = now
-	n.snapSync.lastChunkPeer = from
+	if addedNew {
+		asm.updatedAt = now
+		n.snapSync.lastChunkRecv = now
+		n.snapSync.lastChunkPeer = from
+		n.snapSync.syncRequestedUntil = now.Add(2 * time.Minute)
+	}
 
 	if asm.received == asm.totalChunks {
 		if asm.totalGot != asm.totalBytes {

@@ -3103,8 +3103,12 @@ async function handleSSEBlockEvent(ev) {
   if (state.syncInFlight) return;
 
   const outs = Array.isArray(ev.outputs) ? ev.outputs : [];
-  if (outs.length > 0 && state.scannedUntil > 0 && outs[0].i > state.scannedUntil) {
-    // Missed one or more blocks (e.g. tab slept) — catch up cleanly via incremental compact sync.
+  if (state.scannedUntil > 0 && (
+    (outs.length > 0 && outs[0].i > state.scannedUntil) ||
+    (outs.length === 0 && ev.next_leaf_index && ev.next_leaf_index > state.scannedUntil) ||
+    (ev.next_leaf_index && ev.next_leaf_index > state.scannedUntil + outs.length)
+  )) {
+    // Missed one or more blocks (e.g. tab slept or empty block after SSE gap) — catch up via incremental sync.
     await syncChainState();
     return;
   }
@@ -3561,7 +3565,11 @@ function renderPOSSalesHistory() {
 }
 
 function csvEscapeCell(val) {
-  const s = String(val == null ? '' : val);
+  let s = String(val == null ? '' : val);
+  const trimmed = s.trimStart();
+  if (/^[=+\-@\t\r]/.test(s) || /^[=+\-@\t\r]/.test(trimmed)) {
+    s = "'" + s;
+  }
   if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
   return s;
 }
@@ -4956,6 +4964,8 @@ async function doSendPrivateTx(bypassHighValueGuard) {
     if (state.syncInFlight) {
       throw new Error('Wallet sync is still finishing — please wait a few seconds for the progress bar to reach 100%, then click Send again.');
     }
+    state.sendRunning = true;
+    btn.disabled = true;
     let to = document.getElementById('send-to').value.trim();
     if (to.toLowerCase().startsWith('quantapay:') || to.startsWith('qtpinv1') || to.includes('#invoice=')) {
       liveValidateRecipient();
@@ -4991,10 +5001,8 @@ async function doSendPrivateTx(bypassHighValueGuard) {
     }
 
     const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
-    state.sendRunning = true;
     clearTimeout(state.autoConsolidateTimer);
     state.autoConsolidateTimer = null;
-    btn.disabled = true;
 
     // Instant Send Preemption: never fail with an error if background/manual consolidation is
     // running — cleanly pause it, let any active chunk finish, then prioritize this send!

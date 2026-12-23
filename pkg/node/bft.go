@@ -17,6 +17,7 @@ import (
 	"pqpay/pkg/consensus"
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/staking"
 	"pqpay/pkg/storage"
 	"pqpay/pkg/zkpool"
 )
@@ -209,8 +210,9 @@ type bftState struct {
 	lockedRound      map[uint64]uint64
 	lockedBlock      map[uint64]*zkpool.ZKBlock
 	committedRound   map[uint64]uint64 // Highest round committed at height h (monotonically increasing on higher-round Polka)
-	voterSightings   map[voterRoundPhaseKey]pqcrypto.Hash
-	candidates       map[pqcrypto.Hash]*zkpool.ZKBlock
+	voterSightings     map[voterRoundPhaseKey]pqcrypto.Hash
+	voterSightingVotes map[voterRoundPhaseKey]*zkpool.ZKVote
+	candidates         map[pqcrypto.Hash]*zkpool.ZKBlock
 	prevotesByDigest map[digestRoundKey]map[pqcrypto.Hash]*zkpool.ZKVote
 	commitsByDigest  map[digestRoundKey]map[pqcrypto.Hash]*zkpool.ZKVote
 	polkaQCByDigest  map[digestRoundKey]*zkpool.ZKQuorumCert // Phase 10.1 HotStuff O(N) aggregated PolkaQCs
@@ -240,8 +242,9 @@ func parseValidatorRoster(raw []string, self *pqcrypto.Identity) (*bftState, err
 		lockedRound:      make(map[uint64]uint64),
 		lockedBlock:      make(map[uint64]*zkpool.ZKBlock),
 		committedRound:   make(map[uint64]uint64),
-		voterSightings:   make(map[voterRoundPhaseKey]pqcrypto.Hash),
-		candidates:       make(map[pqcrypto.Hash]*zkpool.ZKBlock),
+		voterSightings:     make(map[voterRoundPhaseKey]pqcrypto.Hash),
+		voterSightingVotes: make(map[voterRoundPhaseKey]*zkpool.ZKVote),
+		candidates:         make(map[pqcrypto.Hash]*zkpool.ZKBlock),
 		prevotesByDigest: make(map[digestRoundKey]map[pqcrypto.Hash]*zkpool.ZKVote),
 		commitsByDigest:  make(map[digestRoundKey]map[pqcrypto.Hash]*zkpool.ZKVote),
 		polkaQCByDigest:  make(map[digestRoundKey]*zkpool.ZKQuorumCert),
@@ -470,6 +473,7 @@ func (b *bftState) resetForHeightLocked(committedHeight uint64) {
 	for k := range b.voterSightings {
 		if k.height <= committedHeight {
 			delete(b.voterSightings, k)
+			delete(b.voterSightingVotes, k)
 		}
 	}
 	for d, blk := range b.candidates {
@@ -536,6 +540,7 @@ func (b *bftState) pruneOldRoundsLocked(height, curRound uint64) {
 	for k := range b.voterSightings {
 		if k.height == height && k.round < cutoff {
 			delete(b.voterSightings, k)
+			delete(b.voterSightingVotes, k)
 		}
 	}
 	for d, blk := range b.candidates {
@@ -840,7 +845,7 @@ func (b *bftState) signVoteLocked(id *pqcrypto.Identity, height, round uint64, p
 	if phase == zkpool.VotePhaseCommit {
 		b.lastCommitVote = v
 	}
-	if err := b.persistStateLocked(phase == zkpool.VotePhaseCommit); err != nil {
+	if err := b.persistStateLocked(true); err != nil {
 		if hadKey {
 			b.signedVotes[k] = prevDig
 		} else {
@@ -889,6 +894,18 @@ func (d *Daemon) bftLoop(ctx context.Context) {
 }
 
 func (d *Daemon) bftTick() {
+	if !d.syncMu.TryLock() {
+		return
+	}
+	syncHeld := true
+	releaseSync := func() {
+		if syncHeld {
+			syncHeld = false
+			d.syncMu.Unlock()
+		}
+	}
+	defer releaseSync()
+
 	curHeight := d.pool.Height()
 	if curHeight == 0 && d.cfg.GenesisTimeUnix > 0 && time.Now().Unix() < d.cfg.GenesisTimeUnix {
 		d.bft.mu.Lock()
@@ -984,6 +1001,7 @@ func (d *Daemon) bftTick() {
 				}
 			}
 			d.bft.mu.Unlock()
+			releaseSync()
 
 			_ = d.net.BroadcastZKProposal(reVoteBlk)
 			if basePolkaQC != nil {
@@ -1063,6 +1081,7 @@ func (d *Daemon) bftTick() {
 	}
 	polkaQC, myCommit, finalized, roundLeader = d.advanceConsensusLocked(hd, cand.Round)
 	d.bft.mu.Unlock()
+	releaseSync()
 
 	log.Printf("[pqpayd] BFT proposing Block #%d (round=%d, leader=%s, txs=%d, root=%s)",
 		cand.Height, cand.Round, d.bft.selfID.Short(), len(cand.Txs), cand.NewRoot.Short())
@@ -1118,6 +1137,16 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 	if b == nil || !d.bft.enabled() || d.snapshotApplying.Load() {
 		return
 	}
+	d.syncMu.Lock()
+	syncHeld := true
+	releaseSync := func() {
+		if syncHeld {
+			syncHeld = false
+			d.syncMu.Unlock()
+		}
+	}
+	defer releaseSync()
+
 	cur := d.pool.Height()
 	if b.Height <= cur {
 		return
@@ -1208,6 +1237,7 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 		}
 	}
 	d.bft.mu.Unlock()
+	releaseSync()
 
 	if myPrevote != nil {
 		d.sendLinearVote(expectedLeader, myPrevote)
@@ -1252,12 +1282,16 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 	var finalized *zkpool.ZKBlock
 	var roundLeader pqcrypto.Hash
 	var roundAdvanced bool
+	var eqEv [][2]*zkpool.ZKVote
 	d.bft.mu.Lock()
-	d.recordVoteLocked(v)
+	if v1, v2 := d.recordVoteLocked(v); v1 != nil && v2 != nil {
+		eqEv = append(eqEv, [2]*zkpool.ZKVote{v1, v2})
+	}
 	roundAdvanced = d.maybeSyncRoundFromVotesLocked(v.Height)
 	polkaQC, myCommit, finalized, roundLeader = d.advanceConsensusLocked(v.BlockDigest, v.Round)
 	d.bft.mu.Unlock()
 
+	d.submitEquivocationEvidence(eqEv)
 	if roundAdvanced {
 		d.wakeBFT()
 	}
@@ -1320,8 +1354,11 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 			roundAdvanced = true
 		}
 	}
+	var eqEv [][2]*zkpool.ZKVote
 	for _, v := range qc.Votes {
-		d.recordVoteLocked(v)
+		if v1, v2 := d.recordVoteLocked(v); v1 != nil && v2 != nil {
+			eqEv = append(eqEv, [2]*zkpool.ZKVote{v1, v2})
+		}
 	}
 	if d.maybeSyncRoundFromVotesLocked(qc.Height) {
 		roundAdvanced = true
@@ -1340,6 +1377,7 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	polkaQC, myCommit, finalized, roundLeader = d.advanceConsensusLocked(qc.BlockDigest, qc.Round)
 	d.bft.mu.Unlock()
 
+	d.submitEquivocationEvidence(eqEv)
 	if roundAdvanced {
 		d.wakeBFT()
 	}
@@ -1396,7 +1434,22 @@ func (d *Daemon) maybeSyncRoundFromVotesLocked(height uint64) bool {
 	return false
 }
 
-func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
+func (d *Daemon) submitEquivocationEvidence(pairs [][2]*zkpool.ZKVote) {
+	if len(pairs) == 0 || d.staking == nil {
+		return
+	}
+	for _, p := range pairs {
+		op, err := staking.EncodeSlashEquivocationOp(p[0], p[1])
+		if err != nil {
+			continue
+		}
+		if d.admitStateOp(op) && d.net != nil {
+			_ = d.net.BroadcastStateOp(op)
+		}
+	}
+}
+
+func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) (*zkpool.ZKVote, *zkpool.ZKVote) {
 	if v.Height == d.bft.trackedHeight+1 && d.bft.weights[v.VoterID] > 0 {
 		if prevR, ok := d.bft.highestRoundByVoter[v.VoterID]; !ok || v.Round > prevR {
 			d.bft.highestRoundByVoter[v.VoterID] = v.Round
@@ -1405,18 +1458,13 @@ func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
 	vk := voterRoundPhaseKey{height: v.Height, round: v.Round, phase: v.Phase, voter: v.VoterID}
 	if prev, seen := d.bft.voterSightings[vk]; seen && prev != v.BlockDigest {
 		d.bft.equivocations++
-		log.Printf("[pqpayd] BYZANTINE EQUIVOCATION DETECTED! Validator %s double-voted (phase=%d h=%d r=%d): %s vs %s",
+		log.Printf("[pqpayd] BYZANTINE EQUIVOCATION DETECTED! Validator %s double-voted (phase=%d h=%d r=%d): %s vs %s — submitting consensus slash evidence",
 			v.VoterID.Short(), v.Phase, v.Height, v.Round, prev.Short(), v.BlockDigest.Short())
-		if d.staking != nil {
-			if slashed, _, ok := d.staking.SlashEquivocation(v.VoterID, v.Height); ok {
-				log.Printf("[pqpayd] SLASHED 50%% stake (%s) from equivocating validator %s — removing from active BFT weights",
-					monetary.FormatQTP(slashed), v.VoterID.Short())
-				d.bft.updateWeightedRosterLocked(d.staking.ActiveWeights())
-			}
-		}
-		return
+		// Never mutate staking or BFT roster locally outside block execution (prevents AppStateRoot/roster splits).
+		return d.bft.voterSightingVotes[vk], v
 	}
 	d.bft.voterSightings[vk] = v.BlockDigest
+	d.bft.voterSightingVotes[vk] = v
 
 	rk := digestRoundKey{digest: v.BlockDigest, round: v.Round}
 	if v.Phase == zkpool.VotePhasePrevote {
@@ -1424,12 +1472,13 @@ func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) {
 			d.bft.prevotesByDigest[rk] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
 		}
 		d.bft.prevotesByDigest[rk][v.VoterID] = v
-		return
+		return nil, nil
 	}
 	if d.bft.commitsByDigest[rk] == nil {
 		d.bft.commitsByDigest[rk] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
 	}
 	d.bft.commitsByDigest[rk][v.VoterID] = v
+	return nil, nil
 }
 
 // advanceConsensusLocked transitions (Prevote Polka -> Linear PolkaQC + Lock + Commit -> Finalize QC) atomically

@@ -66,12 +66,18 @@ func (d *Daemon) handleCreateSwap(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		if err := d.isStateOpAllowedAtHeight(op, d.pool.Height()+1); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+			return
+		}
 		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		_ = d.SubmitRawZKTransaction(req.FundingTx)
-		d.admitStateOp(op)
+		if !d.admitStateOp(op) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "swap lock rejected (state op pool full, duplicate, or invalid funding tx)"})
+			return
+		}
 		if d.net != nil {
 			_ = d.net.BroadcastStateOp(op)
 		}
@@ -124,7 +130,10 @@ func (d *Daemon) handleClaimSwap(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		d.admitStateOp(op)
+		if !d.admitStateOp(op) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "swap claim rejected (state op pool full or duplicate)"})
+			return
+		}
 		if d.net != nil {
 			_ = d.net.BroadcastStateOp(op)
 		}
@@ -174,7 +183,10 @@ func (d *Daemon) handleRefundSwap(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		d.admitStateOp(op)
+		if !d.admitStateOp(op) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "swap refund rejected (state op pool full or duplicate)"})
+			return
+		}
 		if d.net != nil {
 			_ = d.net.BroadcastStateOp(op)
 		}
@@ -220,11 +232,18 @@ func (d *Daemon) handlePunishSwap(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		if err := d.isStateOpAllowedAtHeight(op, d.pool.Height()+1); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+			return
+		}
 		if err := d.swaps.ValidateStateOp(op, d.pool.Height()+1, d.pool, d.pool.StrictChainID()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		d.admitStateOp(op)
+		if !d.admitStateOp(op) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "swap punish rejected (state op pool full or duplicate)"})
+			return
+		}
 		if d.net != nil {
 			_ = d.net.BroadcastStateOp(op)
 		}

@@ -199,6 +199,15 @@ function showOut(id, txt, isErr) {
   el.textContent = txt;
 }
 
+function escapeHTML(val) {
+  return String(val == null ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function fmtCompactQTP(raw, decimals = 2) {
   if (!raw || typeof raw !== 'string') return '-';
   const m = raw.trim().match(/^(\d+(?:\.\d+)?)\s*QTP$/i);
@@ -265,22 +274,23 @@ async function refresh() {
     const valCount = (st.validator_set || []).length;
     tb.innerHTML = (blks.blocks || []).slice(0, 10).map(b => {
       const qcLabel = b.quorum_votes > 0
-        ? `<span style="color:var(--green)">${b.quorum_votes}/${valCount || b.quorum_votes}</span>`
+        ? `<span style="color:var(--green)">${escapeHTML(b.quorum_votes)}/${escapeHTML(valCount || b.quorum_votes)}</span>`
         : '<span style="color:var(--muted)">1/1</span>';
-      return `<tr><td>#${b.height}${b.round > 0 ? ' <span style="color:var(--amber)">r' + b.round + '</span>' : ''}</td><td>${b.proposer || '-'}</td><td>${qcLabel}</td><td>${b.new_root}</td><td>${b.tx_count}</td><td>${b.validator_pay}</td><td>${b.founder_pay}</td></tr>`;
+      return `<tr><td>#${escapeHTML(b.height)}${b.round > 0 ? ' <span style="color:var(--amber)">r' + escapeHTML(b.round) + '</span>' : ''}</td><td>${escapeHTML(b.proposer || '-')}</td><td>${qcLabel}</td><td>${escapeHTML(b.new_root)}</td><td>${escapeHTML(b.tx_count)}</td><td>${escapeHTML(b.validator_pay)}</td><td>${escapeHTML(b.founder_pay)}</td></tr>`;
     }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Waiting for first block...</td></tr>';
 
     const pl = document.getElementById('prop-list');
     pl.innerHTML = (props.proposals || []).map(p => {
       const canTally = st.height >= p.end_height;
+      const pid = Number(p.id) || 0;
       return `
       <div style="border-top:1px solid var(--border);padding:8px 0;font-size:12px;">
-        <div><strong>#${p.id} ${p.title}</strong> — <span style="color:var(--accent)">${p.status}</span> (v${p.target_version}, fee=${p.target_min_fee})</div>
-        <div class="sub">YES: ${p.yes_weight} | NO: ${p.no_weight} | Voting ends #${p.end_height}${p.activation_height ? ' | Activates forklessly #' + p.activation_height : ''}</div>
+        <div><strong>#${pid} ${escapeHTML(p.title)}</strong> — <span style="color:var(--accent)">${escapeHTML(p.status)}</span> (v${escapeHTML(p.target_version)}, fee=${escapeHTML(p.target_min_fee)})</div>
+        <div class="sub">YES: ${escapeHTML(p.yes_weight)} | NO: ${escapeHTML(p.no_weight)} | Voting ends #${escapeHTML(p.end_height)}${p.activation_height ? ' | Activates forklessly #' + escapeHTML(p.activation_height) : ''}</div>
         <div class="row" style="margin-top:6px">
           ${p.status === 'ACTIVE' ? `
-            ${!canTally ? `<button class="sec" onclick="voteProp(${p.id},'yes')">ZK Vote YES</button>` : ''}
-            <button class="sec" onclick="tallyProp(${p.id})">${canTally ? 'Tally Now' : 'Tally (at #' + p.end_height + ')'}</button>
+            ${!canTally ? `<button class="sec" onclick="voteProp(${pid},'yes')">ZK Vote YES</button>` : ''}
+            <button class="sec" onclick="tallyProp(${pid})">${canTally ? 'Tally Now' : 'Tally (at #' + escapeHTML(p.end_height) + ')'}</button>
           ` : ''}
         </div>
       </div>`;
@@ -289,20 +299,20 @@ async function refresh() {
     document.getElementById('val-epoch-badge').textContent = `Active: ${st.active_validators || 0} · Next Epoch #${vals.next_epoch_height || '-'} · Min ${vals.min_stake_qtp || '100 QTP'}`;
     document.getElementById('val-body').innerHTML = (vals.validators || []).filter(v => !(v.status === 'UNBONDING' && v.unbond_complete_height && st.height >= v.unbond_complete_height)).map(v => {
       const col = v.status === 'ACTIVE' ? 'var(--green)' : (v.status === 'SLASHED' ? 'var(--red)' : 'var(--amber)');
-      return `<tr><td>${v.moniker || '-'}${v.genesis ? ' <span style="color:var(--muted)">(gen)</span>' : ''}</td><td>${(v.validator_id || '').slice(0, 14)}...</td><td style="white-space:nowrap">${v.stake_qtp}</td><td style="color:${col};white-space:nowrap">${v.status}</td><td>${v.slashed_count || 0}</td></tr>`;
+      return `<tr><td>${escapeHTML(v.moniker || '-')}${v.genesis ? ' <span style="color:var(--muted)">(gen)</span>' : ''}</td><td>${escapeHTML((v.validator_id || '').slice(0, 14))}...</td><td style="white-space:nowrap">${escapeHTML(v.stake_qtp)}</td><td style="color:${col};white-space:nowrap">${escapeHTML(v.status)}</td><td>${escapeHTML(v.slashed_count || 0)}</td></tr>`;
     }).join('') || '<tr><td colspan="5" style="color:var(--muted)">No bonded validators registered</td></tr>';
 
     document.getElementById('vault-count-badge').textContent = `${vts.count || 0} vaults`;
     document.getElementById('vault-body').innerHTML = (vts.vaults || []).slice(0, 8).map(v => {
       const col = v.status === 'ACTIVE' ? 'var(--green)' : 'var(--amber)';
-      return `<tr><td>${v.label || '-'}</td><td>${(v.id || '').slice(0, 14)}...</td><td>${v.guardian_threshold}-of-${(v.guardians || []).length} · ${v.delay_blocks} blk</td><td style="color:${col}">${v.status}</td></tr>`;
+      return `<tr><td>${escapeHTML(v.label || '-')}</td><td>${escapeHTML((v.id || '').slice(0, 14))}...</td><td>${escapeHTML(v.guardian_threshold)}-of-${escapeHTML((v.guardians || []).length)} · ${escapeHTML(v.delay_blocks)} blk</td><td style="color:${col}">${escapeHTML(v.status)}</td></tr>`;
     }).join('') || '<tr><td colspan="4" style="color:var(--muted)">No timelocked vaults created yet — create one at wallet.quantapay.org</td></tr>';
 
     document.getElementById('swap-count-badge').textContent = `${swps.count || 0} swaps`;
     document.getElementById('swap-body').innerHTML = (swps.swaps || []).slice(0, 10).map(s => {
       const col = s.status === 'CLAIMED' ? 'var(--green)' : (s.status === 'REFUNDED' ? 'var(--muted)' : 'var(--amber)');
-      const pre = s.revealed_preimage ? `<span style="color:var(--green)">${s.revealed_preimage.slice(0, 18)}...</span>` : '<span style="color:var(--muted)">hidden</span>';
-      return `<tr><td>${(s.id || '').slice(0, 12)}...</td><td>${s.qtp_amount} ⇄ ${s.evm_amount || '?'} ${s.evm_token}</td><td>${s.evm_chain}</td><td>0x${(s.hash_lock || '').slice(0, 14)}...</td><td>#${s.refund_height}</td><td style="color:${col}">${s.status}</td><td>${pre}</td></tr>`;
+      const pre = s.revealed_preimage ? `<span style="color:var(--green)">${escapeHTML(s.revealed_preimage.slice(0, 18))}...</span>` : '<span style="color:var(--muted)">hidden</span>';
+      return `<tr><td>${escapeHTML((s.id || '').slice(0, 12))}...</td><td>${escapeHTML(s.qtp_amount)} ⇄ ${escapeHTML(s.evm_amount || '?')} ${escapeHTML(s.evm_token)}</td><td>${escapeHTML(s.evm_chain)}</td><td>0x${escapeHTML((s.hash_lock || '').slice(0, 14))}...</td><td>#${escapeHTML(s.refund_height)}</td><td style="color:${col}">${escapeHTML(s.status)}</td><td>${pre}</td></tr>`;
     }).join('') || '<tr><td colspan="7" style="color:var(--muted)">No cross-chain HTLC swaps yet — initiate one at wallet.quantapay.org → Swap</td></tr>';
   } catch (e) {}
 }

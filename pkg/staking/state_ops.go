@@ -57,6 +57,49 @@ func EncodeUndelegateOp(req *UndelegateRequest) (zkpool.StateOp, error) {
 	return zkpool.StateOp{Kind: zkpool.StateOpStakeUndelegate, Payload: b}, nil
 }
 
+// EquivocationEvidence carries two conflicting ML-DSA-65 signed votes from the same validator
+// for the exact same (Height, Round, Phase) so every node slashes deterministically inside consensus.
+type EquivocationEvidence struct {
+	Vote1 *zkpool.ZKVote `json:"vote1"`
+	Vote2 *zkpool.ZKVote `json:"vote2"`
+}
+
+// EncodeSlashEquivocationOp wraps verified conflicting BFT votes into a consensus-replicated StateOp.
+func EncodeSlashEquivocationOp(v1, v2 *zkpool.ZKVote) (zkpool.StateOp, error) {
+	if v1 == nil || v2 == nil {
+		return zkpool.StateOp{}, errors.New("nil equivocation vote")
+	}
+	b, err := json.Marshal(&EquivocationEvidence{Vote1: v1, Vote2: v2})
+	if err != nil {
+		return zkpool.StateOp{}, err
+	}
+	return zkpool.StateOp{Kind: zkpool.StateOpStakeSlashEquivocation, Payload: b}, nil
+}
+
+// VerifyEquivocationEvidence checks that v1 and v2 are valid conflicting votes from the same validator.
+func VerifyEquivocationEvidence(ev *EquivocationEvidence, blockHeight uint64) error {
+	if ev == nil || ev.Vote1 == nil || ev.Vote2 == nil {
+		return errors.New("incomplete equivocation evidence")
+	}
+	v1, v2 := ev.Vote1, ev.Vote2
+	if v1.VoterID != v2.VoterID || v1.Height != v2.Height || v1.Round != v2.Round || v1.Phase != v2.Phase {
+		return errors.New("equivocation votes do not share (voter, height, round, phase)")
+	}
+	if v1.BlockDigest == v2.BlockDigest {
+		return errors.New("equivocation votes have identical block digest")
+	}
+	if blockHeight > 0 && v1.Height > blockHeight {
+		return fmt.Errorf("equivocation height %d exceeds block height %d", v1.Height, blockHeight)
+	}
+	if err := zkpool.VerifyZKVote(v1); err != nil {
+		return fmt.Errorf("invalid equivocation vote1: %w", err)
+	}
+	if err := zkpool.VerifyZKVote(v2); err != nil {
+		return fmt.Errorf("invalid equivocation vote2: %w", err)
+	}
+	return nil
+}
+
 // EncodeClaimOp wraps a signed ClaimRewardsRequest into a consensus-replicated StateOp.
 func EncodeClaimOp(req *ClaimRewardsRequest) (zkpool.StateOp, error) {
 	if req == nil {
@@ -149,6 +192,30 @@ func (r *Registry) applyStateOpInternal(op zkpool.StateOp, height uint64, pool *
 		}
 		_, _, err := r.ClaimRewards(&req, height)
 		return false, err
+
+	case zkpool.StateOpStakeSlashEquivocation:
+		var ev EquivocationEvidence
+		if err := json.Unmarshal(op.Payload, &ev); err != nil {
+			return false, fmt.Errorf("decode EquivocationEvidence op: %w", err)
+		}
+		if err := VerifyEquivocationEvidence(&ev, height); err != nil {
+			return false, err
+		}
+		r.mu.RLock()
+		rec, exists := r.validators[ev.Vote1.VoterID]
+		active := exists && rec.Status == StatusActive
+		r.mu.RUnlock()
+		if !exists {
+			return false, errors.New("equivocating validator not found")
+		}
+		if !active {
+			return false, errors.New("equivocating validator already slashed or inactive")
+		}
+		_, _, ok := r.SlashEquivocation(ev.Vote1.VoterID, height)
+		if !ok {
+			return false, errors.New("equivocation slash failed")
+		}
+		return true, nil
 
 	default:
 		return false, fmt.Errorf("unsupported staking StateOp kind %d", op.Kind)

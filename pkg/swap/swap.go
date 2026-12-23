@@ -37,7 +37,9 @@ const (
 	MinStrictRefundBlocks     uint64 = 28_800 // 24 hours at 3s blocks (safe against BTC tail & L2 force-inclusion delays)
 	MinDirectedTimelockGapSec uint64 = 43_200 // 12 hours directed first-locked > second-locked safety gap
 	MinPunishGap            uint64 = 4
-	MaxSwaps                       = 2048
+	MaxSwaps                       = 2048 // Maximum simultaneous active/open swaps
+	MaxRetainedSettledSwaps        = 4096 // Maximum total map size before pruning oldest settled records
+	MinEscrowSwapAtomic     uint64 = 100_000 // 0.001 QTP anti-dust floor for L1 escrow swaps
 
 	RoleInitiatorFirst  = "INITIATOR_FIRST"
 	RoleResponderSecond = "RESPONDER_SECOND"
@@ -672,15 +674,52 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.swaps) >= MaxSwaps {
-		return nil, errors.New("maximum swaps limit reached")
+	if r.activeSwapCountLocked() >= MaxSwaps {
+		return nil, errors.New("maximum active swaps limit reached")
 	}
 	if _, dup := r.swaps[swapID]; dup {
 		return nil, errors.New("swap already exists (use a different nonce)")
 	}
+	r.pruneSettledLocked()
 	r.swaps[swapID] = s
 	cp := *s
 	return &cp, nil
+}
+
+func isSwapOpen(status string) bool {
+	return status == StatusEscrowLocked || status == StatusLocked
+}
+
+func (r *Registry) activeSwapCountLocked() int {
+	n := 0
+	for _, s := range r.swaps {
+		if s != nil && isSwapOpen(s.Status) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *Registry) pruneSettledLocked() {
+	if len(r.swaps) < MaxRetainedSettledSwaps {
+		return
+	}
+	excess := len(r.swaps) - MaxRetainedSettledSwaps + 1
+	var settled []*Swap
+	for _, s := range r.swaps {
+		if s != nil && !isSwapOpen(s.Status) {
+			settled = append(settled, s)
+		}
+	}
+	sort.Slice(settled, func(i, j int) bool {
+		if settled[i].CreatedHeight != settled[j].CreatedHeight {
+			return settled[i].CreatedHeight < settled[j].CreatedHeight
+		}
+		return settled[i].ID.Hex() < settled[j].ID.Hex()
+	})
+	for i := 0; i < len(settled) && i < excess; i++ {
+		delete(r.swaps, settled[i].ID)
+	}
 }
 
 // Claim executes the Claim branch inside pkg/contracts VM (OpSHA256 for EVM/BTC/ZEC,

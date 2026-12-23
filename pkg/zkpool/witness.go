@@ -329,8 +329,8 @@ func (p *ZKPool) filterValidCandidatesLocked(candidates []*ZKTransaction) ([]*ZK
 			continue
 		}
 		txBytes := EstimateTxWireBytes(tx)
-		if len(pre) > 0 && estBytes+txBytes > maxBytes {
-			break
+		if estBytes+txBytes > maxBytes {
+			continue
 		}
 		for _, nf := range tx.Nullifiers {
 			seenNF[nf] = struct{}{}

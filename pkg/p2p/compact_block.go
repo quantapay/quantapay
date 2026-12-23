@@ -42,13 +42,20 @@ type CompactBlockTxResp struct {
 	IsProposal  bool                    `json:"is_proposal,omitempty"`
 }
 
+const (
+	maxPendingCompactPerPeer = 4
+	compactFallbackDelay     = 500 * time.Millisecond
+)
+
 type pendingCompact struct {
-	header     *zkpool.ZKBlock
-	txHashes   []pqcrypto.Hash
-	txs        []*zkpool.ZKTransaction
-	isProposal bool
-	from       pqcrypto.Hash
-	createdAt  time.Time
+	header       *zkpool.ZKBlock
+	txHashes     []pqcrypto.Hash
+	txs          []*zkpool.ZKTransaction
+	isProposal   bool
+	from         pqcrypto.Hash
+	queriedPeers map[pqcrypto.Hash]struct{}
+	createdAt    time.Time
+	lastReqAt    time.Time
 }
 
 type compactBlockState struct {
@@ -174,21 +181,66 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 			delete(n.compact.pending, k)
 		}
 	}
-	if _, exists := n.compact.pending[digest]; exists {
+	if existing, exists := n.compact.pending[digest]; exists {
+		if existing.queriedPeers == nil {
+			existing.queriedPeers = map[pqcrypto.Hash]struct{}{existing.from: {}}
+		}
+		if _, already := existing.queriedPeers[from]; !already && now.Sub(existing.lastReqAt) >= compactFallbackDelay {
+			existing.queriedPeers[from] = struct{}{}
+			existing.lastReqAt = now
+			missingIdx := make([]uint32, 0, len(existing.txs))
+			for idx, tx := range existing.txs {
+				if tx == nil {
+					missingIdx = append(missingIdx, uint32(idx))
+				}
+			}
+			isProp := existing.isProposal
+			n.compact.mu.Unlock()
+			n.mu.RLock()
+			pc := n.peers[from]
+			n.mu.RUnlock()
+			if pc != nil && len(missingIdx) > 0 {
+				_ = pc.sendTyped(MsgZKBlockTxReq, 0, &CompactBlockTxReq{
+					BlockDigest:    digest,
+					MissingIndices: missingIdx,
+					IsProposal:     isProp,
+				}, &n.wire)
+			}
+			return
+		}
+		n.compact.mu.Unlock()
+		return
+	}
+	perPeer := 0
+	for _, p := range n.compact.pending {
+		if p.from == from {
+			perPeer++
+		}
+	}
+	if perPeer >= maxPendingCompactPerPeer {
 		n.compact.mu.Unlock()
 		return
 	}
 	if len(n.compact.pending) >= maxPendingCompactBlocks {
-		n.compact.mu.Unlock()
-		return
+		var oldestKey pqcrypto.Hash
+		var oldestAt time.Time
+		for k, p := range n.compact.pending {
+			if oldestAt.IsZero() || p.createdAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = p.createdAt
+			}
+		}
+		delete(n.compact.pending, oldestKey)
 	}
 	n.compact.pending[digest] = &pendingCompact{
-		header:     cb.HeaderOnly,
-		txHashes:   cb.TxHashes,
-		txs:        txs,
-		isProposal: isProposal,
-		from:       from,
-		createdAt:  now,
+		header:       cb.HeaderOnly,
+		txHashes:     cb.TxHashes,
+		txs:          txs,
+		isProposal:   isProposal,
+		from:         from,
+		queriedPeers: map[pqcrypto.Hash]struct{}{from: {}},
+		createdAt:    now,
+		lastReqAt:    now,
 	}
 	n.compact.mu.Unlock()
 
@@ -257,7 +309,7 @@ func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp)
 		n.compact.mu.Unlock()
 		return
 	}
-	if pc.from != from {
+	if _, ok := pc.queriedPeers[from]; pc.from != from && !ok {
 		n.compact.mu.Unlock()
 		return
 	}
@@ -368,17 +420,7 @@ func (n *Node) broadcastBlockAdaptive(exclude pqcrypto.Hash, b *zkpool.ZKBlock, 
 		}
 		_ = p.sendTyped(fullMsgType, 0, b, &n.wire)
 	}
-	if len(targets) == 1 {
-		sendOne(targets[0])
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(len(targets))
 	for _, p := range targets {
-		go func(pc *peerConn) {
-			defer wg.Done()
-			sendOne(pc)
-		}(p)
+		sendOne(p)
 	}
-	wg.Wait()
 }

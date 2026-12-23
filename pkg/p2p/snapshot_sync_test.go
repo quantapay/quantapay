@@ -247,6 +247,9 @@ func TestSnapshotChunkPreBitmapMerkleVerification(t *testing.T) {
 	if chunk0End > len(compressed) {
 		chunk0End = len(compressed)
 	}
+	n.snapSync.mu.Lock()
+	n.snapSync.syncRequestedUntil = time.Now().Add(time.Minute)
+	n.snapSync.mu.Unlock()
 	tamperedData := append([]byte(nil), compressed[:chunk0End]...)
 	tamperedData[0] ^= 0xFF
 	badChunkMsg, _ := json.Marshal(&ZKSyncSnapshotChunk{

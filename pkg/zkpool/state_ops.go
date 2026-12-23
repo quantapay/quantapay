@@ -31,8 +31,9 @@ const (
 	StateOpSubCancel         StateOpKind = 11
 	StateOpSwapLock          StateOpKind = 12
 	StateOpSwapClaim         StateOpKind = 13
-	StateOpSwapRefund        StateOpKind = 14
-	StateOpSwapPunish        StateOpKind = 15
+	StateOpSwapRefund              StateOpKind = 14
+	StateOpSwapPunish              StateOpKind = 15
+	StateOpStakeSlashEquivocation  StateOpKind = 16
 )
 
 // StateOp wraps a signed protocol state transition (e.g., validator registration or delegation)
@@ -49,7 +50,7 @@ func (op StateOp) OpID() pqcrypto.Hash {
 
 // ValidateBasic checks structural bounds before deserialization.
 func (op StateOp) ValidateBasic() error {
-	if op.Kind < StateOpStakeRegister || op.Kind > StateOpSwapPunish {
+	if op.Kind < StateOpStakeRegister || op.Kind > StateOpStakeSlashEquivocation {
 		return fmt.Errorf("unknown state op kind: %d", op.Kind)
 	}
 	if len(op.Payload) == 0 {

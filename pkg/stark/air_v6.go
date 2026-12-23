@@ -413,6 +413,9 @@ func verifyV6(air AIR, proof *Proof) error {
 	if len(proof.OodCurr4) != width || len(proof.OodNext4) != width {
 		return errors.New("invalid v6 OOD evaluation vector lengths")
 	}
+	if proof.FRI == nil {
+		return errors.New("nil FRI proof")
+	}
 	if proof.Version != proof.FRI.Version {
 		return fmt.Errorf("STARK v6 proof version mismatch: proof=%d fri=%d", proof.Version, proof.FRI.Version)
 	}

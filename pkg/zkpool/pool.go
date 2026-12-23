@@ -1359,6 +1359,12 @@ func ValidateZKTxBasic(tx *ZKTransaction) error {
 		if enc == nil {
 			return fmt.Errorf("output %d has nil encrypted note", i)
 		}
+		if len(enc.Ciphertext) > MaxEncryptedNoteCiphertextBytes {
+			return fmt.Errorf("output %d encrypted note ciphertext %d exceeds limit %d", i, len(enc.Ciphertext), MaxEncryptedNoteCiphertextBytes)
+		}
+	}
+	if len(tx.ProofBytes) > MaxZKProofBytes {
+		return fmt.Errorf("tx proof bytes %d exceeds limit %d", len(tx.ProofBytes), MaxZKProofBytes)
 	}
 	return nil
 }
@@ -1369,6 +1375,10 @@ const (
 	MainnetMaxBlockBytes = 2 << 20
 	// DefaultMaxBlockBytes caps total estimated transaction wire bytes per block on Testnet/Devnet (16 MiB).
 	DefaultMaxBlockBytes = 16 << 20
+	// MaxEncryptedNoteCiphertextBytes bounds per-note AEAD ciphertext length (nonce + memo + payload + GCM tag).
+	MaxEncryptedNoteCiphertextBytes = 4096
+	// MaxZKProofBytes bounds per-transaction serialized STARK proof bytes.
+	MaxZKProofBytes = 2 << 20
 )
 
 // EstimateTxWireBytes returns a deterministic wire-size estimate for tx used for block byte-cap enforcement.
@@ -1940,7 +1950,7 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
 		return errors.New("proposer PK hash mismatch")
 	}
-	if len(b.Txs) > 1 {
+	if len(b.Txs) > 0 {
 		if est, capBytes := EstimateBlockTxBytes(b.Txs), p.maxBlockBytesLocked(); est > capBytes {
 			return fmt.Errorf("candidate block tx bytes %d exceeds MaxBlockBytes (%d)", est, capBytes)
 		}
@@ -2320,7 +2330,7 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	if pqcrypto.PubKeyHash(b.ProposerSig) != b.ProposerPKHash {
 		return errors.New("proposer PK hash mismatch")
 	}
-	if len(b.Txs) > 1 {
+	if len(b.Txs) > 0 {
 		if est, capBytes := EstimateBlockTxBytes(b.Txs), p.maxBlockBytesLocked(); est > capBytes {
 			return fmt.Errorf("replicated block tx bytes %d exceeds MaxBlockBytes (%d)", est, capBytes)
 		}

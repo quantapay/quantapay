@@ -88,8 +88,8 @@
   }
 
   async function verifyReceiptOnChain(rpcUrl, proofCode, recipientAddress, minAtomic) {
-    const body = { proof: proofCode };
-    if (recipientAddress) body.recipient_address = recipientAddress;
+    const body = { payment_proof: proofCode, strict: true };
+    if (recipientAddress) body.expected_address = recipientAddress;
     const r = await fetch(rpcUrl.replace(/\/$/, '') + '/api/proof/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -98,6 +98,12 @@
     const j = await r.json();
     if (!r.ok || !j.valid) {
       throw new Error(j.error || 'Payment proof verification failed');
+    }
+    if (!j.confirmed_on_chain) {
+      throw new Error('Payment proof is not yet confirmed on-chain');
+    }
+    if (recipientAddress && j.recipient_verified !== true) {
+      throw new Error('Payment proof recipient mismatch');
     }
     if (minAtomic > 0 && Number(j.value_atomic || 0) < minAtomic) {
       throw new Error('Underpayment: verified ' + j.value_qtp + ', expected at least ' + (minAtomic / 1e8) + ' QTP');

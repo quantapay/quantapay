@@ -147,11 +147,69 @@ type peerConn struct {
 	aliases         []string
 	conn            *tls.Conn
 	writeMu         sync.Mutex
+	sendCh          chan []byte
+	closeCh         chan struct{}
+	closeOnce       sync.Once
 	curveID         tls.CurveID
 	binaryWire      bool
 	compactBlocks   bool
 	hotstuffLinear  bool
 	softwareVersion string
+}
+
+const (
+	peerSendQueueSize    = 128
+	maxPendingHandshakes = 32
+	peerHandshakeTimeout = 10 * time.Second
+)
+
+func (p *peerConn) closeQueue() {
+	if p.closeCh != nil {
+		p.closeOnce.Do(func() { close(p.closeCh) })
+	}
+}
+
+func (p *peerConn) enqueueFrame(frame []byte) error {
+	pkt := make([]byte, 4+len(frame))
+	binary.BigEndian.PutUint32(pkt[:4], uint32(len(frame)))
+	copy(pkt[4:], frame)
+	if p.sendCh == nil {
+		p.writeMu.Lock()
+		defer p.writeMu.Unlock()
+		_ = p.conn.SetWriteDeadline(time.Now().Add(peerWriteDeadline(len(frame))))
+		_, err := p.conn.Write(pkt)
+		return err
+	}
+	select {
+	case <-p.closeCh:
+		return errors.New("peer closed")
+	case p.sendCh <- pkt:
+		return nil
+	default:
+		p.closeQueue()
+		_ = p.conn.Close()
+		return errors.New("peer outbound queue full")
+	}
+}
+
+func (n *Node) writeLoop(pc *peerConn) {
+	defer n.wg.Done()
+	for {
+		select {
+		case <-pc.closeCh:
+			return
+		case pkt := <-pc.sendCh:
+			pc.writeMu.Lock()
+			_ = pc.conn.SetWriteDeadline(time.Now().Add(peerWriteDeadline(len(pkt))))
+			_, err := pc.conn.Write(pkt)
+			pc.writeMu.Unlock()
+			if err != nil {
+				pc.closeQueue()
+				_ = pc.conn.Close()
+				return
+			}
+		}
+	}
 }
 
 const maxPeerAliases = 8
@@ -186,17 +244,17 @@ func (p *peerConn) send(env *Envelope) error {
 	if len(raw) > MaxFrameBytes {
 		return fmt.Errorf("frame size %d exceeds limit %d", len(raw), MaxFrameBytes)
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
+	return p.enqueueFrame(raw)
+}
 
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	_ = p.conn.SetWriteDeadline(time.Now().Add(peerWriteDeadline(len(raw))))
-	if _, err := p.conn.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err = p.conn.Write(raw)
-	return err
+type oversizedFrameError struct {
+	msgType MsgType
+	size    int
+	limit   int
+}
+
+func (e oversizedFrameError) Error() string {
+	return fmt.Sprintf("oversized frame for msgType=%d: %d > %d", e.msgType, e.size, e.limit)
 }
 
 func readEnvelope(r io.Reader) (*Envelope, error) {
@@ -215,18 +273,44 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 	if n == 0 || int(n) > maxBytes {
 		return nil, fmt.Errorf("invalid frame length: %d (max %d)", n, maxBytes)
 	}
+	// Pre-allocation binary header check: enforce per-message payloadLimitFor BEFORE allocating n bytes.
+	if int(n) >= wireHeaderSz {
+		var prefix [wireHeaderSz]byte
+		if _, err := io.ReadFull(r, prefix[:]); err != nil {
+			return nil, err
+		}
+		if prefix[0] == wireMagic0 && prefix[1] == wireMagic1 && prefix[2] == wireVersion1 {
+			mt := MsgType(prefix[3])
+			payloadLen := int(n) - wireHeaderSz
+			if limit := payloadLimitFor(mt); payloadLen > limit {
+				return nil, oversizedFrameError{msgType: mt, size: payloadLen, limit: limit}
+			}
+			payload := make([]byte, payloadLen)
+			if _, err := io.ReadFull(r, payload); err != nil {
+				return nil, err
+			}
+			return &Envelope{
+				Type:      mt,
+				TTL:       prefix[4],
+				wireFlags: prefix[5],
+				Payload:   payload,
+			}, nil
+		}
+		buf := make([]byte, n)
+		copy(buf, prefix[:])
+		if _, err := io.ReadFull(r, buf[wireHeaderSz:]); err != nil {
+			return nil, err
+		}
+		var env Envelope
+		if err := json.Unmarshal(buf, &env); err != nil {
+			return nil, fmt.Errorf("decode envelope: %w", err)
+		}
+		env.wireFlags = wireFlagJSON
+		return &env, nil
+	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return nil, err
-	}
-	// Auto-detect Phase 9.2 compact binary framing ("QP\x01") vs legacy JSON envelopes ('{').
-	if len(buf) >= wireHeaderSz && buf[0] == wireMagic0 && buf[1] == wireMagic1 && buf[2] == wireVersion1 {
-		return &Envelope{
-			Type:      MsgType(buf[3]),
-			TTL:       buf[4],
-			wireFlags: buf[5],
-			Payload:   buf[wireHeaderSz:],
-		}, nil
 	}
 	var env Envelope
 	if err := json.Unmarshal(buf, &env); err != nil {
@@ -279,6 +363,9 @@ type Node struct {
 	keepaliveResetCh  chan struct{}
 	closed            bool
 	stopCh            chan struct{}
+	pendingHandshakes chan struct{}
+	pendingMu         sync.Mutex
+	pendingConns      map[net.Conn]struct{}
 	wg                sync.WaitGroup
 }
 
@@ -339,6 +426,8 @@ func NewNode(id *pqcrypto.Identity, listenAddr string, handlers Handlers) (*Node
 		idleReadTimeout:   DefaultIdleReadTimeout,
 		keepaliveResetCh:  make(chan struct{}, 1),
 		stopCh:            make(chan struct{}),
+		pendingHandshakes: make(chan struct{}, maxPendingHandshakes),
+		pendingConns:      make(map[net.Conn]struct{}),
 	}
 
 	n.wg.Add(2)
@@ -482,13 +571,39 @@ func (n *Node) acceptLoop() {
 			_ = rawConn.Close()
 			continue
 		}
+		select {
+		case n.pendingHandshakes <- struct{}{}:
+		default:
+			_ = tc.Close()
+			continue
+		}
+		n.pendingMu.Lock()
+		n.mu.RLock()
+		isClosed := n.closed
+		n.mu.RUnlock()
+		if isClosed {
+			n.pendingMu.Unlock()
+			<-n.pendingHandshakes
+			_ = tc.Close()
+			return
+		}
+		n.pendingConns[tc] = struct{}{}
+		n.pendingMu.Unlock()
 		n.wg.Add(1)
 		go func(c *tls.Conn) {
-			defer n.wg.Done()
+			defer func() {
+				n.pendingMu.Lock()
+				delete(n.pendingConns, c)
+				n.pendingMu.Unlock()
+				<-n.pendingHandshakes
+				n.wg.Done()
+			}()
+			_ = c.SetDeadline(time.Now().Add(peerHandshakeTimeout))
 			if err := c.Handshake(); err != nil {
 				_ = c.Close()
 				return
 			}
+			_ = c.SetDeadline(time.Time{})
 			_ = n.handshakeAndRegister(c, c.RemoteAddr().String())
 		}(tc)
 	}
@@ -640,7 +755,7 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		_ = conn.Close()
 		return errors.New("node closed")
 	}
-	var replacedConn *tls.Conn
+	var replacedPeer *peerConn
 	if existing, dup := n.peers[pc.id]; dup {
 		if existing.softwareVersion == pc.softwareVersion {
 			existing.addAlias(remoteAddr)
@@ -654,23 +769,27 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		for _, a := range existing.aliases {
 			pc.addAlias(a)
 		}
-		replacedConn = existing.conn
+		replacedPeer = existing
 	}
-	if replacedConn == nil && len(n.peers) >= n.guard.maxPeers() {
+	if replacedPeer == nil && len(n.peers) >= n.guard.maxPeers() {
 		n.mu.Unlock()
 		_ = conn.Close()
 		return errors.New("max peer connections reached")
 	}
+	pc.sendCh = make(chan []byte, peerSendQueueSize)
+	pc.closeCh = make(chan struct{})
 	n.peers[pc.id] = pc
 	if validatorAuthed && !pc.validatorID.IsZero() {
 		n.peersByValidator[pc.validatorID] = pc
 	}
 	n.mu.Unlock()
-	if replacedConn != nil {
-		_ = replacedConn.Close()
+	if replacedPeer != nil {
+		replacedPeer.closeQueue()
+		_ = replacedPeer.conn.Close()
 	}
 
-	n.wg.Add(1)
+	n.wg.Add(2)
+	go n.writeLoop(pc)
 	go n.readLoop(pc)
 	return nil
 }
@@ -776,6 +895,7 @@ func (n *Node) readLoop(pc *peerConn) {
 		}
 		delete(n.pendingSyncReq, pc.id)
 		n.mu.Unlock()
+		pc.closeQueue()
 		_ = pc.conn.Close()
 		n.notePeerDisconnectedSnapshot(pc.id)
 	}()
@@ -791,6 +911,10 @@ func (n *Node) readLoop(pc *peerConn) {
 		}
 		env, err := readEnvelope(pc.conn)
 		if err != nil {
+			var ovf oversizedFrameError
+			if errors.As(err, &ovf) {
+				n.recordPeerMisbehavior(pc.id, StrikeInvalidFrame, ovf.Error(), false)
+			}
 			return
 		}
 		if env.wireFlags != wireFlagJSON {
@@ -1450,19 +1574,9 @@ func (n *Node) broadcastQCAdaptive(exclude pqcrypto.Hash, qc *zkpool.ZKQuorumCer
 			}
 		}
 	}
-	if len(targets) == 1 {
-		sendOne(targets[0])
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(len(targets))
 	for _, p := range targets {
-		go func(pc *peerConn) {
-			defer wg.Done()
-			sendOne(pc)
-		}(p)
+		sendOne(p)
 	}
-	wg.Wait()
 }
 
 func (n *Node) markQCSeen(id pqcrypto.Hash) bool {
@@ -1528,6 +1642,11 @@ func (n *Node) RequestZKSync(afterHeight uint64) error {
 		n.pendingSyncReq[id] = st
 	}
 	n.mu.Unlock()
+	if n.snapSync != nil {
+		n.snapSync.mu.Lock()
+		n.snapSync.syncRequestedUntil = now.Add(2 * time.Minute)
+		n.snapSync.mu.Unlock()
+	}
 
 	resumeID, have := n.incompleteSnapshotResumeInfo()
 	var legacyHave []uint32
@@ -1630,19 +1749,9 @@ func (n *Node) broadcastExcept(exclude pqcrypto.Hash, env *Envelope) {
 	if len(targets) == 0 {
 		return
 	}
-	if len(targets) == 1 {
-		_ = targets[0].sendEnvelopeFrame(env, &n.wire)
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(len(targets))
 	for _, p := range targets {
-		go func(pc *peerConn) {
-			defer wg.Done()
-			_ = pc.sendEnvelopeFrame(env, &n.wire)
-		}(p)
+		_ = p.sendEnvelopeFrame(env, &n.wire)
 	}
-	wg.Wait()
 }
 
 // broadcastTypedExcept encodes v ONCE in binary (for CapBinaryWire peers) and ONCE in JSON
@@ -1692,19 +1801,9 @@ func (n *Node) broadcastTypedExcept(exclude pqcrypto.Hash, msgType MsgType, ttl 
 			}
 		}
 	}
-	if len(targets) == 1 {
-		sendOne(targets[0])
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(len(targets))
 	for _, p := range targets {
-		go func(pc *peerConn) {
-			defer wg.Done()
-			sendOne(pc)
-		}(p)
+		sendOne(p)
 	}
-	wg.Wait()
 }
 
 func (n *Node) pickStemPeer(exclude pqcrypto.Hash) *peerConn {
@@ -1931,7 +2030,13 @@ func (n *Node) Close() error {
 	}
 
 	err := n.listener.Close()
+	n.pendingMu.Lock()
+	for c := range n.pendingConns {
+		_ = c.Close()
+	}
+	n.pendingMu.Unlock()
 	for _, p := range peers {
+		p.closeQueue()
 		_ = p.conn.Close()
 	}
 	n.wg.Wait()

@@ -3,14 +3,12 @@ package p2p
 import (
 	"bytes"
 	"compress/gzip"
-	"encoding/binary"
 	"encoding/gob"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"sync/atomic"
-	"time"
 
 	"pqpay/pkg/zkpool"
 )
@@ -155,19 +153,9 @@ func marshalBinaryFrame(msgType MsgType, ttl uint8, flags uint8, payload []byte)
 
 func (p *peerConn) sendRawFrame(frame []byte) error {
 	if len(frame) == 0 || len(frame) > MaxFrameBytes {
-		return fmt.Errorf("frame size %d out of bounds [1, %d]", len(frame), MaxFrameBytes)
+		return fmt.Errorf("binary frame size %d exceeds limit %d", len(frame), MaxFrameBytes)
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(frame)))
-
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	_ = p.conn.SetWriteDeadline(time.Now().Add(peerWriteDeadline(len(frame))))
-	if _, err := p.conn.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err := p.conn.Write(frame)
-	return err
+	return p.enqueueFrame(frame)
 }
 
 func (p *peerConn) sendTyped(msgType MsgType, ttl uint8, v any, counters *wireCounters) error {

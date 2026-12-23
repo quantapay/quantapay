@@ -1237,7 +1237,18 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 						mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks
 						mr.Policy.RewardBatchActivationHeight = d.cfg.Policy.RewardBatchActivationHeight
 					}
-					d.pool.SetPolicy(mr.Policy)
+					if d.host != nil {
+						if err := d.host.RestoreActiveRuntime(mr); err != nil {
+							log.Printf("[pqpayd] REJECTED snapshot runtime bundle at #%d: %v", snap.Height, err)
+						} else {
+							d.pool.SetPolicy(mr.Policy)
+							if d.feeMarket != nil {
+								d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
+							}
+						}
+					} else {
+						d.pool.SetPolicy(mr.Policy)
+					}
 				}
 			}
 		}
