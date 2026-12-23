@@ -162,11 +162,6 @@ func clientIPFromRequest(r *http.Request) string {
 
 	// Only trust reverse-proxy IP headers when the TCP peer is local loopback (e.g. Caddy / nginx).
 	if remoteLoopback {
-		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-			if cp := net.ParseIP(cf); cp != nil {
-				return cp.String()
-			}
-		}
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {

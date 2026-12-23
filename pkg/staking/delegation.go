@@ -41,6 +41,8 @@ type DelegationRecord struct {
 	SlashedCount         uint64        `json:"slashed_count,omitempty"`
 	HasClaimed           bool          `json:"has_claimed,omitempty"`
 	LastClaimNonce       uint64        `json:"last_claim_nonce,omitempty"`
+	HasDelegated         bool          `json:"has_delegated,omitempty"`
+	LastDelegateNonce    uint64        `json:"last_delegate_nonce,omitempty"`
 }
 
 func (d *DelegationRecord) refreshFormatted() {
@@ -328,6 +330,9 @@ func (r *Registry) delegateWithPoolMode(req *DelegateRequest, currentHeight uint
 	var rec *DelegationRecord
 	prevActive := false
 	if exists {
+		if existing.HasDelegated && req.Nonce <= existing.LastDelegateNonce {
+			return nil, fmt.Errorf("stale or replayed delegate nonce %d (must be > %d)", req.Nonce, existing.LastDelegateNonce)
+		}
 		prevActive = existing.Status == StatusActive
 		r.settleDelegationLocked(existing, v)
 		if existing.Status == StatusUnbonding {
@@ -344,21 +349,25 @@ func (r *Registry) delegateWithPoolMode(req *DelegateRequest, currentHeight uint
 			existing.BondVerified = true
 		}
 		existing.DelegatedHeight = currentHeight
+		existing.HasDelegated = true
+		existing.LastDelegateNonce = req.Nonce
 		existing.refreshFormatted()
 		rec = existing
 	} else {
 		rec = &DelegationRecord{
-			ID:               delID,
-			DelegatorPKHash:  delPKHash,
-			RewardAddress:    rewardAddr,
-			ValidatorID:      req.ValidatorID,
-			ValidatorMoniker: v.Moniker,
-			AmountAtomic:     effectiveAmt,
-			BondTxHash:       bondHash,
-			BondVerified:     bondVerified,
-			RewardDebtE12:    v.AccRewardPerStakeE12,
-			Status:           StatusActive,
-			DelegatedHeight:  currentHeight,
+			ID:                delID,
+			DelegatorPKHash:   delPKHash,
+			RewardAddress:     rewardAddr,
+			ValidatorID:       req.ValidatorID,
+			ValidatorMoniker:  v.Moniker,
+			AmountAtomic:      effectiveAmt,
+			BondTxHash:        bondHash,
+			BondVerified:      bondVerified,
+			RewardDebtE12:     v.AccRewardPerStakeE12,
+			Status:            StatusActive,
+			DelegatedHeight:   currentHeight,
+			HasDelegated:      true,
+			LastDelegateNonce: req.Nonce,
 		}
 		rec.refreshFormatted()
 	}

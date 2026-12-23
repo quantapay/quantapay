@@ -496,9 +496,10 @@ func TestRPCAuditHardeningAuthBoundsNilAndFaucet(t *testing.T) {
 
 	lbReq := httptest.NewRequest(http.MethodPost, "/api/faucet", nil)
 	lbReq.RemoteAddr = "127.0.0.1:44321"
-	lbReq.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	lbReq.Header.Set("CF-Connecting-IP", "203.0.113.99") // untrusted unless explicitly behind Cloudflare (R3-P6-1)
+	lbReq.Header.Set("X-Forwarded-For", "203.0.113.9")
 	if got := clientIPFromRequest(lbReq); got != "203.0.113.9" {
-		t.Fatalf("expected loopback reverse proxy to resolve CF-Connecting-IP 203.0.113.9, got %q", got)
+		t.Fatalf("expected loopback reverse proxy to resolve X-Forwarded-For 203.0.113.9, got %q", got)
 	}
 
 	// 8. faucetLimiter MUST prune expired entries rather than growing unboundedly.

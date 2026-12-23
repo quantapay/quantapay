@@ -313,9 +313,6 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 		if err := d.directory.ValidateStateOpWithPool(op, d.pool.Height()+1, d.pool); err != nil {
 			return false
 		}
-		if ftx := directory.ExtractFeeTx(op); ftx != nil {
-			_ = d.SubmitRawZKTransaction(ftx)
-		}
 	case op.Kind == zkpool.StateOpOraclePriceVote:
 		if d.oracle == nil {
 			return false
@@ -367,7 +364,11 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 				return false
 			}
 		}
-	} else if !subscription.IsSubscriptionStateOp(op.Kind) && op.Kind != zkpool.StateOpDirectoryRegister && op.Kind != zkpool.StateOpOraclePriceVote && d.staking != nil {
+	} else if op.Kind == zkpool.StateOpDirectoryRegister {
+		if ftx := directory.ExtractFeeTx(op); ftx != nil && !d.pool.IsZKTransactionCommitted(ftx) {
+			_ = d.SubmitRawZKTransaction(ftx)
+		}
+	} else if !subscription.IsSubscriptionStateOp(op.Kind) && op.Kind != zkpool.StateOpOraclePriceVote && d.staking != nil {
 		if btx := staking.ExtractBondTx(op); btx != nil {
 			_ = d.SubmitRawZKTransaction(btx)
 		}

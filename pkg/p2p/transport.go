@@ -125,11 +125,16 @@ type Handlers struct {
 	// LookupZKTx looks up a cached ZKTransaction by SigHash for BIP-152 Compact Block reconstruction.
 	LookupZKTx          func(sigHash pqcrypto.Hash) *zkpool.ZKTransaction
 	OnZKTx              func(tx *zkpool.ZKTransaction, fromStem bool)
+	// ValidateZKBlock, when non-nil, verifies an incoming ZKBlock (QC, AppStateRoot, StateOps,
+	// apply) BEFORE markBlockSeen or relay so forged blocks cannot shadow valid HeaderDigests.
+	ValidateZKBlock     func(b *zkpool.ZKBlock) (valid bool, relay bool)
 	OnZKBlock           func(b *zkpool.ZKBlock)
 	OnZKSyncReq         func(afterHeight uint64) []*zkpool.ZKBlock
 	OnZKSyncBatch       func(blocks []*zkpool.ZKBlock, hasMore bool)
 	OnZKSyncSnapshotReq func() *zkpool.PoolSnapshot
 	OnZKSyncSnapshot    func(snap *zkpool.PoolSnapshot)
+	// ValidateZKProposal, when non-nil, validates an incoming BFT proposal BEFORE marking seen or relaying.
+	ValidateZKProposal  func(b *zkpool.ZKBlock) (valid bool, relay bool)
 	OnZKProposal        func(b *zkpool.ZKBlock)
 	OnZKVote            func(v *zkpool.ZKVote)
 	// OnZKQuorumCert verifies and processes a HotStuff O(N) leader-aggregated QC.
@@ -156,6 +161,7 @@ type peerConn struct {
 	compactBlocks   bool
 	hotstuffLinear  bool
 	softwareVersion string
+	connectedAt     time.Time
 }
 
 const (
@@ -714,9 +720,10 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	}
 
 	pc := &peerConn{
-		addr:    remoteAddr,
-		conn:    conn,
-		curveID: state.CurveID,
+		addr:        remoteAddr,
+		conn:        conn,
+		curveID:     state.CurveID,
+		connectedAt: time.Now(),
 	}
 
 	// Exchange PeerAuth concurrently so neither side deadlocks on socket buffers.
@@ -818,14 +825,14 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	}
 	var replacedPeer *peerConn
 	if existing, dup := n.peers[pc.id]; dup {
-		if existing.softwareVersion == pc.softwareVersion {
+		if existing.softwareVersion == pc.softwareVersion && !existing.connectedAt.IsZero() && time.Since(existing.connectedAt) < 2*time.Second {
 			existing.addAlias(remoteAddr)
 			n.mu.Unlock()
 			_ = conn.Close()
 			return nil
 		}
-		// Peer reconnected after a rolling binary upgrade while the previous TCP/Tor
-		// socket is still half-open: promote the fresh authenticated connection cleanly.
+		// Peer reconnected after a restart or stale half-open TCP/Tor socket drop:
+		// promote the fresh authenticated connection cleanly instead of stalling for idle timeout.
 		pc.addAlias(existing.addr)
 		for _, a := range existing.aliases {
 			pc.addAlias(a)
@@ -1189,7 +1196,26 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKBlock: "+err.Error(), false)
 			return
 		}
-		if !n.markBlockSeen(b.HeaderDigest()) {
+		digest := b.HeaderDigest()
+		if n.peekBlockSeen(digest) {
+			return
+		}
+		if n.handlers.ValidateZKBlock != nil {
+			valid, relay := n.handlers.ValidateZKBlock(&b)
+			if !valid {
+				n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid MsgZKBlock", true)
+				return
+			}
+			if !relay {
+				return
+			}
+			if n.markBlockSeen(digest) {
+				n.compact.putFull(&b)
+				n.broadcastBlockAdaptive(from, &b, false)
+			}
+			return
+		}
+		if !n.markBlockSeen(digest) {
 			return
 		}
 		n.compact.putFull(&b)
@@ -1332,13 +1358,26 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid MsgZKBlockProposal: "+err.Error(), false)
 			return
 		}
+		digest := b.HeaderDigest()
+		if n.handlers.ValidateZKProposal != nil {
+			valid, relay := n.handlers.ValidateZKProposal(&b)
+			if !valid {
+				n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid MsgZKBlockProposal", true)
+				return
+			}
+			n.compact.putFull(&b)
+			if relay && n.markProposalSeen(digest) {
+				n.broadcastBlockAdaptive(from, &b, true)
+			}
+			return
+		}
 		n.compact.putFull(&b)
 		// Always deliver to local BFT handler (supports locked-block re-broadcast after catch-up),
 		// while still deduplicating gossip re-forwarding to prevent broadcast storms.
 		if n.handlers.OnZKProposal != nil {
 			n.handlers.OnZKProposal(&b)
 		}
-		if n.markProposalSeen(b.HeaderDigest()) {
+		if n.markProposalSeen(digest) {
 			n.broadcastBlockAdaptive(from, &b, true)
 		}
 

@@ -1203,6 +1203,12 @@ func (r *Registry) Unbond(req *UnbondRequest, currentHeight uint64) (*ValidatorR
 	if !ok {
 		return nil, errors.New("validator not found")
 	}
+	if rec.Status == StatusSlashed {
+		return nil, errors.New("cannot unbond a slashed validator")
+	}
+	if rec.Status == StatusUnbonding {
+		return nil, errors.New("validator is already unbonding")
+	}
 	if rec.Status == StatusActive && len(r.activeRosterLocked()) <= 1 {
 		return nil, errors.New("cannot unbond the last remaining active validator")
 	}

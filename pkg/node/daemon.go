@@ -550,8 +550,11 @@ func Start(cfg Config) (*Daemon, error) {
 		LookupZKTx: func(sigHash pqcrypto.Hash) *zkpool.ZKTransaction {
 			return d.lookupZKTx(sigHash)
 		},
+		ValidateZKBlock: func(b *zkpool.ZKBlock) (bool, bool) {
+			return d.handleRemoteBlock(b)
+		},
 		OnZKBlock: func(b *zkpool.ZKBlock) {
-			d.handleRemoteBlock(b)
+			_, _ = d.handleRemoteBlock(b)
 		},
 		OnZKSyncReq: func(afterHeight uint64) []*zkpool.ZKBlock {
 			return d.pool.BlocksSince(afterHeight)
@@ -565,8 +568,11 @@ func Start(cfg Config) (*Daemon, error) {
 		OnZKSyncSnapshot: func(snap *zkpool.PoolSnapshot) {
 			d.handleRemoteSnapshot(snap)
 		},
+		ValidateZKProposal: func(b *zkpool.ZKBlock) (bool, bool) {
+			return d.handleRemoteProposal(b)
+		},
 		OnZKProposal: func(b *zkpool.ZKBlock) {
-			d.handleRemoteProposal(b)
+			_, _ = d.handleRemoteProposal(b)
 		},
 		OnZKVote: func(v *zkpool.ZKVote) {
 			d.handleRemoteVote(v)
@@ -983,31 +989,31 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 	d.maybeAutoVoteOracle(b.Height)
 }
 
-func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
+func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) (bool, bool) {
 	if b == nil {
-		return
+		return false, false
 	}
 	d.syncMu.Lock()
 	defer d.syncMu.Unlock()
 
 	cur := d.pool.Height()
 	if b.Height <= cur {
-		return
+		return true, false
 	}
 	if b.Height > cur+1 {
 		// Gap detected: ask peers to send missing historical blocks.
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
-		return
+		return true, false
 	}
 	if b.Height == 1 && d.cfg.GenesisTimeUnix > 0 && b.TimestampUnix < d.cfg.GenesisTimeUnix {
 		log.Printf("[pqpayd] Rejected premature Genesis Block #1 (ts=%d < genesis_time_unix=%d)", b.TimestampUnix, d.cfg.GenesisTimeUnix)
-		return
+		return false, false
 	}
 	if d.bft.enabled() {
 		weights, _, _ := d.bft.snapshotWeights()
 		if err := zkpool.VerifyWeightedQuorumCertStrict(b, weights, d.pool.StrictChainID()); err != nil {
 			log.Printf("[pqpayd] Rejected remote block #%d without valid stake-weighted ML-DSA-65 QuorumCert: %v", b.Height, err)
-			return
+			return false, false
 		}
 	}
 	if d.pool.StrictChainID() {
@@ -1015,18 +1021,18 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 		if b.AppStateRoot != wantAppRoot {
 			log.Printf("[pqpayd] Rejected remote block #%d: AppStateRoot mismatch got=%s want=%s",
 				b.Height, b.AppStateRoot.Short(), wantAppRoot.Short())
-			return
+			return false, false
 		}
 	}
 	if len(b.StateOps) > 0 || len(b.EscrowReleases) > 0 {
 		if err := d.validateBlockStateOps(b); err != nil {
 			log.Printf("[pqpayd] Rejected remote block #%d with invalid StateOps/EscrowReleases: %v", b.Height, err)
-			return
+			return false, false
 		}
 	}
 	if err := d.pool.ApplyReplicatedBlock(b); err != nil {
 		log.Printf("[pqpayd] Rejected remote block #%d: %v", b.Height, err)
-		return
+		return false, false
 	}
 	d.bft.mu.Lock()
 	d.bft.resetForHeightLocked(b.Height)
@@ -1034,6 +1040,7 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 	d.onBlockCommitted(b)
 	log.Printf("[pqpayd] Synced remote block #%d | proposer=%s | QC=%d | txs=%d | root=%s",
 		b.Height, b.ProposerPKHash.Short(), len(b.QuorumCert), len(b.Txs), b.NewRoot.Short())
+	return true, true
 }
 
 func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
@@ -1142,15 +1149,36 @@ func (d *Daemon) buildFullPoolSnapshot() *zkpool.PoolSnapshot {
 		return nil
 	}
 	var aux poolAuxSnapshot
+	curRT := d.host.ActiveRuntime()
 	if d.preTipAux != nil && d.preTipAuxHeight == snap.Height {
-		aux = *d.preTipAux
-		aux.PreTipAux = true
-		if d.vaults != nil {
-			aux.Vaults = d.vaults.Snapshot()
+		// If a governance runtime upgrade activated on exact tip.Height, PreTipAux omits the
+		// pending proposal that produced curRT. On strict chains, defer serving a snapshot
+		// until tip.Height+1 commits curRT into AppStateRoot; on non-strict chains, serve
+		// post-tip aux directly.
+		upgradeActivatedAtTip := d.preTipAux.Runtime != nil && curRT != nil && d.preTipAux.Runtime.Version != curRT.Version
+		if upgradeActivatedAtTip {
+			if d.pool.StrictChainID() {
+				return nil
+			}
+			aux = poolAuxSnapshot{
+				Runtime:       curRT,
+				Vaults:        d.vaults.Snapshot(),
+				Staking:       d.staking.Snapshot(),
+				Swaps:         d.swaps.Snapshot(),
+				Directory:     d.directory.Snapshot(),
+				Oracle:        d.oracle.Snapshot(),
+				Subscriptions: d.subscriptions.Snapshot(),
+			}
+		} else {
+			aux = *d.preTipAux
+			aux.PreTipAux = true
+			if d.vaults != nil {
+				aux.Vaults = d.vaults.Snapshot()
+			}
 		}
 	} else {
 		aux = poolAuxSnapshot{
-			Runtime:       d.host.ActiveRuntime(),
+			Runtime:       curRT,
 			Vaults:        d.vaults.Snapshot(),
 			Staking:       d.staking.Snapshot(),
 			Swaps:         d.swaps.Snapshot(),
@@ -1477,7 +1505,9 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 
 // ProduceBlockNow immediately produces, broadcasts, and persists one block (used by validator loop & tests).
 func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
+	d.syncMu.Lock()
 	if d.pool.Height() == 0 && d.cfg.GenesisTimeUnix > 0 && time.Now().Unix() < d.cfg.GenesisTimeUnix {
+		d.syncMu.Unlock()
 		return nil, fmt.Errorf("genesis fair-launch gate active until UTC unix %d", d.cfg.GenesisTimeUnix)
 	}
 	pending := d.drainMempool()
@@ -1487,6 +1517,7 @@ func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
 	d.pool.SetAppStateRoot(d.ComputeAppStateRoot())
 	blk, err := d.pool.ProduceBlockWithOpsAndReleases(d.identity, d.rewardAddr, validTxs, validOps, releases)
 	if err != nil {
+		d.syncMu.Unlock()
 		return nil, err
 	}
 	if d.bft != nil && d.bft.enabled() {
@@ -1501,6 +1532,7 @@ func (d *Daemon) ProduceBlockNow() (*zkpool.ZKBlock, error) {
 		}
 	}
 	d.onBlockCommitted(blk)
+	d.syncMu.Unlock()
 	_ = d.net.BroadcastZKBlock(blk)
 	return blk, nil
 }

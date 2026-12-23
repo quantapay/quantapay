@@ -55,7 +55,11 @@ func (d *Daemon) handleOracleVote(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if d.admitStateOp(op) && d.net != nil {
+		if !d.admitStateOp(op) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "state op mempool full or duplicate op rejected"})
+			return
+		}
+		if d.net != nil {
 			_ = d.net.BroadcastStateOp(op)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{

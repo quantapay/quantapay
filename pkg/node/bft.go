@@ -1133,9 +1133,12 @@ func (d *Daemon) sendLinearVote(roundLeader pqcrypto.Hash, v *zkpool.ZKVote) {
 	_, _ = d.net.SendZKVoteLinear(roundLeader, v)
 }
 
-func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
-	if b == nil || !d.bft.enabled() || d.snapshotApplying.Load() {
-		return
+func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) (bool, bool) {
+	if b == nil {
+		return false, false
+	}
+	if !d.bft.enabled() || d.snapshotApplying.Load() {
+		return true, false
 	}
 	d.syncMu.Lock()
 	syncHeld := true
@@ -1149,53 +1152,53 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 
 	cur := d.pool.Height()
 	if b.Height <= cur {
-		return
+		return true, false
 	}
 	if b.Height > cur+1 {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(cur)
-		return
+		return true, false
 	}
 	if !d.isRoundWithinLookahead(b.Round) {
 		log.Printf("[pqpayd] BFT dropped future-round proposal #%d (round=%d > lookahead %d)",
 			b.Height, b.Round, MaxBFTRoundLookahead)
-		return
+		return true, false
 	}
 	if b.Height == 1 && d.cfg.GenesisTimeUnix > 0 && b.TimestampUnix < d.cfg.GenesisTimeUnix {
 		log.Printf("[pqpayd] BFT rejected premature Genesis Block #1 proposal (ts=%d < genesis_time_unix=%d)",
 			b.TimestampUnix, d.cfg.GenesisTimeUnix)
-		return
+		return false, false
 	}
 	d.bft.mu.Lock()
 	if len(d.bft.roster) == 0 {
 		d.bft.mu.Unlock()
-		return
+		return true, false
 	}
 	expectedLeader := d.bft.leaderFor(b.Height, b.Round)
 	d.bft.mu.Unlock()
 	if b.ProposerPKHash != expectedLeader {
 		log.Printf("[pqpayd] BFT ignoring proposal #%d (round=%d) from wrong leader %s (want %s)",
 			b.Height, b.Round, b.ProposerPKHash.Short(), expectedLeader.Short())
-		return
+		return false, false
 	}
 	if d.cfg.MaxBlockTxs > 0 && len(b.Txs) > d.cfg.MaxBlockTxs {
 		log.Printf("[pqpayd] BFT rejected oversized proposal #%d: %d txs > MaxBlockTxs %d",
 			b.Height, len(b.Txs), d.cfg.MaxBlockTxs)
-		return
+		return false, false
 	}
 	if err := d.pool.VerifyCandidateBlock(b); err != nil {
 		log.Printf("[pqpayd] BFT rejected invalid proposal #%d (round=%d): %v", b.Height, b.Round, err)
-		return
+		return false, false
 	}
 	if err := d.validateBlockStateOps(b); err != nil {
 		log.Printf("[pqpayd] BFT rejected invalid state ops in proposal #%d (round=%d): %v", b.Height, b.Round, err)
-		return
+		return false, false
 	}
 	if d.pool.StrictChainID() {
 		wantAppRoot := d.ComputeAppStateRoot()
 		if b.AppStateRoot != wantAppRoot {
 			log.Printf("[pqpayd] BFT rejected proposal #%d (round=%d): AppStateRoot mismatch got=%s want=%s",
 				b.Height, b.Round, b.AppStateRoot.Short(), wantAppRoot.Short())
-			return
+			return false, false
 		}
 	}
 
@@ -1255,6 +1258,7 @@ func (d *Daemon) handleRemoteProposal(b *zkpool.ZKBlock) {
 	if finalized != nil {
 		d.finalizeBFTBlock(finalized)
 	}
+	return true, true
 }
 
 func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
@@ -1288,6 +1292,7 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 		d.bft.mu.Unlock()
 		return
 	}
+	d.bft.pruneOldRoundsLocked(v.Height, v.Round)
 	if v1, v2 := d.recordVoteLocked(v); v1 != nil && v2 != nil {
 		eqEv = append(eqEv, [2]*zkpool.ZKVote{v1, v2})
 	}

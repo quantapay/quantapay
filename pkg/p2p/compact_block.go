@@ -357,9 +357,21 @@ func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp)
 }
 
 func (n *Node) deliverReconstructedBlock(from pqcrypto.Hash, full *zkpool.ZKBlock, isProposal bool) {
-	n.compact.putFull(full)
 	digest := full.HeaderDigest()
 	if isProposal {
+		if n.handlers.ValidateZKProposal != nil {
+			valid, relay := n.handlers.ValidateZKProposal(full)
+			if !valid {
+				n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid MsgZKCompactProposal", true)
+				return
+			}
+			n.compact.putFull(full)
+			if relay && n.markProposalSeen(digest) {
+				n.broadcastBlockAdaptive(from, full, true)
+			}
+			return
+		}
+		n.compact.putFull(full)
 		if n.handlers.OnZKProposal != nil {
 			n.handlers.OnZKProposal(full)
 		}
@@ -368,6 +380,25 @@ func (n *Node) deliverReconstructedBlock(from pqcrypto.Hash, full *zkpool.ZKBloc
 		}
 		return
 	}
+	if n.peekBlockSeen(digest) {
+		return
+	}
+	if n.handlers.ValidateZKBlock != nil {
+		valid, relay := n.handlers.ValidateZKBlock(full)
+		if !valid {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid MsgZKCompactBlock", true)
+			return
+		}
+		if !relay {
+			return
+		}
+		if n.markBlockSeen(digest) {
+			n.compact.putFull(full)
+			n.broadcastBlockAdaptive(from, full, false)
+		}
+		return
+	}
+	n.compact.putFull(full)
 	if !n.markBlockSeen(digest) {
 		return
 	}
