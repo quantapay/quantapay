@@ -1,9 +1,7 @@
 package p2p
 
 import (
-	"crypto/tls"
 	"encoding/json"
-	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,35 +77,46 @@ func TestHandshakeReplacesStaleSameVersionPeerConn(t *testing.T) {
 	if err := nodeB.Connect(nodeA.Addr()); err != nil {
 		t.Fatalf("initial Connect: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
-
-	nodeA.mu.Lock()
-	oldPC := nodeA.peers[nodeB.peerID]
+	var oldPC *peerConn
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		nodeA.mu.RLock()
+		oldPC = nodeA.peers[nodeB.peerID]
+		nodeA.mu.RUnlock()
+		if oldPC != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if oldPC == nil {
-		nodeA.mu.Unlock()
 		t.Fatal("expected nodeB registered on nodeA")
 	}
+	nodeA.mu.Lock()
 	oldPC.connectedAt = time.Now().Add(-5 * time.Second)
 	nodeA.mu.Unlock()
 
-	// Reconnect nodeB with the same softwareVersion while nodeA still holds the "stale" socket.
-	rawConn, err := net.DialTimeout("tcp", nodeA.Addr(), 2*time.Second)
+	// Simulate a restarted peer with the same identity and softwareVersion
+	// reconnecting while nodeA still holds the stale half-open socket to nodeB.
+	nodeB2, err := NewNode(idB, "127.0.0.1:0", Handlers{})
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatalf("NewNode B2: %v", err)
 	}
-	tc := tls.Client(rawConn, nodeB.tlsClientCfg)
-	if err := tc.Handshake(); err != nil {
-		_ = rawConn.Close()
-		t.Fatalf("tls handshake: %v", err)
+	defer nodeB2.Close()
+	if err := nodeB2.Connect(nodeA.Addr()); err != nil {
+		t.Fatalf("reconnect Connect: %v", err)
 	}
-	if err := nodeB.handshakeAndRegister(tc, nodeA.Addr()); err != nil {
-		t.Fatalf("reconnect handshakeAndRegister: %v", err)
-	}
-	time.Sleep(50 * time.Millisecond)
 
-	nodeA.mu.RLock()
-	newPC := nodeA.peers[nodeB.peerID]
-	nodeA.mu.RUnlock()
+	var newPC *peerConn
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		nodeA.mu.RLock()
+		newPC = nodeA.peers[nodeB.peerID]
+		nodeA.mu.RUnlock()
+		if newPC != nil && newPC != oldPC {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if newPC == nil || newPC == oldPC {
 		t.Fatal("expected stale same-version peerConn to be replaced on reconnect (R3-P2-2)")
 	}
