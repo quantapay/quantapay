@@ -60,12 +60,13 @@ func (m *ReleaseManifest) CanonicalDigest() pqcrypto.Hash {
 	sort.Strings(names)
 	binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(names)))
 
-	parts := make([][]byte, 0, 4+len(names)*3)
+	parts := make([][]byte, 0, 5+len(names)*3)
 	parts = append(parts,
 		hdr[:],
 		[]byte(strings.TrimSpace(m.Version)),
 		[]byte(strings.ToLower(strings.TrimSpace(m.Network))),
 		[]byte(strings.ToLower(strings.TrimSpace(m.ConstitutionHash))),
+		[]byte(strings.TrimSpace(m.CreatedUTC)),
 	)
 	for _, name := range names {
 		art := m.Artifacts[name]

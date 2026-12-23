@@ -313,7 +313,7 @@ func (r *Registry) applyEscrowLock(
 		return nil, nil, err
 	}
 
-	_, fundingTxHash, err := zkpool.VerifySwapFundingTx(pool, blockTxs, req.FundingTx, wantMemo, req.QTPAmountAtomic, allowMempool)
+	_, fundingTxHash, escrowCms, err := zkpool.VerifySwapFundingTxWithCommitments(pool, blockTxs, req.FundingTx, wantMemo, req.QTPAmountAtomic, allowMempool)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -364,13 +364,25 @@ func (r *Registry) applyEscrowLock(
 	if _, dup := r.swaps[swapID]; dup {
 		return nil, nil, errors.New("swap already exists (use a different nonce)")
 	}
+	if _, used := r.usedSwapIDs[swapID]; used {
+		return nil, nil, errors.New("swap ID already consumed (replay rejected even after pruning)")
+	}
 	if _, used := r.usedFundingTxs[fundingTxHash]; used {
 		return nil, nil, fmt.Errorf("swap funding_tx %s already bound to an existing swap (replay rejected)", fundingTxHash.Short())
+	}
+	for _, cm := range escrowCms {
+		if _, used := r.usedEscrowCommitments[cm]; used {
+			return nil, nil, fmt.Errorf("swap escrow commitment %s already bound to an existing swap (replay rejected)", cm.Short())
+		}
 	}
 	if mutate {
 		r.pruneSettledLocked()
 		r.swaps[swapID] = s
+		r.usedSwapIDs[swapID] = struct{}{}
 		r.usedFundingTxs[fundingTxHash] = struct{}{}
+		for _, cm := range escrowCms {
+			r.usedEscrowCommitments[cm] = struct{}{}
+		}
 	}
 	cp := *s
 	return &cp, nil, nil

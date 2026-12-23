@@ -1252,6 +1252,47 @@ func (p *ZKPool) HasNullifier(nf stark.Digest) bool {
 	return p.hasNullifierLocked(nf)
 }
 
+// IsZKTransactionCommitted reports whether every nullifier of tx is already spent and
+// every output commitment of tx is present in p.
+func (p *ZKPool) IsZKTransactionCommitted(tx *ZKTransaction) bool {
+	if tx == nil || len(tx.Nullifiers) == 0 || len(tx.OutCommitments) == 0 {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, nf := range tx.Nullifiers {
+		if !p.hasNullifierLocked(nf) {
+			return false
+		}
+	}
+	for _, cm := range tx.OutCommitments {
+		if _, ok := p.findOutputByCommitmentLocked(cm); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// VerifyZKTransactionProof validates basic bounds, ChainID, and the binary zk-STARK proof
+// of tx without checking whether its nullifiers are already spent (safe for committed txs).
+func (p *ZKPool) VerifyZKTransactionProof(tx *ZKTransaction) error {
+	if err := ValidateZKTxBasic(tx); err != nil {
+		return err
+	}
+	p.mu.RLock()
+	chainErr := p.checkTxChainIDLocked(tx)
+	p.mu.RUnlock()
+	if chainErr != nil {
+		return chainErr
+	}
+	for i, enc := range tx.EncryptedNotes {
+		if enc == nil || enc.KEMAlg != pqcrypto.KEMAlgMLKEM1024 || len(enc.KEMCiphertext) != mlkem.CiphertextSize1024 {
+			return fmt.Errorf("output %d invalid ML-KEM-1024 ciphertext", i)
+		}
+	}
+	return p.verifyTxSTARK(tx)
+}
+
 func (p *ZKPool) PathForLeaf(leafIdx uint64) (*stark.PoseidonMerklePath, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -1783,6 +1824,9 @@ func (p *ZKPool) BuildCandidateBlockWithOpsAndReleases(proposer *pqcrypto.Identi
 			acceptedOps = append(acceptedOps, StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)})
 		}
 	}
+	if len(escrowReleases) > 0 && len(acceptedOps) == 0 {
+		return nil, errors.New("escrow releases require at least one valid StateOp")
+	}
 
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -2075,6 +2119,9 @@ func (p *ZKPool) ProduceBlockWithOpsAndReleases(proposer *pqcrypto.Identity, val
 			seenOp[oid] = struct{}{}
 			acceptedOps = append(acceptedOps, StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)})
 		}
+	}
+	if len(escrowReleases) > 0 && len(acceptedOps) == 0 {
+		return nil, errors.New("escrow releases require at least one valid StateOp")
 	}
 
 	p.mu.Lock()
@@ -2588,6 +2635,10 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot, trustedWeights map[pqcr
 	tip := snap.RecentBlocks[len(snap.RecentBlocks)-1]
 	if tip == nil || tip.Height != snap.Height || tip.NewRoot != snap.StateRoot {
 		return errors.New("snapshot tip block height/root mismatch")
+	}
+	if snap.TotalMinted != tip.TotalMinted || snap.FounderMinted != tip.FounderMinted || snap.FeeVaultBalance != tip.FeeVaultBalance {
+		return fmt.Errorf("snapshot supply/vault counters mismatch tip block (minted %d!=%d, founder %d!=%d, vault %d!=%d)",
+			snap.TotalMinted, tip.TotalMinted, snap.FounderMinted, tip.FounderMinted, snap.FeeVaultBalance, tip.FeeVaultBalance)
 	}
 	if tip.ProposerSig == nil {
 		return errors.New("snapshot tip block missing ML-DSA proposer signature")

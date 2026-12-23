@@ -168,28 +168,34 @@ type PunishSwapRequest struct {
 
 // Snapshot serializes all swaps, used funding tx hashes, orderbook offers, and order fills for crash-safe persistence.
 type Snapshot struct {
-	Swaps          []*Swap          `json:"swaps,omitempty"`
-	UsedFundingTxs []pqcrypto.Hash  `json:"used_funding_txs,omitempty"`
-	Offers         []*SwapOffer     `json:"offers,omitempty"`
-	Fills          []*SwapOrderFill `json:"fills,omitempty"`
+	Swaps                 []*Swap          `json:"swaps,omitempty"`
+	UsedFundingTxs        []pqcrypto.Hash  `json:"used_funding_txs,omitempty"`
+	UsedSwapIDs           []pqcrypto.Hash  `json:"used_swap_ids,omitempty"`
+	UsedEscrowCommitments []stark.Digest   `json:"used_escrow_commitments,omitempty"`
+	Offers                []*SwapOffer     `json:"offers,omitempty"`
+	Fills                 []*SwapOrderFill `json:"fills,omitempty"`
 }
 
 // Registry manages trustless cross-chain HTLC/XMR swaps and the P2P Maker/Taker orderbook.
 type Registry struct {
-	mu             sync.RWMutex
-	swaps          map[pqcrypto.Hash]*Swap
-	usedFundingTxs map[pqcrypto.Hash]struct{}
-	offers         map[pqcrypto.Hash]*SwapOffer
-	fills          map[pqcrypto.Hash]*SwapOrderFill
+	mu                    sync.RWMutex
+	swaps                 map[pqcrypto.Hash]*Swap
+	usedFundingTxs        map[pqcrypto.Hash]struct{}
+	usedSwapIDs           map[pqcrypto.Hash]struct{}
+	usedEscrowCommitments map[stark.Digest]struct{}
+	offers                map[pqcrypto.Hash]*SwapOffer
+	fills                 map[pqcrypto.Hash]*SwapOrderFill
 }
 
 // NewRegistry returns an empty swap & orderbook registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		swaps:          make(map[pqcrypto.Hash]*Swap),
-		usedFundingTxs: make(map[pqcrypto.Hash]struct{}),
-		offers:         make(map[pqcrypto.Hash]*SwapOffer),
-		fills:          make(map[pqcrypto.Hash]*SwapOrderFill),
+		swaps:                 make(map[pqcrypto.Hash]*Swap),
+		usedFundingTxs:        make(map[pqcrypto.Hash]struct{}),
+		usedSwapIDs:           make(map[pqcrypto.Hash]struct{}),
+		usedEscrowCommitments: make(map[stark.Digest]struct{}),
+		offers:                make(map[pqcrypto.Hash]*SwapOffer),
+		fills:                 make(map[pqcrypto.Hash]*SwapOrderFill),
 	}
 }
 
@@ -206,6 +212,7 @@ func Restore(snap *Snapshot) *Registry {
 			cp.Status = normalizeSwapStatusFor(cp.Status, cp.EscrowBacked)
 			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 			r.swaps[cp.ID] = &cp
+			r.usedSwapIDs[cp.ID] = struct{}{}
 			if cp.EscrowBacked {
 				r.usedFundingTxs[cp.FundingTxHash] = struct{}{}
 			}
@@ -214,6 +221,16 @@ func Restore(snap *Snapshot) *Registry {
 	for _, h := range snap.UsedFundingTxs {
 		if !h.IsZero() {
 			r.usedFundingTxs[h] = struct{}{}
+		}
+	}
+	for _, h := range snap.UsedSwapIDs {
+		if !h.IsZero() {
+			r.usedSwapIDs[h] = struct{}{}
+		}
+	}
+	for _, cm := range snap.UsedEscrowCommitments {
+		if !cm.IsZero() {
+			r.usedEscrowCommitments[cm] = struct{}{}
 		}
 	}
 	for _, o := range snap.Offers {
@@ -242,6 +259,8 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 	defer r.mu.Unlock()
 	nextSwaps := make(map[pqcrypto.Hash]*Swap, len(snap.Swaps))
 	nextUsed := make(map[pqcrypto.Hash]struct{}, len(snap.UsedFundingTxs))
+	nextUsedSwapIDs := make(map[pqcrypto.Hash]struct{}, len(snap.UsedSwapIDs)+len(snap.Swaps))
+	nextUsedEscrowCms := make(map[stark.Digest]struct{}, len(snap.UsedEscrowCommitments))
 	for _, s := range snap.Swaps {
 		if s != nil && !s.ID.IsZero() {
 			cp := *s
@@ -249,6 +268,7 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 			cp.Status = normalizeSwapStatusFor(cp.Status, cp.EscrowBacked)
 			cp.QTPAmount = monetary.FormatQTP(cp.QTPAmountAtomic)
 			nextSwaps[cp.ID] = &cp
+			nextUsedSwapIDs[cp.ID] = struct{}{}
 			if cp.EscrowBacked {
 				nextUsed[cp.FundingTxHash] = struct{}{}
 			}
@@ -257,6 +277,16 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 	for _, h := range snap.UsedFundingTxs {
 		if !h.IsZero() {
 			nextUsed[h] = struct{}{}
+		}
+	}
+	for _, h := range snap.UsedSwapIDs {
+		if !h.IsZero() {
+			nextUsedSwapIDs[h] = struct{}{}
+		}
+	}
+	for _, cm := range snap.UsedEscrowCommitments {
+		if !cm.IsZero() {
+			nextUsedEscrowCms[cm] = struct{}{}
 		}
 	}
 	nextOffers := make(map[pqcrypto.Hash]*SwapOffer, len(snap.Offers))
@@ -277,6 +307,8 @@ func (r *Registry) ReplaceFromSnapshot(snap *Snapshot) {
 	}
 	r.swaps = nextSwaps
 	r.usedFundingTxs = nextUsed
+	r.usedSwapIDs = nextUsedSwapIDs
+	r.usedEscrowCommitments = nextUsedEscrowCms
 	r.offers = nextOffers
 	r.fills = nextFills
 }
@@ -300,6 +332,20 @@ func (r *Registry) Snapshot() *Snapshot {
 	sort.Slice(used, func(i, j int) bool {
 		return used[i].Hex() < used[j].Hex()
 	})
+	usedIDs := make([]pqcrypto.Hash, 0, len(r.usedSwapIDs))
+	for h := range r.usedSwapIDs {
+		usedIDs = append(usedIDs, h)
+	}
+	sort.Slice(usedIDs, func(i, j int) bool {
+		return usedIDs[i].Hex() < usedIDs[j].Hex()
+	})
+	usedCms := make([]stark.Digest, 0, len(r.usedEscrowCommitments))
+	for cm := range r.usedEscrowCommitments {
+		usedCms = append(usedCms, cm)
+	}
+	sort.Slice(usedCms, func(i, j int) bool {
+		return usedCms[i].Hex() < usedCms[j].Hex()
+	})
 	offers := make([]*SwapOffer, 0, len(r.offers))
 	for _, o := range r.offers {
 		cp := *o
@@ -317,7 +363,14 @@ func (r *Registry) Snapshot() *Snapshot {
 	sort.Slice(fills, func(i, j int) bool {
 		return fills[i].ID.Hex() < fills[j].ID.Hex()
 	})
-	return &Snapshot{Swaps: out, UsedFundingTxs: used, Offers: offers, Fills: fills}
+	return &Snapshot{
+		Swaps:                 out,
+		UsedFundingTxs:        used,
+		UsedSwapIDs:           usedIDs,
+		UsedEscrowCommitments: usedCms,
+		Offers:                offers,
+		Fills:                 fills,
+	}
 }
 
 // List returns all swaps sorted by creation height descending.
@@ -680,8 +733,12 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 	if _, dup := r.swaps[swapID]; dup {
 		return nil, errors.New("swap already exists (use a different nonce)")
 	}
+	if _, used := r.usedSwapIDs[swapID]; used {
+		return nil, errors.New("swap already exists (previously settled; use a different nonce)")
+	}
 	r.pruneSettledLocked()
 	r.swaps[swapID] = s
+	r.usedSwapIDs[swapID] = struct{}{}
 	cp := *s
 	return &cp, nil
 }

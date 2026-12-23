@@ -101,6 +101,8 @@ type Daemon struct {
 	hasCheckpoint        bool
 	lastCheckpointHeight uint64
 	lastOracleVoteEpoch  uint64
+	preTipAux            *poolAuxSnapshot
+	preTipAuxHeight      uint64
 	submitMu             sync.Mutex
 	submitTimes          []time.Time
 	mempool              map[pqcrypto.Hash]*zkpool.ZKTransaction
@@ -351,7 +353,7 @@ func Start(cfg Config) (*Daemon, error) {
 						_, _ = stakeReg.ApplyStateOp(op, b.Height, pool)
 					}
 				}
-				oracleEng.OnBlockFinalized(b.Height, wSnap)
+				oracleEng.OnBlockFinalized(b.Height, stakeReg.ActiveWeights())
 				if b.ValidatorPay > 0 {
 					signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
 					for _, v := range b.QuorumCert {
@@ -917,9 +919,7 @@ func (d *Daemon) maybeAutoVoteOracle(height uint64) {
 	}
 }
 
-func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
-	d.pruneMempool(b)
-	d.pruneStateOps(b)
+func (d *Daemon) applyPostCommitAuxForBlock(b *zkpool.ZKBlock) (oracleClosed bool, oracleTWAP uint64, rosterChanged bool, activeWeights map[pqcrypto.Hash]uint64) {
 	if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
 		d.pool.SetPolicy(act.Policy)
 		log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
@@ -927,17 +927,7 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 	}
 	d.applyBlockStateOps(b)
 	if d.oracle != nil {
-		if closed, twap := d.oracle.OnBlockFinalized(b.Height, d.activeOracleWeights()); closed {
-			newBase := d.BaseMinTxFee()
-			if d.feeMarket != nil {
-				d.feeMarket.SyncBaseFloor(newBase)
-			}
-			log.Printf("[pqpayd] ORACLE EPOCH FINALIZED at height #%d | TWAP=%s | AutoBaseFee=%s | stale_frozen=%v",
-				b.Height, oracle.FormatMicroUSD(twap), monetary.FormatQTP(newBase), d.oracle.IsStaleFrozen())
-		}
-	}
-	if d.feeMarket != nil {
-		d.feeMarket.ObserveBlock(len(b.Txs), d.BaseMinTxFee())
+		oracleClosed, oracleTWAP = d.oracle.OnBlockFinalized(b.Height, d.activeOracleWeights())
 	}
 	if d.staking != nil {
 		if b.ValidatorPay > 0 {
@@ -950,7 +940,34 @@ func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 			d.staking.AccrueBlockReward(signers, b.ValidatorPay)
 			_, _ = d.staking.AccrueGenesisAutoBond(b.ProposerPKHash, b.ValidatorPay)
 		}
-		changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height)
+		rosterChanged, activeWeights = d.staking.AdvanceEpochWeights(b.Height)
+	}
+	return oracleClosed, oracleTWAP, rosterChanged, activeWeights
+}
+
+func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
+	d.pruneMempool(b)
+	d.pruneStateOps(b)
+	if d.pool.StrictChainID() {
+		preAux, _ := d.captureAuxSnapshot(false)
+		d.persistMu.Lock()
+		d.preTipAux = preAux
+		d.preTipAuxHeight = b.Height
+		d.persistMu.Unlock()
+	}
+	closed, twap, changed, activeWeights := d.applyPostCommitAuxForBlock(b)
+	if closed {
+		newBase := d.BaseMinTxFee()
+		if d.feeMarket != nil {
+			d.feeMarket.SyncBaseFloor(newBase)
+		}
+		log.Printf("[pqpayd] ORACLE EPOCH FINALIZED at height #%d | TWAP=%s | AutoBaseFee=%s | stale_frozen=%v",
+			b.Height, oracle.FormatMicroUSD(twap), monetary.FormatQTP(newBase), d.oracle.IsStaleFrozen())
+	}
+	if d.feeMarket != nil {
+		d.feeMarket.ObserveBlock(len(b.Txs), d.BaseMinTxFee())
+	}
+	if d.staking != nil {
 		epochBlocks := d.staking.Policy().EpochBlocks
 		if d.bft.enabled() && (changed || (b.Height > 0 && epochBlocks > 0 && b.Height%epochBlocks == 0)) {
 			d.bft.UpdateWeightedRoster(activeWeights)
@@ -993,9 +1010,17 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) {
 			return
 		}
 	}
-	if len(b.EscrowReleases) > 0 {
+	if d.pool.StrictChainID() {
+		wantAppRoot := d.ComputeAppStateRoot()
+		if b.AppStateRoot != wantAppRoot {
+			log.Printf("[pqpayd] Rejected remote block #%d: AppStateRoot mismatch got=%s want=%s",
+				b.Height, b.AppStateRoot.Short(), wantAppRoot.Short())
+			return
+		}
+	}
+	if len(b.StateOps) > 0 || len(b.EscrowReleases) > 0 {
 		if err := d.validateBlockStateOps(b); err != nil {
-			log.Printf("[pqpayd] Rejected remote block #%d with unauthorized EscrowReleases: %v", b.Height, err)
+			log.Printf("[pqpayd] Rejected remote block #%d with invalid StateOps/EscrowReleases: %v", b.Height, err)
 			return
 		}
 	}
@@ -1035,7 +1060,7 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 				break
 			}
 		}
-		if d.pool.StrictChainID() && !b.AppStateRoot.IsZero() {
+		if d.pool.StrictChainID() {
 			wantAppRoot := d.ComputeAppStateRoot()
 			if b.AppStateRoot != wantAppRoot {
 				log.Printf("[pqpayd] Rejected sync block #%d: AppStateRoot mismatch got=%s want=%s",
@@ -1043,9 +1068,9 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 				break
 			}
 		}
-		if len(b.EscrowReleases) > 0 {
+		if len(b.StateOps) > 0 || len(b.EscrowReleases) > 0 {
 			if err := d.validateBlockStateOps(b); err != nil {
-				log.Printf("[pqpayd] Rejected sync block #%d with unauthorized EscrowReleases: %v", b.Height, err)
+				log.Printf("[pqpayd] Rejected sync block #%d with invalid StateOps/EscrowReleases: %v", b.Height, err)
 				break
 			}
 		}
@@ -1055,32 +1080,21 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 		}
 		d.pruneMempool(b)
 		d.pruneStateOps(b)
-		if act, err := d.gov.OnBlockFinalized(b.Height); err == nil && act != nil {
-			d.pool.SetPolicy(act.Policy)
-			log.Printf("[pqpayd] FORKLESS UPGRADE ACTIVATED at height #%d -> v%d (%s) MinFee=%d",
-				b.Height, act.Version, act.Name, act.MinTxFee)
+		if d.pool.StrictChainID() {
+			preAux, _ := d.captureAuxSnapshot(false)
+			d.persistMu.Lock()
+			d.preTipAux = preAux
+			d.preTipAuxHeight = b.Height
+			d.persistMu.Unlock()
 		}
-		d.applyBlockStateOps(b)
-		if d.oracle != nil {
-			if closed, _ := d.oracle.OnBlockFinalized(b.Height, d.activeOracleWeights()); closed && d.feeMarket != nil {
-				d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
-			}
+		closed, _, changed, activeWeights := d.applyPostCommitAuxForBlock(b)
+		if closed && d.feeMarket != nil {
+			d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
 		}
 		if d.feeMarket != nil {
 			d.feeMarket.ObserveBlock(len(b.Txs), d.BaseMinTxFee())
 		}
 		if d.staking != nil {
-			if b.ValidatorPay > 0 {
-				signers := make([]pqcrypto.Hash, 0, len(b.QuorumCert))
-				for _, v := range b.QuorumCert {
-					if v != nil && !v.VoterID.IsZero() {
-						signers = append(signers, v.VoterID)
-					}
-				}
-				d.staking.AccrueBlockReward(signers, b.ValidatorPay)
-				_, _ = d.staking.AccrueGenesisAutoBond(b.ProposerPKHash, b.ValidatorPay)
-			}
-			changed, activeWeights := d.staking.AdvanceEpochWeights(b.Height)
 			epochBlocks := d.staking.Policy().EpochBlocks
 			if d.bft.enabled() && (changed || (b.Height > 0 && epochBlocks > 0 && b.Height%epochBlocks == 0)) {
 				d.bft.UpdateWeightedRoster(activeWeights)
@@ -1110,6 +1124,7 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 }
 
 type poolAuxSnapshot struct {
+	PreTipAux     bool                     `json:"pre_tip_aux,omitempty"`
 	Runtime       *pqruntime.RuntimeBundle `json:"runtime,omitempty"`
 	Vaults        *vault.Snapshot          `json:"vaults,omitempty"`
 	Staking       *staking.Snapshot        `json:"staking,omitempty"`
@@ -1126,14 +1141,23 @@ func (d *Daemon) buildFullPoolSnapshot() *zkpool.PoolSnapshot {
 	if snap == nil {
 		return nil
 	}
-	aux := poolAuxSnapshot{
-		Runtime:       d.host.ActiveRuntime(),
-		Vaults:        d.vaults.Snapshot(),
-		Staking:       d.staking.Snapshot(),
-		Swaps:         d.swaps.Snapshot(),
-		Directory:     d.directory.Snapshot(),
-		Oracle:        d.oracle.Snapshot(),
-		Subscriptions: d.subscriptions.Snapshot(),
+	var aux poolAuxSnapshot
+	if d.preTipAux != nil && d.preTipAuxHeight == snap.Height {
+		aux = *d.preTipAux
+		aux.PreTipAux = true
+		if d.vaults != nil {
+			aux.Vaults = d.vaults.Snapshot()
+		}
+	} else {
+		aux = poolAuxSnapshot{
+			Runtime:       d.host.ActiveRuntime(),
+			Vaults:        d.vaults.Snapshot(),
+			Staking:       d.staking.Snapshot(),
+			Swaps:         d.swaps.Snapshot(),
+			Directory:     d.directory.Snapshot(),
+			Oracle:        d.oracle.Snapshot(),
+			Subscriptions: d.subscriptions.Snapshot(),
+		}
 	}
 	if raw, err := json.Marshal(&aux); err == nil {
 		snap.AuxStateJSON = raw
@@ -1179,6 +1203,75 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 		d.syncMu.Unlock()
 		return
 	}
+	if len(snap.RecentBlocks) == 0 {
+		log.Printf("[pqpayd] Rejected remote state snapshot #%d: missing recent tip block", snap.Height)
+		d.syncMu.Unlock()
+		return
+	}
+	tip := snap.RecentBlocks[len(snap.RecentBlocks)-1]
+
+	// Pre-validate and authenticate ALL auxiliary state BEFORE mutating d.pool so a bad
+	// AuxStateJSON or unverified staking/runtime bundle never leaves d.pool out of sync.
+	var aux *poolAuxSnapshot
+	var normalizedRuntime *pqruntime.RuntimeBundle
+	if len(snap.AuxStateJSON) > 0 {
+		var decoded poolAuxSnapshot
+		if err := json.Unmarshal(snap.AuxStateJSON, &decoded); err != nil {
+			log.Printf("[pqpayd] Rejected remote state snapshot #%d: invalid aux_state_json: %v", snap.Height, err)
+			d.syncMu.Unlock()
+			return
+		}
+		if d.pool.StrictChainID() || (tip != nil && !tip.AppStateRoot.IsZero()) {
+			if tip == nil || tip.AppStateRoot.IsZero() {
+				log.Printf("[pqpayd] Rejected remote state snapshot #%d: strict chain requires QC-signed tip AppStateRoot", snap.Height)
+				d.syncMu.Unlock()
+				return
+			}
+			gotAppRoot := computeAppStateRootFromAux(&decoded)
+			if gotAppRoot != tip.AppStateRoot {
+				log.Printf("[pqpayd] Rejected remote state snapshot #%d: AuxStateJSON AppStateRoot mismatch got=%s want=%s",
+					snap.Height, gotAppRoot.Short(), tip.AppStateRoot.Short())
+				d.syncMu.Unlock()
+				return
+			}
+		}
+		if decoded.Staking != nil && d.staking != nil {
+			if err := d.verifySnapshotAuxStaking(snap, decoded.Staking, trustedWeights); err != nil {
+				log.Printf("[pqpayd] REJECTED snapshot #%d unverified staking/BFT aux state (pool untouched): %v", snap.Height, err)
+				d.syncMu.Unlock()
+				return
+			}
+		}
+		if decoded.Runtime != nil {
+			if decoded.Runtime.Policy.MaxSupply == 0 || decoded.Runtime.Policy.MaxSupply > monetary.DefaultMaxSupply {
+				log.Printf("[pqpayd] REJECTED snapshot #%d runtime policy (pool untouched): MaxSupply=%d exceeds 21M cap", snap.Height, decoded.Runtime.Policy.MaxSupply)
+				d.syncMu.Unlock()
+				return
+			}
+			mr := decoded.Runtime.Clone()
+			if mr.Crypto.ActiveSTARKVersion < 6 {
+				mr.Crypto.ActiveSTARKVersion = 6
+			}
+			if mr.Policy.RewardBatchEpochBlocks == 0 && d.cfg.Policy.RewardBatchEpochBlocks > 1 {
+				mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks
+				mr.Policy.RewardBatchActivationHeight = d.cfg.Policy.RewardBatchActivationHeight
+			}
+			if d.host != nil {
+				if _, err := pqruntime.NewHost(pqruntime.DefaultConstitution(d.cfg.TimelockBlks), mr); err != nil {
+					log.Printf("[pqpayd] REJECTED snapshot #%d runtime bundle (pool untouched): %v", snap.Height, err)
+					d.syncMu.Unlock()
+					return
+				}
+			}
+			normalizedRuntime = mr
+		}
+		aux = &decoded
+	} else if d.pool.StrictChainID() || (tip != nil && !tip.AppStateRoot.IsZero()) {
+		log.Printf("[pqpayd] Rejected remote state snapshot #%d: missing aux_state_json required to verify AppStateRoot", snap.Height)
+		d.syncMu.Unlock()
+		return
+	}
+
 	d.snapshotApplying.Store(true)
 	if err := d.pool.ReplaceFromSnapshot(snap, trustedWeights); err != nil {
 		d.snapshotApplying.Store(false)
@@ -1186,76 +1279,66 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 		d.syncMu.Unlock()
 		return
 	}
-	stakingAccepted := false
-	if len(snap.AuxStateJSON) > 0 {
-		var aux poolAuxSnapshot
-		if err := json.Unmarshal(snap.AuxStateJSON, &aux); err != nil {
-			log.Printf("[pqpayd] WARN: failed to decode snapshot aux_state_json at #%d: %v", snap.Height, err)
-		} else {
-			if aux.Staking != nil && d.staking != nil {
-				if err := d.verifySnapshotAuxStaking(snap, aux.Staking, trustedWeights); err != nil {
-					log.Printf("[pqpayd] REJECTED unverified snapshot staking/BFT aux state at #%d: %v", snap.Height, err)
-				} else if err := d.staking.ReplaceFromSnapshot(aux.Staking); err != nil {
-					log.Printf("[pqpayd] WARN: failed to apply snapshot staking state #%d: %v", snap.Height, err)
+	if aux != nil {
+		if aux.Staking != nil && d.staking != nil {
+			if err := d.staking.ReplaceFromSnapshot(aux.Staking); err != nil {
+				log.Printf("[pqpayd] WARN: failed to apply verified snapshot staking state #%d: %v", snap.Height, err)
+			}
+		}
+		if aux.Directory != nil && d.directory != nil {
+			if err := d.directory.ReplaceFromSnapshot(aux.Directory); err != nil {
+				log.Printf("[pqpayd] WARN: failed to apply snapshot directory state #%d: %v", snap.Height, err)
+			}
+		}
+		if aux.Oracle != nil && d.oracle != nil {
+			d.oracle.ReplaceFromSnapshot(aux.Oracle)
+			if d.feeMarket != nil {
+				d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
+			}
+		}
+		if aux.Subscriptions != nil && d.subscriptions != nil {
+			d.subscriptions.ReplaceFromSnapshot(aux.Subscriptions)
+		}
+		if aux.Swaps != nil && d.swaps != nil {
+			d.swaps.ReplaceFromSnapshot(aux.Swaps)
+		}
+		if aux.Vaults != nil && d.vaults != nil {
+			d.vaults.ReplaceFromSnapshot(aux.Vaults)
+		}
+		if normalizedRuntime != nil {
+			if d.host != nil {
+				if err := d.host.RestoreActiveRuntime(normalizedRuntime); err != nil {
+					log.Printf("[pqpayd] WARN: failed to apply verified snapshot runtime bundle #%d: %v", snap.Height, err)
 				} else {
-					stakingAccepted = true
-					if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 && d.bft.enabled() {
-						d.bft.UpdateWeightedRoster(activeWeights)
-						d.ensureBFTLoopRunning()
+					d.pool.SetPolicy(normalizedRuntime.Policy)
+					if d.feeMarket != nil {
+						d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
 					}
 				}
+			} else {
+				d.pool.SetPolicy(normalizedRuntime.Policy)
 			}
-			if aux.Directory != nil && d.directory != nil {
-				if err := d.directory.ReplaceFromSnapshot(aux.Directory); err != nil {
-					log.Printf("[pqpayd] WARN: failed to apply snapshot directory state #%d: %v", snap.Height, err)
-				}
+		}
+		if aux.PreTipAux && tip != nil {
+			preCopy := *aux
+			d.persistMu.Lock()
+			d.preTipAux = &preCopy
+			d.preTipAuxHeight = tip.Height
+			d.persistMu.Unlock()
+			closed, _, _, _ := d.applyPostCommitAuxForBlock(tip)
+			if closed && d.feeMarket != nil {
+				d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
 			}
-			if aux.Oracle != nil && d.oracle != nil {
-				d.oracle.ReplaceFromSnapshot(aux.Oracle)
-				if d.feeMarket != nil {
-					d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
-				}
-			}
-			if aux.Subscriptions != nil && d.subscriptions != nil {
-				d.subscriptions.ReplaceFromSnapshot(aux.Subscriptions)
-			}
-			if aux.Swaps != nil && d.swaps != nil {
-				d.swaps.ReplaceFromSnapshot(aux.Swaps)
-			}
-			if aux.Vaults != nil && d.vaults != nil {
-				d.vaults.ReplaceFromSnapshot(aux.Vaults)
-			}
-			if aux.Runtime != nil {
-				if aux.Runtime.Policy.MaxSupply == 0 || aux.Runtime.Policy.MaxSupply > monetary.DefaultMaxSupply {
-					log.Printf("[pqpayd] REJECTED snapshot runtime policy at #%d: MaxSupply=%d exceeds 21M cap", snap.Height, aux.Runtime.Policy.MaxSupply)
-				} else {
-					mr := aux.Runtime.Clone()
-					if mr.Crypto.ActiveSTARKVersion < 6 {
-						mr.Crypto.ActiveSTARKVersion = 6
-					}
-					if mr.Policy.RewardBatchEpochBlocks == 0 && d.cfg.Policy.RewardBatchEpochBlocks > 1 {
-						mr.Policy.RewardBatchEpochBlocks = d.cfg.Policy.RewardBatchEpochBlocks
-						mr.Policy.RewardBatchActivationHeight = d.cfg.Policy.RewardBatchActivationHeight
-					}
-					if d.host != nil {
-						if err := d.host.RestoreActiveRuntime(mr); err != nil {
-							log.Printf("[pqpayd] REJECTED snapshot runtime bundle at #%d: %v", snap.Height, err)
-						} else {
-							d.pool.SetPolicy(mr.Policy)
-							if d.feeMarket != nil {
-								d.feeMarket.SyncBaseFloor(d.BaseMinTxFee())
-							}
-						}
-					} else {
-						d.pool.SetPolicy(mr.Policy)
-					}
-				}
+		}
+		if d.staking != nil && d.bft.enabled() {
+			if activeWeights := d.staking.ActiveWeights(); len(activeWeights) > 0 {
+				d.bft.UpdateWeightedRoster(activeWeights)
+				d.ensureBFTLoopRunning()
 			}
 		}
 	} else {
 		log.Printf("[pqpayd] WARN: peer sent legacy pool-only snapshot #%d without aux_state_json (staking/directory state unchanged)", snap.Height)
 	}
-	_ = stakingAccepted
 	d.saveCheckpointLocked()
 	newHeight := d.pool.Height()
 	d.bft.mu.Lock()

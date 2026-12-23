@@ -1284,6 +1284,10 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 	var roundAdvanced bool
 	var eqEv [][2]*zkpool.ZKVote
 	d.bft.mu.Lock()
+	if v.Height <= d.bft.trackedHeight || v.Height > d.bft.trackedHeight+1 {
+		d.bft.mu.Unlock()
+		return
+	}
 	if v1, v2 := d.recordVoteLocked(v); v1 != nil && v2 != nil {
 		eqEv = append(eqEv, [2]*zkpool.ZKVote{v1, v2})
 	}
@@ -1344,6 +1348,10 @@ func (d *Daemon) handleRemoteQuorumCert(qc *zkpool.ZKQuorumCert) (valid bool, re
 	var roundLeader pqcrypto.Hash
 	var roundAdvanced bool
 	d.bft.mu.Lock()
+	if qc.Height <= d.bft.trackedHeight || qc.Height > d.bft.trackedHeight+1 {
+		d.bft.mu.Unlock()
+		return true, false
+	}
 	d.bft.pruneOldRoundsLocked(qc.Height, qc.Round)
 	if qc.Height == d.bft.trackedHeight+1 {
 		cur := d.currentBFTRoundLocked()

@@ -174,6 +174,8 @@ func proveV6(air AIR, trace [][]Elem) (*Proof, error) {
 
 	evalQuotRange := func(lo, hi int) {
 		bDenoms := make([]Elem, len(boundaries))
+		bInvDenoms := make([]Elem, len(boundaries))
+		bPrefix := make([]Elem, len(boundaries))
 		if hasBaseField {
 			currB := make([]Elem, width)
 			nextB := make([]Elem, width)
@@ -201,11 +203,11 @@ func proveV6(air AIR, trace [][]Elem) (*Proof, error) {
 					for bIdx := range boundaries {
 						bDenoms[bIdx] = xi.Sub(boundPts[bIdx])
 					}
-					invBDenoms := BatchInv(bDenoms)
+					BatchInvInto(bInvDenoms, bPrefix, bDenoms)
 					for bIdx, bc := range boundaries {
 						diff := currB[bc.Col].Sub(bc.Value)
 						if diff != 0 {
-							qVal = qVal.Add(gammaPows[numTrans+bIdx].Scale(diff.Mul(invBDenoms[bIdx])))
+							qVal = qVal.Add(gammaPows[numTrans+bIdx].Scale(diff.Mul(bInvDenoms[bIdx])))
 						}
 					}
 				}
@@ -237,10 +239,10 @@ func proveV6(air AIR, trace [][]Elem) (*Proof, error) {
 				for bIdx := range boundaries {
 					bDenoms[bIdx] = xi.Sub(boundPts[bIdx])
 				}
-				invBDenoms := BatchInv(bDenoms)
+				BatchInvInto(bInvDenoms, bPrefix, bDenoms)
 				for bIdx, bc := range boundaries {
 					num := curr[bc.Col].Sub(FromBase4(bc.Value))
-					term := num.Scale(invBDenoms[bIdx])
+					term := num.Scale(bInvDenoms[bIdx])
 					qVal = qVal.Add(gammaPows[numTrans+bIdx].Mul(term))
 				}
 			}

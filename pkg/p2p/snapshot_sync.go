@@ -634,7 +634,9 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 	} else {
 		if asm.height != chunk.Height || asm.totalChunks != chunk.TotalChunks || asm.totalBytes != chunk.TotalBytes ||
 			(!asm.chunkRoot.IsZero() && chunk.ChunkRoot != asm.chunkRoot) {
-			delete(n.snapSync.assemblies, key)
+			if asm.lastPeerID == from {
+				delete(n.snapSync.assemblies, key)
+			}
 			n.snapSync.mu.Unlock()
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "inconsistent snapshot chunk metadata", false)
 			return
@@ -645,7 +647,9 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 	addedNew := false
 	if asm.chunks[chunk.ChunkIndex] == nil {
 		if asm.totalGot+uint64(len(chunk.Data)) > asm.totalBytes {
-			delete(n.snapSync.assemblies, key)
+			if asm.lastPeerID == from {
+				delete(n.snapSync.assemblies, key)
+			}
 			n.snapSync.mu.Unlock()
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "snapshot chunk bytes exceed declared total", false)
 			return

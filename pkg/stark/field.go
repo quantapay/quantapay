@@ -168,6 +168,17 @@ func BatchInv(vals []Elem) []Elem {
 		return out
 	}
 	prefix := make([]Elem, n)
+	BatchInvInto(out, prefix, vals)
+	return out
+}
+
+// BatchInvInto computes multiplicative inverses of vals into preallocated out and prefix
+// slices (both len >= len(vals)) without allocating on the heap.
+func BatchInvInto(out, prefix, vals []Elem) {
+	n := len(vals)
+	if n == 0 {
+		return
+	}
 	acc := One
 	for i, v := range vals {
 		if v == 0 {
@@ -182,7 +193,6 @@ func BatchInv(vals []Elem) []Elem {
 		invAcc = invAcc.Mul(vals[i])
 	}
 	out[0] = invAcc
-	return out
 }
 
 // ExtElem is an element A + B*u of the quadratic extension F_{p^2} = F_p[u]/(u^2 - 7).

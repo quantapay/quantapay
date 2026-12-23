@@ -1304,15 +1304,15 @@ async function refreshSocialVaults() {
             <strong>Pending Recovery:</strong> New Owner <span class="mono">${escapeHtml(pr.new_owner_pk_hash.slice(0, 16))}…</span> · Approvals: <strong>${approvals}/${v.guardian_threshold}</strong>
             ${countdownNote}
             <div class="inline-row" style="margin-top:8px;">
-              ${isOwner ? `<button class="btn btn-danger btn-sm" data-click="doCancelVault('${v.id}', ${pr.initiated_height})">✋ Owner Veto (Cancel Recovery)</button>` : ''}
-              ${unlocked ? `<button class="btn btn-emerald btn-sm" data-click="doExecuteVault('${v.id}')">⚡ Execute Recovery (Run Contracts VM)</button>` : ''}
+              ${isOwner ? `<button class="btn btn-danger btn-sm" data-click="doCancelVault('${jsArg(v.id)}', ${Number(pr.initiated_height) || 0})">✋ Owner Veto (Cancel Recovery)</button>` : ''}
+              ${unlocked ? `<button class="btn btn-emerald btn-sm" data-click="doExecuteVault('${jsArg(v.id)}')">⚡ Execute Recovery (Run Contracts VM)</button>` : ''}
             </div>
           </div>
         `;
       }
       const guardApproveHtml = isGuardian ? `
         <div style="margin-top:10px;">
-          <button class="btn btn-secondary btn-sm" data-click="promptGuardianApprove('${v.id}')">Sign Guardian Recovery Approval (ML-DSA-87)</button>
+          <button class="btn btn-secondary btn-sm" data-click="promptGuardianApprove('${jsArg(v.id)}')">Sign Guardian Recovery Approval (ML-DSA-87)</button>
         </div>` : '';
       return `
         <div class="share-card">
@@ -1626,15 +1626,15 @@ async function refreshCrossChainSwaps() {
         <div class="banner banner-ok" style="margin-top:8px; margin-bottom:0; font-size:12px;">
           <strong>${isXMR ? 'Revealed XMR Spend Share s_A (combine with s_B to sweep XMR):' : 'Revealed Preimage (use on EVM / BTC / ZEC claim):'}</strong>
           <span class="mono" style="word-break:break-all;">${escapeHtml(s.revealed_preimage)}</span>
-          <button class="btn btn-secondary btn-sm" style="margin-left:8px;" data-click="copyText('${escapeHtml(s.revealed_preimage)}', 'Revealed secret copied!')">Copy</button>
+          <button class="btn btn-secondary btn-sm" style="margin-left:8px;" data-click="copyText('${jsArg(s.revealed_preimage)}', 'Revealed secret copied!')">Copy</button>
         </div>` : (s.revealed_refund_secret ? `
         <div class="banner banner-info" style="margin-top:8px; margin-bottom:0; font-size:12px;">
           <strong>Revealed XMR Refund Share s_B (combine with s_A to recover XMR):</strong>
           <span class="mono" style="word-break:break-all;">${escapeHtml(s.revealed_refund_secret)}</span>
-          <button class="btn btn-secondary btn-sm" style="margin-left:8px;" data-click="copyText('${escapeHtml(s.revealed_refund_secret)}', 'Revealed s_B copied!')">Copy</button>
+          <button class="btn btn-secondary btn-sm" style="margin-left:8px;" data-click="copyText('${jsArg(s.revealed_refund_secret)}', 'Revealed s_B copied!')">Copy</button>
         </div>` : '');
       const recoverXmrBtn = (isXMR && s.status === 'CLAIMED' && s.revealed_preimage && savedSec && savedSec.xmr_private_spend_hex)
-        ? `<button class="btn btn-primary btn-sm" data-click="oneClickCombineXMRSwap('${escapeHtml(s.revealed_preimage)}', '${escapeHtml(s.hash_lock || '')}', '${escapeHtml(s.xmr_refund_pub || '')}')">💎 1-Click Recover XMR Key</button>`
+        ? `<button class="btn btn-primary btn-sm" data-click="oneClickCombineXMRSwap('${jsArg(s.revealed_preimage)}', '${jsArg(s.hash_lock || '')}', '${jsArg(s.xmr_refund_pub || '')}')">💎 1-Click Recover XMR Key</button>`
         : '';
       return `
         <div class="share-card">
@@ -1649,10 +1649,10 @@ async function refreshCrossChainSwaps() {
               </div>
             </div>
             <div class="inline-row">
-              <button class="btn btn-secondary btn-sm" data-click="loadSwapIntoEvmPanel('${escapeHtml(s.id)}', '0x${escapeHtml(s.hash_lock)}', '${escapeHtml(s.evm_token || '')}', '${escapeHtml(s.evm_token_contract || '')}', '${escapeHtml(s.evm_htlc_contract || '')}', '${escapeHtml(s.evm_mode || 'EPHEMERAL_CREATE2')}', '${escapeHtml(s.evm_amount || '')}', '${escapeHtml(s.revealed_preimage || '')}')">Open in Advanced</button>
-              ${s.status === 'LOCKED' && isRcpt ? `<button class="btn btn-emerald btn-sm" data-click="promptClaimQtpSwap('${escapeHtml(s.id)}', '${escapeHtml(s.hash_lock || '')}', '${escapeHtml(s.xmr_refund_pub || '')}')">${hasClaimSecret ? '⚡ 1-Click Claim QTP' : 'Claim QTP'}</button>` : ''}
-              ${canRefund ? `<button class="btn btn-danger btn-sm" data-click="doRefundQtpSwap('${escapeHtml(s.id)}', ${s.refund_height}, ${isXMR}, '${escapeHtml(s.hash_lock || '')}', '${escapeHtml(s.xmr_refund_pub || '')}')">${hasXmrRefundSecret ? '↩ 1-Click Refund (Auto s_B)' : (isXMR ? 'Refund (Reveal s_B)' : 'Refund Expired QTP')}</button>` : ''}
-              ${canPunish ? `<button class="btn btn-danger btn-sm" data-click="doPunishQtpSwap('${escapeHtml(s.id)}', ${s.punish_height})">Punish &amp; Seize QTP</button>` : ''}
+              <button class="btn btn-secondary btn-sm" data-click="loadSwapIntoEvmPanel('${jsArg(s.id)}', '0x${jsArg(s.hash_lock)}', '${jsArg(s.evm_token || '')}', '${jsArg(s.evm_token_contract || '')}', '${jsArg(s.evm_htlc_contract || '')}', '${jsArg(s.evm_mode || 'EPHEMERAL_CREATE2')}', '${jsArg(s.evm_amount || '')}', '${jsArg(s.revealed_preimage || '')}')">Open in Advanced</button>
+              ${s.status === 'LOCKED' && isRcpt ? `<button class="btn btn-emerald btn-sm" data-click="promptClaimQtpSwap('${jsArg(s.id)}', '${jsArg(s.hash_lock || '')}', '${jsArg(s.xmr_refund_pub || '')}')">${hasClaimSecret ? '⚡ 1-Click Claim QTP' : 'Claim QTP'}</button>` : ''}
+              ${canRefund ? `<button class="btn btn-danger btn-sm" data-click="doRefundQtpSwap('${jsArg(s.id)}', ${Number(s.refund_height) || 0}, ${isXMR}, '${jsArg(s.hash_lock || '')}', '${jsArg(s.xmr_refund_pub || '')}')">${hasXmrRefundSecret ? '↩ 1-Click Refund (Auto s_B)' : (isXMR ? 'Refund (Reveal s_B)' : 'Refund Expired QTP')}</button>` : ''}
+              ${canPunish ? `<button class="btn btn-danger btn-sm" data-click="doPunishQtpSwap('${jsArg(s.id)}', ${Number(s.punish_height) || 0})">Punish &amp; Seize QTP</button>` : ''}
               ${recoverXmrBtn}
             </div>
           </div>
@@ -2719,13 +2719,18 @@ async function jumpToTipCursorForNewWallet(base) {
   if (tipH === 0) {
     return { nextSince: 0, height: 0, root: st.state_root || '', minFee, usedCompact: true };
   }
-  // Every block mints >= 2 outputs (validator + founder/fees), so tipH*2 - 20 lands right at the tip.
-  let probeSince = Math.max(0, tipH * 2 - 20);
+  const totalOutputs = Number(st.output_count || (st.disk_kv && st.disk_kv.outputs_on_disk) || 0);
+  // Prefer exact output_count from /api/status (works in 1 call on epoch-batched Mainnet).
+  let probeSince = totalOutputs > 0 ? Math.max(0, totalOutputs - 20) : Math.max(0, tipH * 2 - 20);
   let page = await fetchOneOutputPage(base, probeSince, true);
-  if (page.items.length === 0 && probeSince > 0) {
-    // Fallback probe in case chain has 1 output/block (post-Epoch-0).
+  if (page.items.length === 0 && probeSince > 0 && totalOutputs === 0) {
+    // Fallback probe for 1 output/block chains, then reset to 0 if still empty so we never skip future outputs.
     probeSince = Math.max(0, tipH - 20);
     page = await fetchOneOutputPage(base, probeSince, true);
+    if (page.items.length === 0 && probeSince > 0) {
+      probeSince = 0;
+      page = await fetchOneOutputPage(base, 0, true);
+    }
   }
   let cursor = page.nextSince;
   let guard = 0;
@@ -2733,6 +2738,9 @@ async function jumpToTipCursorForNewWallet(base) {
     page = await fetchOneOutputPage(base, cursor, page.usedCompact);
     cursor = page.nextSince;
     guard++;
+  }
+  if (page.items.length === 0 && totalOutputs === 0 && probeSince > 0) {
+    cursor = 0;
   }
   return {
     nextSince: cursor,
@@ -2985,7 +2993,7 @@ function renderWalletStateUI() {
     tbody.innerHTML = displayNotes.map(n => {
       const refInfo = extractRefundPointerJS(n.memo || '');
       const memoHtml = refInfo.hasRefund
-        ? `${escapeHtml(refInfo.cleanMemo || 'Payment')} <button class="btn btn-secondary btn-sm" style="margin-left:6px;padding:2px 8px;font-size:11px;" data-click="startOneClickRefund('${escapeHtml(refInfo.pointer)}', ${Number(n.value_atomic || 0)}, '${escapeHtml((refInfo.cleanMemo || '').replace(/'/g, ''))}')">↩ 1-Click Refund</button>`
+        ? `${escapeHtml(refInfo.cleanMemo || 'Payment')} <button class="btn btn-secondary btn-sm" style="margin-left:6px;padding:2px 8px;font-size:11px;" data-click="startOneClickRefund('${jsArg(refInfo.pointer)}', ${Number(n.value_atomic || 0)}, '${jsArg(refInfo.cleanMemo || '')}')">↩ 1-Click Refund</button>`
         : escapeHtml(n.memo || '—');
       return `
       <tr>
@@ -3637,6 +3645,18 @@ function openPOSPayLink() {
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Safely escape untrusted strings placed inside single-quoted data-click="..." JS arguments
+// so HTML entity decoding (&#39; -> ') can never break out into arbitrary argument expressions.
+function jsArg(v) {
+  return escapeHtml(
+    String(v ?? '')
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '')
+      .replace(/\n/g, '\\n')
+  );
 }
 
 // ---------- Phase 10.5B: BFT 2/3 TWAP Oracle Fee Telemetry & Stage-1 Non-Custodial Stablecoin Auto-Settle ----------
@@ -5483,7 +5503,7 @@ function doGenerateShamirShares() {
             </div>
             <div class="inline-row">
               <span class="pill pill-violet">${m}-of-${n} · Group ${info.group_id}</span>
-              <button class="btn btn-secondary btn-sm no-print" data-click="copyText('${sh}', 'Share ${i + 1} copied!')">Copy Share</button>
+              <button class="btn btn-secondary btn-sm no-print" data-click="copyText('${jsArg(sh)}', 'Share ${i + 1} copied!')">Copy Share</button>
             </div>
           </div>
           <div class="share-text">${sh}</div>
@@ -5619,7 +5639,7 @@ async function refreshDelegatedStaking() {
           <td class="mono" style="color:var(--emerald);">${escapeHtml(v.delegated_stake_qtp || '0 QTP')} <span class="muted">(${v.delegator_count || 0})</span>${capHint}</td>
           <td class="mono" style="color:var(--cyan);">${escapeHtml(v.total_stake_qtp || v.stake_qtp || '0 QTP')}${satBadge}</td>
           <td class="mono">${((v.commission_bps || 500) / 100).toFixed(1)}%</td>
-          <td>${v.status === 'ACTIVE' ? `<button class="btn btn-primary btn-sm" ${isFull ? 'disabled title="Validator delegation cap reached"' : ''} data-click="selectValidatorForDelegation('${escapeHtml(v.validator_id)}')">${isFull ? 'Full' : 'Delegate'}</button>` : '<span class="muted">—</span>'}</td>
+          <td>${v.status === 'ACTIVE' ? `<button class="btn btn-primary btn-sm" ${isFull ? 'disabled title="Validator delegation cap reached"' : ''} data-click="selectValidatorForDelegation('${jsArg(v.validator_id)}')">${isFull ? 'Full' : 'Delegate'}</button>` : '<span class="muted">—</span>'}</td>
         </tr>`;
         }).join('')
       : '<tr><td colspan="7" class="muted">No validators found.</td></tr>';
@@ -5645,8 +5665,8 @@ async function refreshDelegatedStaking() {
           <td class="mono" style="color:var(--emerald);">${escapeHtml(d.total_claimed_qtp)}</td>
           <td><span class="pill ${d.status === 'ACTIVE' ? 'pill-emerald' : ''}">${escapeHtml(d.status)}</span></td>
           <td class="inline-row">
-            <button class="btn btn-emerald btn-sm" ${(d.pending_rewards_atomic || 0) === 0 ? 'disabled' : ''} data-click="doClaimStakingRewards('${escapeHtml(d.validator_id)}')">Claim</button>
-            ${d.status === 'ACTIVE' ? `<button class="btn btn-secondary btn-sm" data-click="doUndelegateStake('${escapeHtml(d.validator_id)}')">Undelegate</button>` : `<span class="muted" style="font-size:11px;">Unbonds #${d.unbond_complete_height}</span>`}
+            <button class="btn btn-emerald btn-sm" ${(d.pending_rewards_atomic || 0) === 0 ? 'disabled' : ''} data-click="doClaimStakingRewards('${jsArg(d.validator_id)}')">Claim</button>
+            ${d.status === 'ACTIVE' ? `<button class="btn btn-secondary btn-sm" data-click="doUndelegateStake('${jsArg(d.validator_id)}')">Undelegate</button>` : `<span class="muted" style="font-size:11px;">Unbonds #${Number(d.unbond_complete_height) || 0}</span>`}
           </td>
         </tr>`).join('')
       : '<tr><td colspan="6" class="muted">No delegations yet. Select an active validator above to delegate and earn block rewards!</td></tr>';
@@ -5767,8 +5787,8 @@ async function refreshSwapOrderbook() {
             <td class="mono" style="color:var(--cyan);">${escapeHtml(o.available_qtp)}</td>
             <td>${escapeHtml(o.maker_label || o.maker_pk_hash.slice(0, 12))}${o.maker_counterparty_addr ? `<div class="mono muted" style="font-size:10px;">${escapeHtml(o.maker_counterparty_addr.slice(0, 20))}…</div>` : ''}</td>
             <td class="inline-row">
-              <button class="btn btn-emerald btn-sm" data-click="doTakeSwapOffer('${escapeHtml(o.id)}', '${escapeHtml(o.counter_asset)}', '${escapeHtml(o.counter_chain)}', '${escapeHtml(o.maker_pk_hash)}', '${escapeHtml(o.price_per_qtp)}', '${escapeHtml(o.side)}')">Take Quote</button>
-              ${isMine ? `<button class="btn btn-secondary btn-sm" data-click="doCancelSwapOffer('${escapeHtml(o.id)}')">Cancel</button>` : ''}
+              <button class="btn btn-emerald btn-sm" data-click="doTakeSwapOffer('${jsArg(o.id)}', '${jsArg(o.counter_asset)}', '${jsArg(o.counter_chain)}', '${jsArg(o.maker_pk_hash)}', '${jsArg(o.price_per_qtp)}', '${jsArg(o.side)}')">Take Quote</button>
+              ${isMine ? `<button class="btn btn-secondary btn-sm" data-click="doCancelSwapOffer('${jsArg(o.id)}')">Cancel</button>` : ''}
             </td>
           </tr>`;
         }).join('')
@@ -5896,7 +5916,9 @@ async function doTakeSwapOffer(offerID, asset, chain, makerPK, price, makerSide 
         created_at: Date.now(),
       });
       if (secretBox) {
-        secretBox.innerHTML = `<strong>Preimage (SAVED IN VAULT):</strong> 0x${escapeHtml(sec.preimage_hex)}<br/><strong>SHA-256 HashLock:</strong> 0x${escapeHtml(sec.hash_lock_hex)}`;
+        const preDisplay = String(sec.preimage_hex || '').startsWith('0x') ? sec.preimage_hex : '0x' + sec.preimage_hex;
+        const hlDisplay = String(sec.hash_lock_hex || '').startsWith('0x') ? sec.hash_lock_hex : '0x' + sec.hash_lock_hex;
+        secretBox.innerHTML = `<strong>Preimage (SAVED IN VAULT):</strong> ${escapeHtml(preDisplay)}<br/><strong>SHA-256 HashLock:</strong> ${escapeHtml(hlDisplay)}`;
         secretBox.classList.remove('hidden');
         document.getElementById('btn-copy-preimage')?.classList.remove('hidden');
         document.getElementById('btn-copy-hashlock')?.classList.remove('hidden');
@@ -6623,12 +6645,17 @@ const UI_ACTIONS = {
       verifyGeneratedSharesRoundTrip
 };
 
+const BLOCKED_STATE_PATH_KEYS = new Set([
+  '__proto__', 'constructor', 'prototype',
+  'wallet', 'seed_hex', 'spend_key', 'view_key', 'mnemonic', 'swapSecret', 'vaultKey', 'encryptedVault',
+]);
+
 function resolveSafeStatePath(expr) {
   if (!/^state(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/.test(expr)) return undefined;
   const parts = expr.split('.').slice(1);
   let cur = state;
   for (const p of parts) {
-    if (p === '__proto__' || p === 'constructor' || p === 'prototype') return undefined;
+    if (BLOCKED_STATE_PATH_KEYS.has(p)) return undefined;
     if (cur == null || !Object.prototype.hasOwnProperty.call(cur, p)) return undefined;
     cur = cur[p];
   }

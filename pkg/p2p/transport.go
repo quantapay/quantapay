@@ -4,6 +4,7 @@
 package p2p
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -296,6 +297,39 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 				Payload:   payload,
 			}, nil
 		}
+		// Pre-allocation guard for large JSON envelopes: sniff `"type"` within the first 128 bytes
+		// before allocating an oversized buffer.
+		if prefix[0] == '{' && int(n) > MaxVotePayloadBytes {
+			peekLen := 128
+			if peekLen > int(n) {
+				peekLen = int(n)
+			}
+			var peek [128]byte
+			copy(peek[:], prefix[:])
+			if peekLen > wireHeaderSz {
+				if _, err := io.ReadFull(r, peek[wireHeaderSz:peekLen]); err != nil {
+					return nil, err
+				}
+			}
+			if mt, ok := sniffJSONEnvelopeType(peek[:peekLen]); ok {
+				if limit := payloadLimitFor(mt); int(n) > limit {
+					return nil, oversizedFrameError{msgType: mt, size: int(n), limit: limit}
+				}
+			}
+			buf := make([]byte, n)
+			copy(buf, peek[:peekLen])
+			if int(n) > peekLen {
+				if _, err := io.ReadFull(r, buf[peekLen:]); err != nil {
+					return nil, err
+				}
+			}
+			var env Envelope
+			if err := json.Unmarshal(buf, &env); err != nil {
+				return nil, fmt.Errorf("decode envelope: %w", err)
+			}
+			env.wireFlags = wireFlagJSON
+			return &env, nil
+		}
 		buf := make([]byte, n)
 		copy(buf, prefix[:])
 		if _, err := io.ReadFull(r, buf[wireHeaderSz:]); err != nil {
@@ -318,6 +352,33 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 	}
 	env.wireFlags = wireFlagJSON
 	return &env, nil
+}
+
+func sniffJSONEnvelopeType(prefix []byte) (MsgType, bool) {
+	idx := bytes.Index(prefix, []byte(`"type"`))
+	if idx < 0 {
+		return 0, false
+	}
+	rest := prefix[idx+len(`"type"`):]
+	colon := bytes.IndexByte(rest, ':')
+	if colon < 0 {
+		return 0, false
+	}
+	rest = bytes.TrimLeft(rest[colon+1:], " \t\r\n")
+	if len(rest) == 0 || rest[0] < '0' || rest[0] > '9' {
+		return 0, false
+	}
+	var val int
+	for _, ch := range rest {
+		if ch < '0' || ch > '9' {
+			break
+		}
+		val = val*10 + int(ch-'0')
+		if val > 255 {
+			return 0, false
+		}
+	}
+	return MsgType(val), true
 }
 
 // Node is a P2P networking host supporting PQ TLS 1.3 and Dandelion++ diffusion.
@@ -833,6 +894,7 @@ func (n *Node) DisconnectPeer(peerID pqcrypto.Hash) {
 	}
 	n.mu.Unlock()
 	if pc != nil {
+		pc.closeQueue()
 		_ = pc.conn.Close()
 		n.notePeerDisconnectedSnapshot(peerID)
 	}
@@ -1358,6 +1420,9 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 				return
 			}
 		}
+		if n.peekQCSeen(qc.QCDigest()) {
+			return
+		}
 		valid, relay := true, true
 		if n.handlers.OnZKQuorumCert != nil {
 			valid, relay = n.handlers.OnZKQuorumCert(&qc)
@@ -1577,6 +1642,13 @@ func (n *Node) broadcastQCAdaptive(exclude pqcrypto.Hash, qc *zkpool.ZKQuorumCer
 	for _, p := range targets {
 		sendOne(p)
 	}
+}
+
+func (n *Node) peekQCSeen(id pqcrypto.Hash) bool {
+	n.mu.RLock()
+	_, ok := n.seenQCs[id]
+	n.mu.RUnlock()
+	return ok
 }
 
 func (n *Node) markQCSeen(id pqcrypto.Hash) bool {

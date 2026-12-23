@@ -395,9 +395,16 @@ func (n *Node) disconnectPeer(peerID pqcrypto.Hash) {
 	pc, ok := n.peers[peerID]
 	if ok {
 		delete(n.peers, peerID)
+		if pc != nil && !pc.validatorID.IsZero() {
+			if cur, exists := n.peersByValidator[pc.validatorID]; exists && cur == pc {
+				delete(n.peersByValidator, pc.validatorID)
+			}
+		}
 	}
 	n.mu.Unlock()
 	if ok && pc != nil {
+		pc.closeQueue()
 		_ = pc.conn.Close()
+		n.notePeerDisconnectedSnapshot(peerID)
 	}
 }

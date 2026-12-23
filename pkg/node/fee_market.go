@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -358,7 +359,7 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	d.stateOpPool[oid] = zkpool.StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)}
 	d.mu.Unlock()
 	if swap.IsSwapStateOp(op.Kind) {
-		if ftx := swap.ExtractFundingTx(op); ftx != nil {
+		if ftx := swap.ExtractFundingTx(op); ftx != nil && !d.pool.IsZKTransactionCommitted(ftx) {
 			if err := d.SubmitRawZKTransaction(ftx); err != nil {
 				d.mu.Lock()
 				delete(d.stateOpPool, oid)
@@ -422,14 +423,78 @@ func (d *Daemon) drainStateOps() []zkpool.StateOp {
 }
 
 func (d *Daemon) pruneStateOps(b *zkpool.ZKBlock) {
-	if b == nil || len(b.StateOps) == 0 {
+	if b == nil {
 		return
 	}
 	d.mu.Lock()
 	for _, op := range b.StateOps {
 		delete(d.stateOpPool, op.OpID())
 	}
+	var remaining []zkpool.StateOp
+	if len(d.stateOpPool) > 0 {
+		remaining = make([]zkpool.StateOp, 0, len(d.stateOpPool))
+		for _, op := range d.stateOpPool {
+			remaining = append(remaining, op)
+		}
+	}
 	d.mu.Unlock()
+	if len(remaining) == 0 {
+		return
+	}
+	nextHeight := b.Height + 1
+	strict := d.pool.StrictChainID()
+	oracleWeights := d.activeOracleWeights()
+	twap, stale := d.oracleTWAPSnapshot()
+	var staleIDs []pqcrypto.Hash
+	for _, op := range remaining {
+		if err := d.isStateOpAllowedAtHeight(op, nextHeight); err != nil {
+			staleIDs = append(staleIDs, op.OpID())
+			continue
+		}
+		var verr error
+		switch {
+		case op.Kind == zkpool.StateOpDirectoryRegister:
+			if d.directory == nil {
+				verr = errors.New("directory unavailable")
+			} else {
+				verr = d.directory.ValidateStateOpWithPool(op, nextHeight, d.pool)
+			}
+		case op.Kind == zkpool.StateOpOraclePriceVote:
+			if d.oracle == nil {
+				verr = errors.New("oracle unavailable")
+			} else {
+				verr = d.oracle.ValidateStateOp(op, nextHeight, oracleWeights)
+			}
+		case subscription.IsSubscriptionStateOp(op.Kind):
+			if d.subscriptions == nil {
+				verr = errors.New("subscriptions unavailable")
+			} else {
+				verr = d.subscriptions.ValidateStateOp(op, nextHeight, twap, stale)
+			}
+		case swap.IsSwapStateOp(op.Kind):
+			if d.swaps == nil {
+				verr = errors.New("swaps unavailable")
+			} else {
+				verr = d.swaps.ValidateStateOp(op, nextHeight, d.pool, strict)
+			}
+		default:
+			if d.staking == nil {
+				verr = errors.New("staking unavailable")
+			} else {
+				verr = d.staking.ValidateStateOp(op, nextHeight, d.pool)
+			}
+		}
+		if verr != nil {
+			staleIDs = append(staleIDs, op.OpID())
+		}
+	}
+	if len(staleIDs) > 0 {
+		d.mu.Lock()
+		for _, id := range staleIDs {
+			delete(d.stateOpPool, id)
+		}
+		d.mu.Unlock()
+	}
 }
 
 // planBlockStateOpsAndEscrowReleases dry-runs pending StateOps against isolated overlays so only
@@ -466,38 +531,48 @@ func (d *Daemon) planBlockStateOpsAndEscrowReleases(
 	strict := d.pool.StrictChainID()
 	oracleWeights := d.activeOracleWeights()
 	twap, stale := d.oracleTWAPSnapshot()
+	var staleIDs []pqcrypto.Hash
 	for _, op := range ops {
 		if err := d.isStateOpAllowedAtHeight(op, height); err != nil {
+			staleIDs = append(staleIDs, op.OpID())
 			continue
 		}
 		switch {
 		case op.Kind == zkpool.StateOpDirectoryRegister:
 			if dirClone == nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 			if _, err := dirClone.ApplyStateOpWithPool(op, height, d.pool); err != nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 		case op.Kind == zkpool.StateOpOraclePriceVote:
 			if oracleClone == nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 			if err := oracleClone.ApplyStateOp(op, height, oracleWeights); err != nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 		case subscription.IsSubscriptionStateOp(op.Kind):
 			if subClone == nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 			if _, err := subClone.ApplyStateOp(op, height, twap, stale); err != nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 		case swap.IsSwapStateOp(op.Kind):
 			if swapClone == nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 			_, rel, err := swapClone.ApplyStateOp(op, height, parentRoot, blockTxs, d.pool, strict)
 			if err != nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 			if rel != nil {
@@ -505,13 +580,22 @@ func (d *Daemon) planBlockStateOpsAndEscrowReleases(
 			}
 		default:
 			if stakeClone == nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 			if _, err := stakeClone.ApplyStateOp(op, height, d.pool); err != nil {
+				staleIDs = append(staleIDs, op.OpID())
 				continue
 			}
 		}
 		validOps = append(validOps, op)
+	}
+	if len(staleIDs) > 0 {
+		d.mu.Lock()
+		for _, id := range staleIDs {
+			delete(d.stateOpPool, id)
+		}
+		d.mu.Unlock()
 	}
 	return validOps, releases
 }

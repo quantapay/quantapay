@@ -34,6 +34,18 @@ import (
 	"pqpay/pkg/zkpool"
 )
 
+type sseSub struct {
+	ch   chan []byte
+	done chan struct{}
+	once sync.Once
+}
+
+func (sub *sseSub) closeDone() {
+	sub.once.Do(func() {
+		close(sub.done)
+	})
+}
+
 type accountState struct {
 	ownerHex     string
 	authToken    string
@@ -44,7 +56,7 @@ type accountState struct {
 	scannedUntil uint64
 	matched      []CompactOutput
 	matchedSet   map[uint64]struct{}
-	subs         map[chan []byte]struct{}
+	subs         map[*sseSub]struct{}
 }
 
 type persistedAccount struct {
@@ -203,12 +215,12 @@ func (s *Server) Stop() {
 			_ = s.httpSrv.Shutdown(shCtx)
 			shCancel()
 		}
-		// Close all subscriber channels so any active SSE handler exits cleanly.
+		// Signal all subscriber goroutines to exit cleanly without closing ch (avoids send-on-closed panic).
 		s.mu.Lock()
 		for _, acc := range s.accounts {
-			for ch := range acc.subs {
-				close(ch)
-				delete(acc.subs, ch)
+			for sub := range acc.subs {
+				sub.closeDone()
+				delete(acc.subs, sub)
 			}
 		}
 		s.mu.Unlock()
@@ -280,7 +292,7 @@ func (s *Server) RegisterViewingKey(encoded string, birthdayLeaf uint64) (*Regis
 		scannedUntil: birthdayLeaf,
 		matched:      make([]CompactOutput, 0),
 		matchedSet:   make(map[uint64]struct{}),
-		subs:         make(map[chan []byte]struct{}),
+		subs:         make(map[*sseSub]struct{}),
 	}
 	s.accounts[ownerHex] = acc
 	s.tokenToOwner[authToken] = ownerHex
@@ -312,9 +324,9 @@ func (s *Server) UnregisterByToken(token string) bool {
 		s.mu.Unlock()
 		return false
 	}
-	for ch := range acc.subs {
-		close(ch)
-		delete(acc.subs, ch)
+	for sub := range acc.subs {
+		sub.closeDone()
+		delete(acc.subs, sub)
 	}
 	if acc.vk != nil {
 		clear(acc.vk.DecapKeySeed[:])
@@ -793,13 +805,14 @@ func (s *Server) applyCompactBatch(
 	}
 
 	type sseNotify struct {
-		subs  []chan []byte
+		subs  []*sseSub
 		frame []byte
 	}
 	var notifications []sseNotify
 	var webhookEvents []WebhookEvent
 
 	s.mu.Lock()
+	prevIndexed := s.indexedOutputs
 	if height >= s.upstreamHeight {
 		s.upstreamHeight = height
 		if stateRoot != "" {
@@ -851,7 +864,7 @@ func (s *Server) applyCompactBatch(
 		if acc.scannedUntil >= batchStart && batchEnd > acc.scannedUntil {
 			acc.scannedUntil = batchEnd
 			s.dirty = true
-		} else if len(outputs) == 0 && batchEnd > acc.scannedUntil && acc.scannedUntil >= s.indexedOutputs {
+		} else if len(outputs) == 0 && batchEnd > acc.scannedUntil && acc.scannedUntil >= prevIndexed {
 			acc.scannedUntil = batchEnd
 			s.dirty = true
 		}
@@ -868,9 +881,9 @@ func (s *Server) applyCompactBatch(
 			}
 			if raw, err := json.Marshal(ev); err == nil {
 				frame := []byte(fmt.Sprintf("event: block\ndata: %s\n\n", raw))
-				subList := make([]chan []byte, 0, len(acc.subs))
-				for ch := range acc.subs {
-					subList = append(subList, ch)
+				subList := make([]*sseSub, 0, len(acc.subs))
+				for sub := range acc.subs {
+					subList = append(subList, sub)
 				}
 				notifications = append(notifications, sseNotify{subs: subList, frame: frame})
 			}
@@ -879,9 +892,10 @@ func (s *Server) applyCompactBatch(
 	s.mu.Unlock()
 
 	for _, n := range notifications {
-		for _, ch := range n.subs {
+		for _, sub := range n.subs {
 			select {
-			case ch <- n.frame:
+			case <-sub.done:
+			case sub.ch <- n.frame:
 			default:
 			}
 		}
@@ -1000,7 +1014,7 @@ func (s *Server) loadState() error {
 			scannedUntil: pa.ScannedUntil,
 			matched:      pa.Matched,
 			matchedSet:   mset,
-			subs:         make(map[chan []byte]struct{}),
+			subs:         make(map[*sseSub]struct{}),
 		}
 		s.tokenToOwner[tok] = ownerHex
 		s.totalMatched.Add(uint64(len(pa.Matched)))
@@ -1224,7 +1238,10 @@ func (s *Server) handleAccountEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ch := make(chan []byte, 32)
+	sub := &sseSub{
+		ch:   make(chan []byte, 32),
+		done: make(chan struct{}),
+	}
 	s.mu.Lock()
 	acc, exists := s.accounts[ownerHex]
 	if !exists {
@@ -1237,7 +1254,7 @@ func (s *Server) handleAccountEvents(w http.ResponseWriter, r *http.Request) {
 		writeScanJSON(w, r, http.StatusServiceUnavailable, map[string]string{"error": "too many SSE connections for account"})
 		return
 	}
-	acc.subs[ch] = struct{}{}
+	acc.subs[sub] = struct{}{}
 	initEv := AccountBlockEvent{
 		Height:       s.upstreamHeight,
 		StateRoot:    s.upstreamRoot,
@@ -1249,12 +1266,12 @@ func (s *Server) handleAccountEvents(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		s.mu.Lock()
 		if a, ok := s.accounts[ownerHex]; ok {
-			if _, present := a.subs[ch]; present {
-				delete(a.subs, ch)
-				close(ch)
+			if _, present := a.subs[sub]; present {
+				delete(a.subs, sub)
 			}
 		}
 		s.mu.Unlock()
+		sub.closeDone()
 	}()
 
 	rc := http.NewResponseController(w)
@@ -1278,10 +1295,9 @@ func (s *Server) handleAccountEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case frame, open := <-ch:
-			if !open {
-				return
-			}
+		case <-sub.done:
+			return
+		case frame := <-sub.ch:
 			if _, err := w.Write(frame); err != nil {
 				return
 			}

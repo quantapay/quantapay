@@ -284,6 +284,7 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"constitution_digest":  d.host.Constitution().Digest().Hex(),
 		"storage":              d.store.Stats(),
 		"disk_kv":              d.pool.DiskKVStats(),
+		"output_count":         d.pool.OutputCount(),
 		"epoch_rewards":        d.pool.EpochRewardStats(),
 		"block_aggregation":    d.pool.BlockAggStats(d.cfg.MaxBlockTxs),
 		"fleet_upgrade":        d.FleetUpgradeStatus(),

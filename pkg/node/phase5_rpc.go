@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -203,12 +204,18 @@ func (d *Daemon) submitConsensusStakingOp(op zkpool.StateOp, bondTx *zkpool.ZKTr
 	if err := d.staking.ValidateStateOp(op, d.pool.Height()+1, d.pool); err != nil {
 		return pqcrypto.Hash{}, err
 	}
-	if bondTx != nil {
+	if !d.admitStateOp(op) {
+		return pqcrypto.Hash{}, errors.New("staking state op rejected by mempool (duplicate, frozen, or full)")
+	}
+	if bondTx != nil && !d.pool.IsZKTransactionCommitted(bondTx) {
 		if err := d.SubmitRawZKTransaction(bondTx); err != nil {
+			oid := op.OpID()
+			d.mu.Lock()
+			delete(d.stateOpPool, oid)
+			d.mu.Unlock()
 			return pqcrypto.Hash{}, fmt.Errorf("bond_tx admission failed: %w", err)
 		}
 	}
-	d.admitStateOp(op)
 	if d.net != nil {
 		_ = d.net.BroadcastStateOp(op)
 	}
@@ -246,18 +253,22 @@ func (d *Daemon) handleRegisterValidator(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	rec, err := d.staking.RegisterWithPool(&req, d.pool.Height(), d.pool)
-	if err != nil {
+	// Validate against an overlay and admit req.BondTx BEFORE mutating d.staking so a failed
+	// bond transaction never leaves the in-memory staking registry out of sync.
+	if _, err := d.staking.NewOverlay().RegisterWithPool(&req, d.pool.Height(), d.pool); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	// If a verified on-chain BondTx was supplied, admit & gossip it via Dandelion++ so its
-	// shielded input nullifiers are permanently consumed on-chain!
-	if req.BondTx != nil {
+	if req.BondTx != nil && !d.pool.IsZKTransactionCommitted(req.BondTx) {
 		if err := d.SubmitRawZKTransaction(req.BondTx); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bond_tx admission failed: " + err.Error()})
 			return
 		}
+	}
+	rec, err := d.staking.RegisterWithPool(&req, d.pool.Height(), d.pool)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	d.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -368,16 +379,21 @@ func (d *Daemon) handleDelegate(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	rec, err := d.staking.DelegateWithPool(&req, d.pool.Height(), d.pool)
-	if err != nil {
+	// Validate against an overlay and admit req.BondTx BEFORE mutating d.staking.
+	if _, err := d.staking.NewOverlay().DelegateWithPool(&req, d.pool.Height(), d.pool); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if req.BondTx != nil {
+	if req.BondTx != nil && !d.pool.IsZKTransactionCommitted(req.BondTx) {
 		if err := d.SubmitRawZKTransaction(req.BondTx); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "delegation bond_tx admission failed: " + err.Error()})
 			return
 		}
+	}
+	rec, err := d.staking.DelegateWithPool(&req, d.pool.Height(), d.pool)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	if d.bft.enabled() {
 		d.bft.UpdateWeightedRoster(d.staking.ActiveWeights())

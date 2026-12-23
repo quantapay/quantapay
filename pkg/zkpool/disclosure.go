@@ -575,6 +575,10 @@ func parseQTPDecimal(s string) (uint64, error) {
 func (p *ZKPool) FindOutputByCommitment(cm stark.Digest) (*ZKOutputRecord, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	return p.findOutputByCommitmentLocked(cm)
+}
+
+func (p *ZKPool) findOutputByCommitmentLocked(cm stark.Digest) (*ZKOutputRecord, bool) {
 	if p.disk != nil {
 		return p.disk.FindOutputByCommitment(cm)
 	}

@@ -237,6 +237,8 @@ func encodeSubscriptionsBinary(ssnap *subscription.Snapshot) []byte {
 		e.u64(rec.CanceledHeight)
 		e.str(rec.Status)
 		e.u64(rec.Nonce)
+		e.bool(rec.HasTopUp)
+		e.u64(rec.LastTopUpNonce)
 		e.u32(uint32(len(rec.RecentPulls)))
 		for _, p := range rec.RecentPulls {
 			e.u64(p.CycleNumber)
@@ -338,7 +340,103 @@ func encodeSwapsBinary(ss *swap.Snapshot) []byte {
 	for _, h := range ss.UsedFundingTxs {
 		e.hash(h)
 	}
+	e.u32(uint32(len(ss.UsedSwapIDs)))
+	for _, h := range ss.UsedSwapIDs {
+		e.hash(h)
+	}
+	e.u32(uint32(len(ss.UsedEscrowCommitments)))
+	for _, cm := range ss.UsedEscrowCommitments {
+		for i := 0; i < 4; i++ {
+			e.u64(uint64(cm[i]))
+		}
+	}
 	return e.buf
+}
+
+func computeAppStateRootFromParts(
+	stakeSnap *staking.Snapshot,
+	dirSnap *directory.Snapshot,
+	oracleSnap *oracle.Snapshot,
+	subSnap *subscription.Snapshot,
+	swapSnap *swap.Snapshot,
+	rtVersion uint32,
+	rtMinTxFee uint64,
+	rtMaxBlockGas uint64,
+	rtZKMode bool,
+	rtPolicy monetary.Policy,
+	rtActiveSTARK uint32,
+	hasRuntime bool,
+) pqcrypto.Hash {
+	stakeBytes := encodeStakingBinary(stakeSnap)
+	if dirSnap == nil {
+		dirSnap = &directory.Snapshot{}
+	}
+	dirBytes := encodeDirectoryBinary(dirSnap)
+	if oracleSnap == nil {
+		oracleSnap = &oracle.Snapshot{}
+	}
+	oracleBytes := encodeOracleBinary(oracleSnap)
+	if subSnap == nil {
+		subSnap = &subscription.Snapshot{}
+	}
+	subBytes := encodeSubscriptionsBinary(subSnap)
+	if swapSnap == nil {
+		swapSnap = &swap.Snapshot{}
+	}
+	swapBytes := encodeSwapsBinary(swapSnap)
+	var rtBytes []byte
+	if hasRuntime {
+		rtBytes = encodeRuntimeBinary(rtVersion, rtMinTxFee, rtMaxBlockGas, rtZKMode, rtPolicy, rtActiveSTARK)
+	} else {
+		rtBytes = []byte{0}
+	}
+	return pqcrypto.HashDomain("pqpay.app_state_root.bin.v2", stakeBytes, dirBytes, oracleBytes, subBytes, swapBytes, rtBytes)
+}
+
+func computeAppStateRootFromAux(aux *poolAuxSnapshot) pqcrypto.Hash {
+	if aux == nil {
+		return computeAppStateRootFromParts(nil, nil, nil, nil, nil, 0, 0, 0, false, monetary.Policy{}, 0, false)
+	}
+	if aux.Runtime != nil {
+		return computeAppStateRootFromParts(
+			aux.Staking, aux.Directory, aux.Oracle, aux.Subscriptions, aux.Swaps,
+			aux.Runtime.Version, aux.Runtime.MinTxFee, aux.Runtime.MaxBlockGas, aux.Runtime.ZeroKnowledgeMode,
+			aux.Runtime.Policy, aux.Runtime.Crypto.ActiveSTARKVersion, true,
+		)
+	}
+	return computeAppStateRootFromParts(
+		aux.Staking, aux.Directory, aux.Oracle, aux.Subscriptions, aux.Swaps,
+		0, 0, 0, false, monetary.Policy{}, 0, false,
+	)
+}
+
+func (d *Daemon) captureAuxSnapshot(includeVaults bool) (*poolAuxSnapshot, pqcrypto.Hash) {
+	if d == nil {
+		return nil, pqcrypto.Hash{}
+	}
+	aux := &poolAuxSnapshot{}
+	if d.staking != nil {
+		aux.Staking = d.staking.Snapshot()
+	}
+	if d.directory != nil {
+		aux.Directory = d.directory.Snapshot()
+	}
+	if d.oracle != nil {
+		aux.Oracle = d.oracle.Snapshot()
+	}
+	if d.subscriptions != nil {
+		aux.Subscriptions = d.subscriptions.Snapshot()
+	}
+	if d.swaps != nil {
+		aux.Swaps = d.swaps.Snapshot()
+	}
+	if d.host != nil {
+		aux.Runtime = d.host.ActiveRuntime()
+	}
+	if includeVaults && d.vaults != nil {
+		aux.Vaults = d.vaults.Snapshot()
+	}
+	return aux, computeAppStateRootFromAux(aux)
 }
 
 // ComputeAppStateRoot deterministically hashes all consensus-relevant auxiliary application
@@ -349,61 +447,6 @@ func (d *Daemon) ComputeAppStateRoot() pqcrypto.Hash {
 	if d == nil {
 		return pqcrypto.Hash{}
 	}
-
-	var stakeSnap *staking.Snapshot
-	if d.staking != nil {
-		stakeSnap = d.staking.Snapshot()
-	}
-	stakeBytes := encodeStakingBinary(stakeSnap)
-
-	var dirSnap *directory.Snapshot
-	if d.directory != nil {
-		dirSnap = d.directory.Snapshot()
-	} else {
-		dirSnap = &directory.Snapshot{}
-	}
-	dirBytes := encodeDirectoryBinary(dirSnap)
-
-	var oracleSnap *oracle.Snapshot
-	if d.oracle != nil {
-		oracleSnap = d.oracle.Snapshot()
-	} else {
-		oracleSnap = &oracle.Snapshot{}
-	}
-	oracleBytes := encodeOracleBinary(oracleSnap)
-
-	var subSnap *subscription.Snapshot
-	if d.subscriptions != nil {
-		subSnap = d.subscriptions.Snapshot()
-	} else {
-		subSnap = &subscription.Snapshot{}
-	}
-	subBytes := encodeSubscriptionsBinary(subSnap)
-
-	var swapSnap *swap.Snapshot
-	if d.swaps != nil {
-		swapSnap = d.swaps.Snapshot()
-	} else {
-		swapSnap = &swap.Snapshot{}
-	}
-	swapBytes := encodeSwapsBinary(swapSnap)
-
-	var rtBytes []byte
-	if d.host != nil {
-		if rt := d.host.ActiveRuntime(); rt != nil {
-			rtBytes = encodeRuntimeBinary(
-				rt.Version,
-				rt.MinTxFee,
-				rt.MaxBlockGas,
-				rt.ZeroKnowledgeMode,
-				rt.Policy,
-				rt.Crypto.ActiveSTARKVersion,
-			)
-		}
-	}
-	if rtBytes == nil {
-		rtBytes = []byte{0}
-	}
-
-	return pqcrypto.HashDomain("pqpay.app_state_root.bin.v2", stakeBytes, dirBytes, oracleBytes, subBytes, swapBytes, rtBytes)
+	_, root := d.captureAuxSnapshot(false)
+	return root
 }

@@ -283,7 +283,7 @@ type PublicAddress struct {
 	EncapKeyBytes []byte         `json:"encap_key"`
 }
 
-// Encode serializes the address with a 4-byte SHA3-256 checksum under the "pq1" prefix.
+// Encode serializes the address with a 4-byte SHA3-256 checksum under the "qtp1" prefix.
 func (a *PublicAddress) Encode() string {
 	var buf bytes.Buffer
 	buf.WriteByte(a.Version)
@@ -296,10 +296,10 @@ func (a *PublicAddress) Encode() string {
 	return AddressPrefix + hex.EncodeToString(buf.Bytes())
 }
 
-// ParsePublicAddress decodes and checksum-validates a "pq1..." address string.
+// ParsePublicAddress decodes and checksum-validates a "qtp1..." address string.
 func ParsePublicAddress(encoded string) (*PublicAddress, error) {
 	if !strings.HasPrefix(encoded, AddressPrefix) {
-		return nil, errors.New("address missing pq1 prefix")
+		return nil, errors.New("address missing qtp1 prefix")
 	}
 	raw, err := hex.DecodeString(strings.TrimPrefix(encoded, AddressPrefix))
 	if err != nil {

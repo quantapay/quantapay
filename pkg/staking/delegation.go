@@ -39,6 +39,8 @@ type DelegationRecord struct {
 	DelegatedHeight      uint64        `json:"delegated_height"`
 	UnbondCompleteHeight uint64        `json:"unbond_complete_height,omitempty"`
 	SlashedCount         uint64        `json:"slashed_count,omitempty"`
+	HasClaimed           bool          `json:"has_claimed,omitempty"`
+	LastClaimNonce       uint64        `json:"last_claim_nonce,omitempty"`
 }
 
 func (d *DelegationRecord) refreshFormatted() {
@@ -450,6 +452,9 @@ func (r *Registry) ClaimRewards(req *ClaimRewardsRequest, currentHeight uint64) 
 	if !ok {
 		return 0, nil, errors.New("delegation not found")
 	}
+	if d.HasClaimed && req.Nonce <= d.LastClaimNonce {
+		return 0, nil, fmt.Errorf("stale or replayed claim nonce %d (must be > %d)", req.Nonce, d.LastClaimNonce)
+	}
 	if v, ok := r.validators[d.ValidatorID]; ok {
 		r.settleDelegationLocked(d, v)
 	}
@@ -459,6 +464,8 @@ func (r *Registry) ClaimRewards(req *ClaimRewardsRequest, currentHeight uint64) 
 	}
 	d.PendingRewardsAtomic = 0
 	d.TotalClaimedAtomic += claimed
+	d.HasClaimed = true
+	d.LastClaimNonce = req.Nonce
 	d.refreshFormatted()
 	if err := r.putDelegationLocked(d); err != nil {
 		return 0, nil, fmt.Errorf("persist claimed rewards: %w", err)

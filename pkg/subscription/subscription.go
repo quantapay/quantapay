@@ -109,6 +109,8 @@ type Record struct {
 	CanceledHeight       uint64        `json:"canceled_height,omitempty"`
 	Status               string        `json:"status"`
 	Nonce                uint64        `json:"nonce"`
+	HasTopUp             bool          `json:"has_topup,omitempty"`
+	LastTopUpNonce       uint64        `json:"last_topup_nonce,omitempty"`
 	RecentPulls          []PullReceipt `json:"recent_pulls,omitempty"`
 }
 
@@ -857,6 +859,9 @@ func (r *Registry) TopUp(req *TopUpRequest) (*Record, error) {
 	if rec.SubscriberPKHash != req.SubscriberPKHash {
 		return nil, errors.New("only the subscriber can top up this subscription")
 	}
+	if rec.HasTopUp && req.Nonce <= rec.LastTopUpNonce {
+		return nil, fmt.Errorf("stale or replayed top-up nonce %d (must be > %d)", req.Nonce, rec.LastTopUpNonce)
+	}
 	if rec.BalanceAtomic+req.AddAtomic < rec.BalanceAtomic {
 		return nil, errors.New("balance overflow")
 	}
@@ -867,6 +872,8 @@ func (r *Registry) TopUp(req *TopUpRequest) (*Record, error) {
 		rec.ReserveBalanceAtomic += req.AddAtomic
 	}
 	rec.BalanceAtomic = rec.YieldBalanceAtomic + rec.ReserveBalanceAtomic
+	rec.HasTopUp = true
+	rec.LastTopUpNonce = req.Nonce
 	rec.Status = StatusActive // Seamlessly recovers from PAST_DUE / PAUSED with zero penalties!
 	out := *rec
 	out.RecentPulls = append([]PullReceipt(nil), rec.RecentPulls...)

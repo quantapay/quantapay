@@ -606,6 +606,9 @@ func (r *Registry) processRegisterLocked(
 	}
 
 	existingPtrRec, ptrExists := r.getPtrLocked(pointer)
+	if ptrExists && existingPtrRec != nil && existingPtrRec.SpendPKHash != req.SpendPKHash {
+		return nil, errors.New("directory pointer is already registered to another ML-DSA-87 identity")
+	}
 	if r.disk == nil && r.parent == nil && !ptrExists && len(r.byPtr) >= MaxDirectoryEntries {
 		return nil, fmt.Errorf("directory capacity reached (%d entries)", MaxDirectoryEntries)
 	}

@@ -81,6 +81,9 @@ func CollateralRatioBps(collateralQTPAtomic, debtMicroQUSD, priceMicroUSD uint64
 	}
 	// collateralMicroUSD = collateralQTPAtomic * priceMicroUSD / 1e8
 	hi, lo := bits.Mul64(collateralQTPAtomic, priceMicroUSD)
+	if hi >= monetary.AtomicUnitsPerCoin {
+		return ^uint64(0)
+	}
 	collatMicroUSD, _ := bits.Div64(hi, lo, monetary.AtomicUnitsPerCoin)
 	// crBps = collatMicroUSD * 10_000 / debtMicroQUSD
 	cHi, cLo := bits.Mul64(collatMicroUSD, 10_000)

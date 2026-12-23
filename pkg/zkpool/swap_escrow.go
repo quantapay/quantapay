@@ -150,56 +150,56 @@ func VerifySwapFundingTx(
 	wantAmount uint64,
 	allowMempool bool,
 ) (lockedAtomic uint64, txHash pqcrypto.Hash, err error) {
+	lockedAtomic, txHash, _, err = VerifySwapFundingTxWithCommitments(pool, blockTxs, tx, wantMemo, wantAmount, allowMempool)
+	return lockedAtomic, txHash, err
+}
+
+// VerifySwapFundingTxWithCommitments matches VerifySwapFundingTx and also returns the exact
+// verified escrow output commitments so registries can permanently guard against replay even
+// after settled swap metadata is pruned.
+func VerifySwapFundingTxWithCommitments(
+	pool *ZKPool,
+	blockTxs []*ZKTransaction,
+	tx *ZKTransaction,
+	wantMemo []byte,
+	wantAmount uint64,
+	allowMempool bool,
+) (lockedAtomic uint64, txHash pqcrypto.Hash, escrowCms []stark.Digest, err error) {
 	if pool == nil || tx == nil {
-		return 0, pqcrypto.Hash{}, errors.New("pool and funding_tx required")
+		return 0, pqcrypto.Hash{}, nil, errors.New("pool and funding_tx required")
 	}
 	if wantAmount == 0 {
-		return 0, pqcrypto.Hash{}, errors.New("wantAmount must be positive")
+		return 0, pqcrypto.Hash{}, nil, errors.New("wantAmount must be positive")
 	}
 	sigHash := pqcrypto.Hash(tx.SigHash())
 
-	committedOnChain := false
-	if len(tx.Nullifiers) > 0 && len(tx.OutCommitments) > 0 {
-		allSpent := true
-		for _, nf := range tx.Nullifiers {
-			if !pool.HasNullifier(nf) {
-				allSpent = false
-				break
-			}
-		}
-		if allSpent {
-			allCommitted := true
-			for _, cm := range tx.OutCommitments {
-				if _, ok := pool.FindOutputByCommitment(cm); !ok {
-					allCommitted = false
-					break
-				}
-			}
-			committedOnChain = allCommitted
-		}
-	}
-
+	committedOnChain := pool.IsZKTransactionCommitted(tx)
 	inBlock := false
-	if !committedOnChain {
-		for _, btx := range blockTxs {
-			if btx != nil && pqcrypto.Hash(btx.SigHash()) == sigHash {
-				inBlock = true
-				break
-			}
+	for _, btx := range blockTxs {
+		if btx != nil && pqcrypto.Hash(btx.SigHash()) == sigHash {
+			inBlock = true
+			break
 		}
 	}
 
-	if !committedOnChain && !inBlock {
+	if committedOnChain && !inBlock {
+		// Prevent FundingTx malleability (mutating Fee/AnchorRoots/change outputs to forge a fresh
+		// SigHash while reusing already-mined nullifiers & escrow commitment): always verify the
+		// STARK proof bound to tx.SigHash() unless this exact tx was already verified in blockTxs.
+		if err := pool.VerifyZKTransactionProof(tx); err != nil {
+			return 0, pqcrypto.Hash{}, nil, fmt.Errorf("committed funding_tx zk-STARK proof verification failed: %w", err)
+		}
+	} else if !committedOnChain && !inBlock {
 		if !allowMempool {
-			return 0, pqcrypto.Hash{}, errors.New("swap funding_tx must be committed on-chain or included in the same verified block")
+			return 0, pqcrypto.Hash{}, nil, errors.New("swap funding_tx must be committed on-chain or included in the same verified block")
 		}
 		if err := pool.VerifyZKTransaction(tx); err != nil {
-			return 0, pqcrypto.Hash{}, fmt.Errorf("funding_tx zk-STARK verification failed: %w", err)
+			return 0, pqcrypto.Hash{}, nil, fmt.Errorf("funding_tx zk-STARK verification failed: %w", err)
 		}
 	}
 
 	if len(tx.OutCommitments) != len(tx.EncryptedNotes) || len(tx.OutCommitments) == 0 {
-		return 0, pqcrypto.Hash{}, errors.New("funding_tx has malformed outputs")
+		return 0, pqcrypto.Hash{}, nil, errors.New("funding_tx has malformed outputs")
 	}
 
 	initSwapEscrow()
@@ -254,18 +254,19 @@ func VerifySwapFundingTx(
 			continue
 		}
 		if totalLocked+val < totalLocked {
-			return 0, pqcrypto.Hash{}, errors.New("swap funding_tx amount overflow")
+			return 0, pqcrypto.Hash{}, nil, errors.New("swap funding_tx amount overflow")
 		}
 		totalLocked += val
+		escrowCms = append(escrowCms, tx.OutCommitments[i])
 	}
 
 	if totalLocked == 0 {
-		return 0, pqcrypto.Hash{}, errors.New("funding_tx does not lock any valid note into protocol swap escrow for this swap")
+		return 0, pqcrypto.Hash{}, nil, errors.New("funding_tx does not lock any valid note into protocol swap escrow for this swap")
 	}
 	if totalLocked != wantAmount {
-		return 0, pqcrypto.Hash{}, fmt.Errorf("funding_tx locked %d atomic units, want exact %d", totalLocked, wantAmount)
+		return 0, pqcrypto.Hash{}, nil, fmt.Errorf("funding_tx locked %d atomic units, want exact %d", totalLocked, wantAmount)
 	}
-	return totalLocked, sigHash, nil
+	return totalLocked, sigHash, escrowCms, nil
 }
 
 // DeterministicSwapReleaseBlinding derives canonical Poseidon note blinding factors for an
