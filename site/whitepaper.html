@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QuantaPay (QTP) Technical Whitepaper v1.5</title>
-  <meta name="description" content="QuantaPay (QTP) Technical Whitepaper v1.5: 128-bit Post-Quantum Goldilocks zk-STARK v4 Private Digital Cash, HotStuff Linear O(N) ML-DSA-65 BFT, Tor v3 Keepalive &amp; Bitmap Snapshot Sync, Borderless Ephemeral CREATE2 Atomic Swaps (USD/EURC/XMR/BTC), Viewing-Key Tax Export, and Dead-Man's Switch Vaults." />
+  <meta name="description" content="QuantaPay (QTP) Technical Whitepaper v1.5: 138-bit Proven Johnson-Bound Goldilocks zk-STARK v6 Private Digital Cash, HotStuff Linear O(N) ML-DSA-65 BFT, Tor v3 Keepalive &amp; Bitmap Snapshot Sync, Borderless Ephemeral CREATE2 Atomic Swaps (USD/EURC/XMR/BTC), Viewing-Key Tax Export, and Dead-Man's Switch Vaults." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -143,7 +143,7 @@
     <div class="toc-title">Whitepaper v1.5</div>
     <a href="#s1">1. Motivation &amp; Quantum Threat</a>
     <a href="#s2">2. Post-Quantum Cryptography</a>
-    <a href="#s3">3. 128-Bit Goldilocks zk-STARK v4</a>
+    <a href="#s3">3. 138-Bit PQ Goldilocks zk-STARK v6</a>
     <a href="#s4">4. HotStuff O(N) BFT, Staking &amp; Tor</a>
     <a href="#s5">5. Note-Predicates &amp; Commerce/Subs</a>
     <a href="#s6">6. Borderless Swaps &amp; FX Rail</a>
@@ -157,7 +157,7 @@
     <h1>QuantaPay (QTP): Lightweight Post-Quantum Zero-Knowledge Digital Cash</h1>
 
     <div class="abstract">
-      <strong>Abstract.</strong> Existing cryptocurrencies force a trade-off between speed, privacy, and long-term quantum security, while remaining exposed to exchange delistings, fee spikes, and contentious forks. We present <strong>QuantaPay (QTP)</strong>, a zero-dependency Go Layer-1 protocol combining NIST post-quantum cryptography (FIPS 202/203/204), 100% mandatory 128-bit Goldilocks zk-STARK v4 privacy (~1 s browser WASM proving, zero trusted setup), and HotStuff linear <span class="mono">O(N)</span> BFT finality (~3 s) under a hardcoded <strong>21,000,000 QTP</strong> supply cap with USD-targeted auto-fees. Built for everyday global commerce, QuantaPay adds borderless cross-chain atomic swaps, email-style addressing, zero-custody POS and subscriptions, viewing-key tax exports, and forkless governance.
+      <strong>Abstract.</strong> Existing cryptocurrencies force a trade-off between speed, privacy, and long-term quantum security, while remaining exposed to exchange delistings, fee spikes, and contentious forks. We present <strong>QuantaPay (QTP)</strong>, a zero-dependency Go Layer-1 protocol combining NIST post-quantum cryptography (FIPS 202/203/204), 100% mandatory 138-bit proven Johnson-bound Goldilocks zk-STARK v6 privacy (F<sub>p⁴</sub>, zero trusted setup), and HotStuff linear <span class="mono">O(N)</span> BFT finality (~3 s) under a hardcoded <strong>21,000,000 QTP</strong> supply cap with USD-targeted auto-fees. Built for everyday global commerce, QuantaPay adds borderless cross-chain atomic swaps, email-style addressing, zero-custody POS and subscriptions, viewing-key tax exports, and forkless governance.
     </div>
 
     <h2 id="s1">1. Motivation &amp; The Harvest-Now-Decrypt-Later Threat</h2>
@@ -187,7 +187,7 @@
     <p>
       Instead of pairing-based SNARKs (which require trusted ceremonies and fall to Shor's algorithm), QuantaPay implements a transparent, hash-based zk-STARK engine from scratch over the 64-bit Goldilocks prime field:
     </p>
-    <div class="eq">p = 2^64 - 2^32 + 1 = 0xFFFFFFFF00000001   |   Extension Field: F_{p^2} = F_p[u] / (u^2 - 7)</div>
+    <div class="eq">p = 2^64 - 2^32 + 1 = 0xFFFFFFFF00000001   |   Extension Tower: F_{p^4} = F_{p^2}[w]/(w^2 - u), F_{p^2} = F_p[u]/(u^2 - 7)</div>
     <p>
       Each shielded note commitment and spend nullifier is computed inside a width-8, 30-round Poseidon-Goldilocks sponge (<span class="mono">x^7</span> S-box, Cauchy MDS matrix) stored in a depth-32 Merkle accumulator (<strong>4,294,967,296</strong> shielded note capacity):
     </p>
@@ -196,9 +196,9 @@
       Nullifier  = Poseidon(SpendKey, Commitment, LeafIndex)<br/>
       OwnerPK    = Poseidon(SpendKey)
     </div>
-    <h3>35-Constraint ShieldedAIR &amp; STARK v4 (128-Bit PQ Soundness)</h3>
+    <h3>35-Constraint ShieldedAIR &amp; STARK v6 (138-Bit Proven PQ Soundness)</h3>
     <ul>
-      <li><strong>128-Bit Post-Quantum Zero-Knowledge Soundness:</strong> 128-bit challenge sampling over <span class="mono">F_{p^2}</span>, DEEP-ALI out-of-domain evaluation, <strong>4-to-1 FRI folding</strong> at rate <span class="mono">&rho; = 1/4</span> with <strong>56 Merkle queries</strong> (112 bits) + <strong>16-bit SHA3-256 Fiat-Shamir PoW grinding</strong> = <strong>128-bit conjectured PQ soundness</strong>, deduplicated batch Merkle multi-proofs (~82.6 KB single-tx proof, ~0.88 s browser WASM proving), and degree-44 random polynomial blinding.</li>
+      <li><strong>138-Bit Proven Post-Quantum Zero-Knowledge Soundness:</strong> Quartic extension challenge sampling over <span class="mono">F_{p^4}</span>, DEEP-ALI out-of-domain evaluation, <strong>4-to-1 FRI folding</strong> at rate <span class="mono">&rho; = 1/16</span> (64&times; blowup) with <strong>68 deduplicated Merkle queries</strong> + <strong>16-bit SHA3-256 Fiat-Shamir PoW grinding</strong> = <strong>138-bit proven Johnson-bound PQ soundness</strong> (<strong>146-bit classical</strong>), deduplicated batch Merkle multi-proofs (~146 KB 1-in/2-out proof, ~289 ms native prove, ~7.5 ms verify, 5,588 TPS 16-core parallel verify), and ZK random polynomial blinding.</li>
       <li><strong>In-Circuit Guarantees:</strong> Simultaneously proves 56-bit value non-negativity (blocking Goldilocks wraparound inflation), <span class="mono">OwnerPK</span> ownership, Merkle membership against a valid recent state anchor, exact <span class="mono">Nullifier</span> derivation, strict input/output value + fee conservation, and Fiat-Shamir Signature-of-Knowledge binding over <span class="mono">TxSigHash</span>.</li>
       <li><strong>512-Tx Parallel Execution, BlockAggAIR &amp; Witness Pruning:</strong> Multi-transaction blocks execute in parallel with shared <span class="mono">BlockAggAIR</span> FRI commitments (50.6 KB for 4 bundled txs) and segregated witness pruning, cutting steady-state disk growth without weakening full verification.</li>
     </ul>
@@ -268,10 +268,10 @@
     <table>
       <thead><tr><th>Workload / Guarantee</th><th>Measured Result</th><th>Environment</th></tr></thead>
       <tbody>
-        <tr><td>Single 128-bit Goldilocks zk-STARK v4 (Depth-32)</td><td class="mono">~887 ms browser WASM · 82.6 KB proof</td><td>4-to-1 FRI · 56 queries + 16-bit PoW</td></tr>
-        <tr><td>4-tx Aggregated <span class="mono">BlockAggAIR</span> STARK v4</td><td class="mono">50.6 KB proof · 512-tx parallel blocks</td><td>Shared FRI commitment + witness pruning</td></tr>
+        <tr><td>Single 138-bit PQ Goldilocks zk-STARK v6 (Depth-32)</td><td class="mono">~289 ms native · ~7.5 ms verify · ~146 KB proof</td><td>F<sub>p⁴</sub> · &rho;=1/16 · 68 queries + 16-bit PoW</td></tr>
+        <tr><td>BlockAggAIR STARK v6 (Batch Proof)</td><td class="mono">5,588 TPS 16-core verify · 512-tx parallel blocks</td><td>Shared FRI commitment + witness pruning</td></tr>
         <tr><td>Parallel Phase 1 UTXO Verification</td><td class="mono">23,068 TPS</td><td>24-core x86_64 Go 1.27</td></tr>
-        <tr><td>Independent Second-Implementation Verifier</td><td class="mono">Pure Python stdlib (Barycentric Lagrange)</td><td><span class="mono">make audit-verify</span> (STARK v4 + 21M cap)</td></tr>
+        <tr><td>Independent Second-Implementation Verifier</td><td class="mono">Pure Python stdlib (Barycentric Lagrange)</td><td><span class="mono">make audit-verify</span> (STARK v4/v5/v6 + 21M cap)</td></tr>
         <tr><td>Race, Fuzzing &amp; BFT Chaos Verification</td><td class="mono">27/27 pkgs · 2.66M fuzz execs · 0 forks</td><td><span class="mono">go test -race</span> + 2v2 partition &amp; 20% loss</td></tr>
         <tr><td>Deterministic Reproducible Releases</td><td class="mono">Bit-for-bit SHA-256 + ML-DSA-87 manifest</td><td><span class="mono">-trimpath -buildvcs=false -buildid=</span></td></tr>
         <tr><td>Air-Gapped Single-File Wallet</td><td class="mono">~3.30 MB self-contained HTML + WASM</td><td>Works 100% offline with Wi-Fi off</td></tr>

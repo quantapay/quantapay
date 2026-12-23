@@ -320,7 +320,7 @@
     <div class="container">
       <div class="badge-live">
         <span class="pulse"></span>
-        <span id="live-banner">4-Validator Multi-Region + Tor BFT Testnet Live · 128-Bit STARK v4</span>
+        <span id="live-banner">4-Validator Multi-Region + Tor BFT Testnet Live · 138-Bit PQ STARK v6</span>
       </div>
       <h1><span class="grad-text">Post-Quantum, Zero-Knowledge</span><br/>Digital Cash Built for the Next Century</h1>
       <p class="hero-sub">
@@ -328,7 +328,7 @@
       </p>
       <div class="hero-pills" aria-label="Core protocol highlights">
         <span class="hero-pill">NIST Post-Quantum (ML-DSA / ML-KEM)</span>
-        <span class="hero-pill">128-bit zk-STARK (~1s WASM)</span>
+        <span class="hero-pill">138-bit PQ zk-STARK v6</span>
         <span class="hero-pill">Swaps: USDC · EURC · BTC · ETH · XMR</span>
         <span class="hero-pill">21M Hard Cap · Zero External Deps</span>
       </div>
@@ -383,9 +383,9 @@
 
         <div class="card">
           <div class="card-icon ic-emerald">ZK</div>
-          <h3>128-Bit Goldilocks zk-STARK v4</h3>
-          <p>Pure hash-based zero-knowledge proofs over the Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) with 4-to-1 FRI folding, 56 queries + 16-bit PoW (<strong>128-bit PQ soundness</strong>), <code>BlockAggAIR</code>, and depth-32 Poseidon trees (<strong>4.29B notes</strong>). Verified by an independent Python verifier.</p>
-          <span class="spec-pill">82.6 KB · 0.88s WASM · Audit</span>
+          <h3>138-Bit PQ Goldilocks zk-STARK v6</h3>
+          <p>Pure hash-based zero-knowledge proofs over the Goldilocks prime field (p = 2<sup>64</sup> &minus; 2<sup>32</sup> + 1) and quartic extension F<sub>p⁴</sub> with 4-to-1 FRI folding (&rho; = 1/16), 68 queries + 16-bit PoW (<strong>138-bit proven Johnson PQ / 146-bit classical soundness</strong>), <code>BlockAggAIR</code>, and depth-32 Poseidon trees (<strong>4.29B notes</strong>). Verified by an independent Python verifier.</p>
+          <span class="spec-pill">~146 KB · ~7.5ms Verify · Audit</span>
         </div>
 
         <div class="card">
@@ -447,14 +447,14 @@
               </tr>
               <tr>
                 <td><strong>ZK Trusted Setup</strong></td>
-                <td class="ok">None (Pure Hash Goldilocks STARK v4)</td>
+                <td class="ok">None (Pure Hash Goldilocks STARK v6)</td>
                 <td>N/A</td>
                 <td>None (Bulletproofs+)</td>
                 <td>None on Orchard (Legacy Sprout/Sapling had ceremonies)</td>
               </tr>
               <tr>
                 <td><strong>Finality &amp; Browser UX</strong></td>
-                <td class="ok">~3s BFT Finality · ~0.88s WASM · POS &amp; L1 Subs</td>
+                <td class="ok">~3s BFT Finality · ~7.5ms Verify · POS &amp; L1 Subs</td>
                 <td>~10–60 min PoW</td>
                 <td>~20 min (10 confs)</td>
                 <td>~75s–12 min PoW</td>
@@ -693,7 +693,7 @@ sudo pqpay init-validator --network testnet --moniker my-val \
 # 2. Audit node security posture &amp; live Constitution digest
 pqpay init-validator --check --rpc http://127.0.0.1:8080
 
-# 3. Independently verify 128-bit STARK v4 soundness &amp; 21M cap (pure Python + Go -race)
+# 3. Independently verify 138-bit PQ STARK v6 soundness &amp; 21M cap (pure Python + Go -race)
 git clone https://github.com/quantapay/quantapay.git &amp;&amp; cd quantapay
 make audit-verify</code></pre>
         </div>
