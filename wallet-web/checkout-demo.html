@@ -6,22 +6,32 @@
   <title>QuantaPay Web Checkout Demo — 3-Line Stripe-Style Embed</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg"/>
   <style>
-    :root { --bg:#080d1a; --card:#10192e; --border:rgba(116,242,206,0.22); --text:#eef3ff; --muted:#9bb0de; --accent:#74f2ce; }
+    :root {
+      --bg:#080d1a; --card:#10192e; --border:rgba(116,242,206,0.22); --text:#eef3ff; --muted:#9bb0de; --accent:#74f2ce;
+      --mono:"Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans:"Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --type-3xs:0.8125rem; --type-2xs:0.875rem; --type-xs:0.9375rem; --type-sm:1rem; --type-md:1.0625rem;
+      --type-lg:1.375rem; --type-xl:2rem; --type-2xl:2.5rem; --type-3xl:3rem;
+      --lh-1:1; --lh-2:1.15; --lh-3:1.35; --lh-4:1.5; --lh-5:1.62; --lh-6:1.75;
+      --measure-1:44ex; --measure-2:60ex; --measure-3:64ex; --measure-4:68ex; --measure-5:72ex; --measure-6:88ex;
+      --ls-neg-3:-0.03em; --ls-neg-2:-0.02em; --ls-neg-1:-0.01em; --ls-1:0.025em; --ls-2:0.1em;
+    }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:radial-gradient(circle at top,#142244 0%,var(--bg) 62%); color:var(--text); min-height:100vh; padding:28px 16px 64px; }
+    body { margin:0; font-family:var(--sans); font-size:var(--type-sm); line-height:var(--lh-4); background:radial-gradient(circle at top,#142244 0%,var(--bg) 62%); color:var(--text); min-height:100vh; padding:28px 16px 64px; }
     .wrap { max-width:860px; margin:0 auto; }
     .top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:24px; }
     .badge { display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; background:rgba(116,242,206,0.14); color:var(--accent); border:1px solid var(--border); }
     .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:16px; margin:20px 0; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px; display:flex; flex-direction:column; gap:10px; }
-    .price { font-size:24px; font-weight:800; color:var(--accent); }
-    .muted { color:var(--muted); font-size:13px; line-height:1.5; }
-    .btn { padding:11px 14px; border-radius:10px; border:none; font-weight:700; font-size:14px; cursor:pointer; background:linear-gradient(135deg,#4f7cff,#00d4aa); color:#04111d; }
+    .price { font-size:24px; font-weight:800; color:var(--accent); font-variant-numeric:tabular-nums; }
+    .muted { color:var(--muted); font-size:13px; line-height:var(--lh-4); }
+    .btn { padding:11px 14px; border-radius:10px; border:none; font-weight:700; font-size:14px; line-height:var(--lh-1); cursor:pointer; background:linear-gradient(135deg,#4f7cff,#00d4aa); color:#04111d; }
     .btn:hover { filter:brightness(1.08); }
     input { width:100%; background:#070c18; border:1px solid rgba(108,142,255,0.35); border-radius:9px; color:var(--text); padding:9px 12px; font-size:13px; }
-    pre { background:#060a14; border:1px solid rgba(255,255,255,0.09); border-radius:12px; padding:14px; overflow-x:auto; font-size:12px; color:#c8e1ff; line-height:1.55; }
+    pre { background:#060a14; border:1px solid rgba(255,255,255,0.09); border-radius:12px; padding:14px; overflow-x:auto; font-family:var(--mono); font-size:12px; color:#c8e1ff; line-height:var(--lh-4); font-variant-numeric:tabular-nums; }
     .receipt { margin-top:16px; padding:14px; border-radius:12px; background:rgba(74,222,128,0.12); border:1px solid rgba(74,222,128,0.4); display:none; }
     a { color:var(--accent); text-decoration:none; }
+    p a, .muted a { text-decoration:underline; text-underline-offset:0.18em; text-decoration-thickness:1px; }
   </style>
 </head>
 <body>

@@ -9,12 +9,20 @@
       --bg: #0b0f17; --card: #131a26; --border: #233044;
       --fg: #e6edf7; --muted: #8b9bb4; --accent: #38bdf8;
       --green: #34d399; --amber: #fbbf24; --red: #f87171;
+      --mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: "Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --type-3xs: 0.8125rem; --type-2xs: 0.875rem; --type-xs: 0.9375rem; --type-sm: 1rem; --type-md: 1.0625rem;
+      --type-lg: 1.375rem; --type-xl: 2rem; --type-2xl: 2.5rem; --type-3xl: 3rem;
+      --lh-1: 1; --lh-2: 1.15; --lh-3: 1.35; --lh-4: 1.5; --lh-5: 1.62; --lh-6: 1.75;
+      --measure-1: 44ex; --measure-2: 60ex; --measure-3: 64ex; --measure-4: 68ex; --measure-5: 72ex; --measure-6: 88ex;
+      --ls-neg-3: -0.03em; --ls-neg-2: -0.02em; --ls-neg-1: -0.01em; --ls-1: 0.025em; --ls-2: 0.1em;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+    body { margin: 0; font-family: var(--sans); font-size: var(--type-sm); background: var(--bg); color: var(--fg); line-height: var(--lh-4); }
+    p a, .sub a { text-decoration: underline; text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
     .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 16px 48px; }
     header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 20px; }
-    h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 8px; }
+    h1 { margin: 0; font-size: 20px; line-height: var(--lh-2); letter-spacing: var(--ls-neg-2); display: flex; align-items: center; gap: 8px; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); display: inline-block; }
     .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.1); }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 18px; }
@@ -23,28 +31,28 @@
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
     .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
     .card-head h2 { margin: 0; }
-    .badge { font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.08); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; max-width: 100%; }
+    .badge { font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--accent); background: rgba(56,189,248,0.08); font-family: var(--mono); white-space: nowrap; max-width: 100%; }
     @media (max-width: 600px) {
       .badge { white-space: normal; font-size: 11px; }
     }
     .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px; }
-    .val { font-size: clamp(16px, 1.55vw, 19px); font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .val { font-size: clamp(16px, 1.55vw, 19px); font-weight: 600; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
     .sub-trunc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    h2 { margin: 0 0 10px; font-size: 15px; color: var(--fg); }
+    h2 { margin: 0 0 10px; font-size: 15px; line-height: var(--lh-3); letter-spacing: var(--ls-neg-1); color: var(--fg); }
     input, select, button { font: inherit; font-size: 13px; border-radius: 6px; padding: 8px 10px; border: 1px solid var(--border); background: #0d1420; color: var(--fg); }
     input, select { width: 100%; margin-bottom: 8px; }
-    button { background: var(--accent); color: #05111c; font-weight: 600; border: none; cursor: pointer; }
+    button { background: var(--accent); color: #05111c; font-weight: 600; line-height: var(--lh-1); border: none; cursor: pointer; }
     button.sec { background: transparent; color: var(--accent); border: 1px solid var(--border); }
     button.danger { background: rgba(248,113,113,0.15); color: var(--red); border: 1px solid rgba(248,113,113,0.35); }
     button:hover { opacity: 0.9; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .table-scroll { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
     th { color: var(--muted); font-family: inherit; font-size: 12px; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
-    .out { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: #0a0f18; border: 1px solid var(--border); font-size: 12px; font-family: ui-monospace, monospace; white-space: pre-wrap; display: none; }
+    .mono { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; word-break: break-all; }
+    .out { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: #0a0f18; border: 1px solid var(--border); font-size: 12px; font-family: var(--mono); line-height: var(--lh-4); white-space: pre-wrap; display: none; }
     .ok { color: var(--green); } .err { color: var(--red); }
   </style>
 </head>

@@ -11,16 +11,43 @@
       --bg: #070b14; --card: #0e1627; --border: #1e2d45;
       --fg: #e8eef7; --muted: #93a6c2; --cyan: #38bdf8;
       --emerald: #34d399; --amber: #fbbf24;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: "Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --type-3xs: 0.8125rem;
+      --type-2xs: 0.875rem;
+      --type-xs: 0.9375rem;
+      --type-sm: 1rem;
+      --type-md: 1.0625rem;
+      --type-lg: 1.375rem;
+      --type-xl: 2rem;
+      --type-2xl: 2.5rem;
+      --type-3xl: 3rem;
+      --lh-1: 1;
+      --lh-2: 1.15;
+      --lh-3: 1.35;
+      --lh-4: 1.5;
+      --lh-5: 1.62;
+      --lh-6: 1.75;
+      --measure-1: 44ex;
+      --measure-2: 60ex;
+      --measure-3: 64ex;
+      --measure-4: 68ex;
+      --measure-5: 72ex;
+      --measure-6: 88ex;
+      --ls-neg-3: -0.03em;
+      --ls-neg-2: -0.02em;
+      --ls-neg-1: -0.01em;
+      --ls-1: 0.025em;
+      --ls-2: 0.1em;
     }
     * { box-sizing: border-box; }
     body {
-      margin: 0; font-family: var(--sans); background: var(--bg); color: var(--fg);
-      line-height: 1.72; -webkit-font-smoothing: antialiased;
+      margin: 0; font-family: var(--sans); font-size: var(--type-sm); background: var(--bg); color: var(--fg);
+      line-height: var(--lh-5);
     }
     a { color: var(--cyan); text-decoration: none; }
     a:hover { text-decoration: underline; }
+    article a, p a, li a, .callout a, .abstract a, .note a { text-decoration: underline; text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
     nav {
       position: sticky; top: 0; z-index: 40;
       background: rgba(7,11,20,0.88); backdrop-filter: blur(12px);
@@ -53,32 +80,32 @@
       font-family: var(--mono); font-size: 12px; color: var(--emerald);
       margin-bottom: 10px;
     }
-    h1 { margin: 0 0 12px; font-size: clamp(28px, 4vw, 40px); line-height: 1.15; letter-spacing: -0.03em; }
+    h1 { margin: 0 0 12px; font-size: clamp(28px, 4vw, 40px); line-height: var(--lh-2); letter-spacing: var(--ls-neg-2); }
     .abstract {
       background: var(--card); border: 1px solid var(--border); border-left: 3px solid var(--cyan);
-      border-radius: 10px; padding: 18px 20px; margin: 22px 0 34px; font-size: 15px; color: #d3deee;
+      border-radius: 10px; padding: 18px 20px; margin: 22px 0 34px; font-size: var(--type-sm); line-height: var(--lh-5); color: #d3deee;
     }
     h2 {
       margin: 42px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
-      font-size: 22px; letter-spacing: -0.02em;
+      font-size: 22px; line-height: var(--lh-2); letter-spacing: var(--ls-neg-2);
     }
-    h3 { margin: 22px 0 8px; font-size: 16.5px; color: var(--cyan); }
-    p { margin: 0 0 14px; color: #cfd9e8; font-size: 15.5px; }
-    ul, ol { margin: 0 0 16px; padding-left: 22px; color: #cfd9e8; font-size: 15px; }
-    li { margin-bottom: 6px; }
+    h3 { margin: 22px 0 8px; font-size: 16.5px; line-height: var(--lh-3); letter-spacing: var(--ls-neg-1); color: var(--cyan); }
+    p { margin: 0 0 1.15em; color: #cfd9e8; font-size: var(--type-sm); line-height: var(--lh-5); max-width: var(--measure-5); }
+    ul, ol { margin: 0 0 1.15em; padding-left: 22px; color: #cfd9e8; font-size: var(--type-sm); line-height: var(--lh-5); max-width: var(--measure-5); }
+    li { margin-bottom: 0.45em; }
     .eq {
       background: #050811; border: 1px solid var(--border); border-radius: 9px;
       padding: 13px 16px; margin: 14px 0 18px;
-      font-family: var(--mono); font-size: 13px; color: #e2e8f0; overflow-x: auto;
+      font-family: var(--mono); font-size: 13px; line-height: var(--lh-4); font-variant-numeric: tabular-nums; color: #e2e8f0; overflow-x: auto;
     }
     table {
       width: 100%; border-collapse: collapse; margin: 16px 0 22px;
-      font-size: 13.5px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+      font-size: 13.5px; font-variant-numeric: tabular-nums; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
     }
     th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
     th { background: rgba(7,11,20,0.6); color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; }
     tr:last-child td { border-bottom: none; }
-    .mono { font-family: var(--mono); font-size: 12.5px; }
+    .mono { font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; }
     .callout {
       background: rgba(52,211,153,0.07); border: 1px solid rgba(52,211,153,0.25);
       border-radius: 9px; padding: 14px 16px; margin: 16px 0; font-size: 14px; color: #c7f2e0;

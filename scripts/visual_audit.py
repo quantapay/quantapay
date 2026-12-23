@@ -334,6 +334,32 @@ JS_AUDIT_EXPR = r"""
     }
   }
 
+  // USWDS typography guardrails
+  const bodyCS = getComputedStyle(document.body);
+  if (bodyCS.webkitFontSmoothing === 'antialiased') {
+    issues.push({
+      rule: 'USWDS_FONT_SMOOTHING',
+      selector: 'body',
+      text: `webkitFontSmoothing=${bodyCS.webkitFontSmoothing}`,
+    });
+  }
+  const bodyFS = parseFloat(bodyCS.fontSize) || 0;
+  if (bodyFS < 15.5) {
+    issues.push({
+      rule: 'USWDS_BODY_SIZE',
+      selector: 'body',
+      text: `fontSize=${bodyFS}px < 15.5px`,
+    });
+  }
+  const bodyLH = parseFloat(bodyCS.lineHeight) || 0;
+  if (bodyFS > 0 && bodyLH > 0 && (bodyLH / bodyFS) < 1.45) {
+    issues.push({
+      rule: 'USWDS_BODY_LINE_HEIGHT',
+      selector: 'body',
+      text: `lineHeight/fontSize=${(bodyLH / bodyFS).toFixed(2)} < 1.45`,
+    });
+  }
+
   // Deduplicate identical selector+rule hits
   const seen = new Set();
   return issues.filter(it => {
