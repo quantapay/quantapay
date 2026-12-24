@@ -188,7 +188,7 @@ JS_AUDIT_EXPR = r"""
           text: `right=${Math.round(r.right)} > vw=${vw} :: ${preview(el)}`,
         });
       }
-      if (tag !== 'svg' && el.scrollWidth > el.clientWidth + 3 && el.clientWidth > 20) {
+      if (tag !== 'svg' && !(el instanceof SVGElement) && el.scrollWidth > el.clientWidth + 3 && el.clientWidth > 20) {
         issues.push({
           rule: 'ELEMENT_OVERFLOW',
           selector: desc(el),
