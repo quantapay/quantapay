@@ -238,7 +238,10 @@ func VerifyBlockAggProof(b *ZKBlock) error {
 // VerifyBlockAggProofStrict verifies a block's WitnessRoot and BlockAggProof, additionally
 // requiring the Johnson-hardened STARK v6 ("STK\x06") format when strict is true (Mainnet).
 func VerifyBlockAggProofStrict(b *ZKBlock, strict bool) error {
-	if b == nil || len(b.Txs) == 0 {
+	if b == nil {
+		return errors.New("nil ZKBlock")
+	}
+	if len(b.Txs) == 0 {
 		if !b.WitnessRoot.IsZero() || len(b.BlockAggProof) > 0 {
 			return errors.New("empty block must not carry WitnessRoot or BlockAggProof")
 		}

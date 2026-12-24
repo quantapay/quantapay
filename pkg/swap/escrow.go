@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/bits"
 	"strings"
 
 	"pqpay/pkg/contracts"
@@ -320,10 +321,22 @@ func (r *Registry) applyEscrowLock(
 
 	recAddr, _ := zkpool.ParseZKAddress(strings.TrimSpace(req.RecipientAddress))
 	refAddr, _ := zkpool.ParseZKAddress(strings.TrimSpace(req.RefundAddress))
-	refundHeight := height + req.RefundBlocks
+	if req.RefundBlocks > MaxRefundBlocks {
+		return nil, nil, fmt.Errorf("refund_blocks %d exceeds maximum %d", req.RefundBlocks, MaxRefundBlocks)
+	}
+	refundHeight, carry := bits.Add64(height, req.RefundBlocks, 0)
+	if carry != 0 {
+		return nil, nil, errors.New("refund_height overflow")
+	}
 	var punishHeight uint64
 	if mode == "XMR_ED25519" {
-		punishHeight = refundHeight + punishBlocks
+		if punishBlocks > MaxPunishBlocks {
+			return nil, nil, fmt.Errorf("punish_blocks %d exceeds maximum %d", punishBlocks, MaxPunishBlocks)
+		}
+		punishHeight, carry = bits.Add64(refundHeight, punishBlocks, 0)
+		if carry != 0 {
+			return nil, nil, errors.New("punish_height overflow")
+		}
 	}
 	s := &Swap{
 		ID:                     swapID,

@@ -38,19 +38,23 @@ const (
 
 // DiskState holds the full persisted node checkpoint snapshot.
 type DiskState struct {
-	Pool          *zkpool.PoolSnapshot     `json:"pool"`
-	Runtime       *pqruntime.RuntimeBundle `json:"runtime"`
-	Vaults        *vault.Snapshot          `json:"vaults,omitempty"`
-	Staking       *staking.Snapshot        `json:"staking,omitempty"`
-	Swaps         *swap.Snapshot           `json:"swaps,omitempty"`
-	Directory     *directory.Snapshot      `json:"directory,omitempty"`
-	Oracle        *oracle.Snapshot         `json:"oracle,omitempty"`
-	Subscriptions *subscription.Snapshot   `json:"subscriptions,omitempty"`
+	CheckpointGen   uint64                   `json:"checkpoint_gen,omitempty"`
+	PreTipAuxJSON   []byte                   `json:"pre_tip_aux_json,omitempty"`
+	PreTipAuxHeight uint64                   `json:"pre_tip_aux_height,omitempty"`
+	Pool            *zkpool.PoolSnapshot     `json:"pool"`
+	Runtime         *pqruntime.RuntimeBundle `json:"runtime"`
+	Vaults          *vault.Snapshot          `json:"vaults,omitempty"`
+	Staking         *staking.Snapshot        `json:"staking,omitempty"`
+	Swaps           *swap.Snapshot           `json:"swaps,omitempty"`
+	Directory       *directory.Snapshot      `json:"directory,omitempty"`
+	Oracle          *oracle.Snapshot         `json:"oracle,omitempty"`
+	Subscriptions   *subscription.Snapshot   `json:"subscriptions,omitempty"`
 }
 
 // MetaState holds compact non-pool operational metadata persisted via O(1) WAL records
 // so RPC mutations (staking, vaults, swaps, directory, oracle, subscriptions, runtime) never rewrite the full shielded output tree.
 type MetaState struct {
+	CheckpointGen uint64
 	Height        uint64
 	Runtime       *pqruntime.RuntimeBundle
 	Vaults        *vault.Snapshot
@@ -79,6 +83,7 @@ type Store struct {
 	walBytes        int64
 	walEntries      uint64
 	checkpointBytes int64
+	checkpointGen   uint64
 }
 
 // Open initializes (or opens) dataDir with restricted permissions (0700).

@@ -322,6 +322,21 @@ func Start(cfg Config) (*Daemon, error) {
 	}
 	stakeReg := staking.Restore(stakePol, bft.roster, stakeSnap)
 
+	var restoredPreTipAux *poolAuxSnapshot
+	var restoredPreTipAuxHeight uint64
+	var baseCheckpointGen uint64
+	if diskState != nil {
+		baseCheckpointGen = diskState.CheckpointGen
+		if len(diskState.PreTipAuxJSON) > 0 && diskState.PreTipAuxHeight == pool.Height() {
+			var pre poolAuxSnapshot
+			if err := json.Unmarshal(diskState.PreTipAuxJSON, &pre); err == nil {
+				pre.PreTipAux = true
+				restoredPreTipAux = &pre
+				restoredPreTipAuxHeight = diskState.PreTipAuxHeight
+			}
+		}
+	}
+
 	// Replay any trailing WAL blocks and metadata deltas in exact chronological order.
 	if loaded != nil && len(loaded.WAL) > 0 {
 		replayedBlocks, replayedMeta := 0, 0
@@ -335,6 +350,19 @@ func Start(cfg Config) (*Daemon, error) {
 				if err := pool.ApplyWALBlock(b); err != nil {
 					return nil, fmt.Errorf("replay wal block #%d: %w", b.Height, err)
 				}
+				// Capture pre-tip auxiliary state BEFORE applying block b's post-commit aux mutations
+				// so restarted nodes can serve snapshots whose AuxStateJSON matches tip.AppStateRoot.
+				restoredPreTipAux = &poolAuxSnapshot{
+					PreTipAux:     true,
+					Runtime:       host.ActiveRuntime(),
+					Vaults:        vaultReg.Snapshot(),
+					Staking:       stakeReg.Snapshot(),
+					Swaps:         swapReg.Snapshot(),
+					Directory:     dirReg.Snapshot(),
+					Oracle:        oracleEng.Snapshot(),
+					Subscriptions: subReg.Snapshot(),
+				}
+				restoredPreTipAuxHeight = b.Height
 				if act, gerr := gov.OnBlockFinalized(b.Height); gerr == nil && act != nil {
 					pool.SetPolicy(act.Policy)
 				}
@@ -371,7 +399,7 @@ func Start(cfg Config) (*Daemon, error) {
 				if m == nil {
 					continue
 				}
-				if m.Height > 0 && m.Height < pool.Height() {
+				if (baseCheckpointGen > 0 && m.CheckpointGen < baseCheckpointGen) || (m.Height > 0 && m.Height < pool.Height()) {
 					continue
 				}
 				if m.Runtime != nil {
@@ -526,7 +554,9 @@ func Start(cfg Config) (*Daemon, error) {
 		subscriptions:        subReg,
 		hasCheckpoint:        diskState != nil,
 		lastCheckpointHeight: baseCheckpointHeight,
-		faucet:         faucet,
+		preTipAux:            restoredPreTipAux,
+		preTipAuxHeight:      restoredPreTipAuxHeight,
+		faucet:               faucet,
 		rpcLimiter:     newRPCRateLimiter(cfg.RPCRateLimitPerSec, cfg.RPCRateLimitBurst, cfg.RPCRateLimitLoopback),
 		events:         newEventHub(),
 		feeMarket:      newFeeMarketState(oracleEng.AutoBaseFeeAtomic(host.ActiveRuntime().MinTxFee), cfg.MaxBlockTxs),
@@ -677,7 +707,16 @@ func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, pen
 	if tx.Fee < d.EffectiveMinFee() {
 		return false, 0, "fee below active dynamic MinTxFee"
 	}
+	id := pqcrypto.Hash(tx.SigHash())
 	d.mu.Lock()
+	if _, exists := d.mempool[id]; exists {
+		d.mu.Unlock()
+		return false, 0, "duplicate transaction"
+	}
+	if _, recent := d.recentTxs[id]; recent {
+		d.mu.Unlock()
+		return false, 0, "duplicate transaction"
+	}
 	if len(d.mempool) >= maxMempoolTxs {
 		// Reject upfront only if mempool is full AND this tx cannot outbid the lowest-fee tx.
 		canOutbid := false
@@ -717,7 +756,6 @@ func (d *Daemon) validateAndAdmitZKTx(tx *zkpool.ZKTransaction) (admit bool, pen
 		}
 		return false, p2p.StrikeInvalidSTARK, err.Error()
 	}
-	id := pqcrypto.Hash(tx.SigHash())
 	d.mu.Lock()
 	admitted := d.insertMempoolWithPriorityLocked(id, tx)
 	d.mu.Unlock()
@@ -786,6 +824,16 @@ func (d *Daemon) pruneMempool(b *zkpool.ZKBlock) {
 	}
 }
 
+func (d *Daemon) attachPreTipAuxLocked(st *storage.DiskState) {
+	if st == nil || st.Pool == nil || d.preTipAux == nil || d.preTipAuxHeight != st.Pool.Height {
+		return
+	}
+	if raw, err := json.Marshal(d.preTipAux); err == nil {
+		st.PreTipAuxJSON = raw
+		st.PreTipAuxHeight = d.preTipAuxHeight
+	}
+}
+
 func (d *Daemon) saveCheckpointLocked() {
 	d.persistMu.Lock()
 	defer d.persistMu.Unlock()
@@ -799,6 +847,7 @@ func (d *Daemon) saveCheckpointLocked() {
 		Oracle:        d.oracle.Snapshot(),
 		Subscriptions: d.subscriptions.Snapshot(),
 	}
+	d.attachPreTipAuxLocked(st)
 	if err := d.store.SaveCheckpoint(st); err != nil {
 		log.Printf("[pqpayd] WARN: failed to save binary checkpoint: %v", err)
 		return
@@ -823,6 +872,7 @@ func (d *Daemon) persistLocked() {
 			Oracle:        d.oracle.Snapshot(),
 			Subscriptions: d.subscriptions.Snapshot(),
 		}
+		d.attachPreTipAuxLocked(st)
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to write initial checkpoint: %v", err)
 			return
@@ -869,6 +919,7 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 			Oracle:        d.oracle.Snapshot(),
 			Subscriptions: d.subscriptions.Snapshot(),
 		}
+		d.attachPreTipAuxLocked(st)
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to compact binary checkpoint at #%d: %v", b.Height, err)
 			return
@@ -1186,6 +1237,12 @@ func (d *Daemon) buildFullPoolSnapshot() *zkpool.PoolSnapshot {
 			Oracle:        d.oracle.Snapshot(),
 			Subscriptions: d.subscriptions.Snapshot(),
 		}
+		if d.pool.StrictChainID() && snap.Height > 0 && len(snap.RecentBlocks) > 0 {
+			tip := snap.RecentBlocks[len(snap.RecentBlocks)-1]
+			if tip != nil && !tip.AppStateRoot.IsZero() && computeAppStateRootFromAux(&aux) != tip.AppStateRoot {
+				return nil
+			}
+		}
 	}
 	if raw, err := json.Marshal(&aux); err == nil {
 		snap.AuxStateJSON = raw
@@ -1487,10 +1544,16 @@ func (d *Daemon) SubmitRawZKTransaction(tx *zkpool.ZKTransaction) error {
 	if tx.Fee < minFee {
 		return fmt.Errorf("fee %d below active minimum %d", tx.Fee, minFee)
 	}
+	id := pqcrypto.Hash(tx.SigHash())
+	d.mu.Lock()
+	if _, exists := d.mempool[id]; exists {
+		d.mu.Unlock()
+		return nil
+	}
+	d.mu.Unlock()
 	if err := d.pool.VerifyZKTransaction(tx); err != nil {
 		return fmt.Errorf("zk-STARK verification failed: %w", err)
 	}
-	id := pqcrypto.Hash(tx.SigHash())
 	d.mu.Lock()
 	admitted := d.insertMempoolWithPriorityLocked(id, tx)
 	d.mu.Unlock()

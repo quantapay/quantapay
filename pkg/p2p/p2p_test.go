@@ -384,7 +384,7 @@ func TestP2PAuditHardeningPreAuthGzipVotesAndCompactBounds(t *testing.T) {
 	nA.handleCompactBlock(nC.PeerID(), cbDup, false)
 	digest := cbHdr.HeaderDigestWithTxHashes(cbDup.TxHashes)
 	nA.compact.mu.Lock()
-	origin := nA.compact.pending[digest].from
+	origin := nA.compact.pending[pendingCompactKey{digest: digest, isProposal: false}].from
 	nA.compact.mu.Unlock()
 	if origin != nB.PeerID() {
 		t.Fatalf("expected first compact block announcer %s to remain pending origin, got %s", nB.PeerID().Short(), origin.Short())

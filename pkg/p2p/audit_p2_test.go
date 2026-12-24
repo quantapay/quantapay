@@ -86,7 +86,7 @@ func TestCompactBlockFallbackQueriesSecondPeer(t *testing.T) {
 
 	n.handleCompactBlock(peerA, cb, true)
 	n.compact.mu.Lock()
-	pc := n.compact.pending[digest]
+	pc := n.compact.pending[pendingCompactKey{digest: digest, isProposal: true}]
 	if pc == nil {
 		n.compact.mu.Unlock()
 		t.Fatal("expected pending compact block entry")

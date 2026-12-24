@@ -50,7 +50,9 @@ const (
 	CtxSubCancel = "pqpay.sub.cancel.v1"
 
 	MinPeriodBlocks          uint64 = 1
-	DefaultGracePeriodBlocks uint64 = 1440 // Graceful dunning window before PAUSED (zero debt, zero liquidation)
+	MaxPeriodBlocks          uint64 = 105_120_000 // ~10 years at 3s blocks
+	MaxGracePeriodBlocks     uint64 = 10_512_000  // ~1 year at 3s blocks
+	DefaultGracePeriodBlocks uint64 = 1440        // Graceful dunning window before PAUSED (zero debt, zero liquidation)
 	MaxSubscriptions                = 10_000
 	MaxPlanNameLen                  = 64
 	MaxMerchantLabelLen             = 48
@@ -295,6 +297,12 @@ func validateCreateFields(req *CreateRequest) error {
 	req.SettlementAsset = normalizeSettlementAsset(req.SettlementAsset)
 	if req.PeriodBlocks < MinPeriodBlocks {
 		return fmt.Errorf("period_blocks must be >= %d", MinPeriodBlocks)
+	}
+	if req.PeriodBlocks > MaxPeriodBlocks {
+		return fmt.Errorf("period_blocks %d exceeds maximum %d", req.PeriodBlocks, MaxPeriodBlocks)
+	}
+	if req.GracePeriodBlocks > MaxGracePeriodBlocks {
+		return fmt.Errorf("grace_period_blocks %d exceeds maximum %d", req.GracePeriodBlocks, MaxGracePeriodBlocks)
 	}
 	switch req.Denom {
 	case DenomUSD:
@@ -816,7 +824,11 @@ func (r *Registry) Pull(req *PullRequest, height, twapMicroUSD uint64, oracleSta
 	rec.TotalPulledAtomic += due
 	rec.PullCount++
 	rec.LastPullHeight = height
-	rec.NextPullHeight = height + rec.PeriodBlocks
+	nextPull, carry := bits.Add64(height, rec.PeriodBlocks, 0)
+	if carry != 0 {
+		nextPull = ^uint64(0)
+	}
+	rec.NextPullHeight = nextPull
 
 	formatted := monetary.FormatQTP(due)
 	if rec.Denom == DenomQUSD {

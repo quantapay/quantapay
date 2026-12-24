@@ -58,17 +58,22 @@ type pendingCompact struct {
 	lastReqAt    time.Time
 }
 
+type pendingCompactKey struct {
+	digest     pqcrypto.Hash
+	isProposal bool
+}
+
 type compactBlockState struct {
 	mu          sync.Mutex
 	recentFull  map[pqcrypto.Hash]*zkpool.ZKBlock
 	recentOrder []pqcrypto.Hash
-	pending     map[pqcrypto.Hash]*pendingCompact
+	pending     map[pendingCompactKey]*pendingCompact
 }
 
 func newCompactBlockState() *compactBlockState {
 	return &compactBlockState{
 		recentFull: make(map[pqcrypto.Hash]*zkpool.ZKBlock),
-		pending:    make(map[pqcrypto.Hash]*pendingCompact),
+		pending:    make(map[pendingCompactKey]*pendingCompact),
 	}
 }
 
@@ -181,7 +186,8 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 			delete(n.compact.pending, k)
 		}
 	}
-	if existing, exists := n.compact.pending[digest]; exists {
+	key := pendingCompactKey{digest: digest, isProposal: isProposal}
+	if existing, exists := n.compact.pending[key]; exists {
 		if existing.queriedPeers == nil {
 			existing.queriedPeers = map[pqcrypto.Hash]struct{}{existing.from: {}}
 		}
@@ -211,6 +217,34 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 		n.compact.mu.Unlock()
 		return
 	}
+	// If a finalized compact block arrives while its matching proposal is still pending,
+	// reuse any already-fetched transaction slots so reconstruction finishes immediately.
+	if !isProposal {
+		if propPending, hasProp := n.compact.pending[pendingCompactKey{digest: digest, isProposal: true}]; hasProp {
+			reused := false
+			for i := range txs {
+				if txs[i] == nil && i < len(propPending.txs) && propPending.txs[i] != nil && pqcrypto.Hash(propPending.txs[i].SigHash()) == cb.TxHashes[i] {
+					txs[i] = propPending.txs[i]
+					reused = true
+				}
+			}
+			if reused {
+				missing = missing[:0]
+				for i, tx := range txs {
+					if tx == nil {
+						missing = append(missing, uint32(i))
+					}
+				}
+				if len(missing) == 0 {
+					n.compact.mu.Unlock()
+					full := *cb.HeaderOnly
+					full.Txs = txs
+					n.deliverReconstructedBlock(from, &full, false)
+					return
+				}
+			}
+		}
+	}
 	perPeer := 0
 	for _, p := range n.compact.pending {
 		if p.from == from {
@@ -222,7 +256,7 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 		return
 	}
 	if len(n.compact.pending) >= maxPendingCompactBlocks {
-		var oldestKey pqcrypto.Hash
+		var oldestKey pendingCompactKey
 		var oldestAt time.Time
 		for k, p := range n.compact.pending {
 			if oldestAt.IsZero() || p.createdAt.Before(oldestAt) {
@@ -232,7 +266,7 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 		}
 		delete(n.compact.pending, oldestKey)
 	}
-	n.compact.pending[digest] = &pendingCompact{
+	n.compact.pending[key] = &pendingCompact{
 		header:       cb.HeaderOnly,
 		txHashes:     cb.TxHashes,
 		txs:          txs,
@@ -303,8 +337,9 @@ func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp)
 		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKBlockTxResp", false)
 		return
 	}
+	respKey := pendingCompactKey{digest: resp.BlockDigest, isProposal: resp.IsProposal}
 	n.compact.mu.Lock()
-	pc, ok := n.compact.pending[resp.BlockDigest]
+	pc, ok := n.compact.pending[respKey]
 	if !ok {
 		n.compact.mu.Unlock()
 		return
@@ -346,7 +381,7 @@ func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp)
 	full := *pc.header
 	full.Txs = pc.txs
 	isProposal := pc.isProposal
-	delete(n.compact.pending, resp.BlockDigest)
+	delete(n.compact.pending, respKey)
 	n.compact.mu.Unlock()
 
 	if err := validateZKBlockWire(&full); err != nil {

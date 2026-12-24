@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ const (
 	StatusRecoveryPending = "RECOVERY_PENDING"
 
 	MinDelayBlocks  uint64 = 2
+	MaxDelayBlocks  uint64 = 105_120_000 // ~10 years at 3s blocks
 	MaxVaults              = 1024
 	MaxLabelLen            = 64
 	MaxGuardianList        = 7
@@ -286,6 +288,9 @@ func (r *Registry) CreateVault(req *CreateVaultRequest, currentHeight uint64) (*
 	if req.DelayBlocks < MinDelayBlocks {
 		return nil, fmt.Errorf("delay_blocks must be >= %d", MinDelayBlocks)
 	}
+	if req.DelayBlocks > MaxDelayBlocks {
+		return nil, fmt.Errorf("delay_blocks %d exceeds maximum %d", req.DelayBlocks, MaxDelayBlocks)
+	}
 	if req.OwnerSig == nil || req.OwnerSig.Alg != pqcrypto.SigAlgMLDSA87 {
 		return nil, errors.New("valid ML-DSA-87 owner_sig required")
 	}
@@ -309,7 +314,11 @@ func (r *Registry) CreateVault(req *CreateVaultRequest, currentHeight uint64) (*
 		}
 	}
 
-	prog, err := contracts.NewSocialRecoveryPredicate(ownerPKHash, uint64(req.GuardianThreshold), sorted, currentHeight+req.DelayBlocks)
+	unlockHeight, carry := bits.Add64(currentHeight, req.DelayBlocks, 0)
+	if carry != 0 {
+		return nil, errors.New("vault unlock height overflow")
+	}
+	prog, err := contracts.NewSocialRecoveryPredicate(ownerPKHash, uint64(req.GuardianThreshold), sorted, unlockHeight)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +415,11 @@ func (r *Registry) ApproveRecovery(req *ApproveRecoveryRequest, currentHeight ui
 	detail := fmt.Sprintf("guardian %s approved (%d/%d)", guardianPKHash.Short(), len(v.PendingRecovery.Approvals), v.GuardianThreshold)
 	if len(v.PendingRecovery.Approvals) >= v.GuardianThreshold && v.Status != StatusRecoveryPending {
 		v.Status = StatusRecoveryPending
-		v.PendingRecovery.ExecuteAfterHeight = currentHeight + v.DelayBlocks
+		unlockHeight, carry := bits.Add64(currentHeight, v.DelayBlocks, 0)
+		if carry != 0 {
+			unlockHeight = ^uint64(0)
+		}
+		v.PendingRecovery.ExecuteAfterHeight = unlockHeight
 		detail = fmt.Sprintf("quorum %d/%d reached — timelock veto window until block #%d",
 			len(v.PendingRecovery.Approvals), v.GuardianThreshold, v.PendingRecovery.ExecuteAfterHeight)
 	}

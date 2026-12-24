@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strings"
 	"sync"
@@ -33,10 +34,12 @@ const (
 	StatusEscrowRefunded = "REFUNDED"
 	StatusEscrowPunished = "PUNISHED"
 
-	MinRefundBlocks         uint64 = 4
-	MinStrictRefundBlocks     uint64 = 28_800 // 24 hours at 3s blocks (safe against BTC tail & L2 force-inclusion delays)
-	MinDirectedTimelockGapSec uint64 = 43_200 // 12 hours directed first-locked > second-locked safety gap
-	MinPunishGap            uint64 = 4
+	MinRefundBlocks           uint64 = 4
+	MaxRefundBlocks           uint64 = 10_512_000 // ~1 year at 3s blocks
+	MinStrictRefundBlocks     uint64 = 28_800     // 24 hours at 3s blocks (safe against BTC tail & L2 force-inclusion delays)
+	MinDirectedTimelockGapSec uint64 = 43_200     // 12 hours directed first-locked > second-locked safety gap
+	MinPunishGap              uint64 = 4
+	MaxPunishBlocks           uint64 = 10_512_000 // ~1 year at 3s blocks
 	MaxSwaps                       = 2048 // Maximum simultaneous active/open swaps
 	MaxRetainedSettledSwaps        = 4096 // Maximum total map size before pruning oldest settled records
 	MinEscrowSwapAtomic     uint64 = 100_000 // 0.001 QTP anti-dust floor for L1 escrow swaps
@@ -459,6 +462,12 @@ func ValidateDirectedTimelocks(req *CreateSwapRequest, blockIntervalSec uint64, 
 	if blockIntervalSec == 0 {
 		blockIntervalSec = 3
 	}
+	if req.RefundBlocks > MaxRefundBlocks {
+		return fmt.Errorf("refund_blocks %d exceeds maximum %d", req.RefundBlocks, MaxRefundBlocks)
+	}
+	if req.PunishBlocks > MaxPunishBlocks {
+		return fmt.Errorf("punish_blocks %d exceeds maximum %d", req.PunishBlocks, MaxPunishBlocks)
+	}
 	if strict && req.RefundBlocks < MinStrictRefundBlocks {
 		return fmt.Errorf("mainnet escrow swap refund_blocks %d below strict minimum %d (20m finality safety)",
 			req.RefundBlocks, MinStrictRefundBlocks)
@@ -479,12 +488,14 @@ func ValidateDirectedTimelocks(req *CreateSwapRequest, blockIntervalSec uint64, 
 	}
 	switch role {
 	case RoleInitiatorFirst:
-		if qtpSec < req.CounterpartyTimeoutSec+MinDirectedTimelockGapSec {
+		minQtpSec, carry := bits.Add64(req.CounterpartyTimeoutSec, MinDirectedTimelockGapSec, 0)
+		if carry != 0 || qtpSec < minQtpSec {
 			return fmt.Errorf("directed timelock violation (%s): QTP timeout %ds must exceed counterparty %ds by >=%ds",
 				role, qtpSec, req.CounterpartyTimeoutSec, MinDirectedTimelockGapSec)
 		}
 	case RoleResponderSecond:
-		if req.CounterpartyTimeoutSec < qtpSec+MinDirectedTimelockGapSec {
+		minCpSec, carry := bits.Add64(qtpSec, MinDirectedTimelockGapSec, 0)
+		if carry != 0 || req.CounterpartyTimeoutSec < minCpSec {
 			return fmt.Errorf("directed timelock violation (%s): counterparty timeout %ds must exceed QTP %ds by >=%ds",
 				role, req.CounterpartyTimeoutSec, qtpSec, MinDirectedTimelockGapSec)
 		}
@@ -670,8 +681,14 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		dir = "QTP_TO_EVM"
 	}
 
+	if req.RefundBlocks > MaxRefundBlocks {
+		return nil, fmt.Errorf("refund_blocks %d exceeds maximum %d", req.RefundBlocks, MaxRefundBlocks)
+	}
 	var punishHeight uint64
-	refundHeight := currentHeight + req.RefundBlocks
+	refundHeight, carry := bits.Add64(currentHeight, req.RefundBlocks, 0)
+	if carry != 0 {
+		return nil, errors.New("refund_height overflow")
+	}
 	if mode == "XMR_ED25519" {
 		if err := pqcrypto.Ed25519ValidatePoint(req.HashLock[:]); err != nil {
 			return nil, fmt.Errorf("XMR_ED25519 requires valid 32-byte Ed25519 claim pubkey (P_A) in hash_lock: %w", err)
@@ -689,7 +706,13 @@ func (r *Registry) Create(req *CreateSwapRequest, currentHeight uint64) (*Swap, 
 		if pb < MinPunishGap {
 			return nil, fmt.Errorf("punish_blocks must be >= %d", MinPunishGap)
 		}
-		punishHeight = refundHeight + pb
+		if pb > MaxPunishBlocks {
+			return nil, fmt.Errorf("punish_blocks %d exceeds maximum %d", pb, MaxPunishBlocks)
+		}
+		punishHeight, carry = bits.Add64(refundHeight, pb, 0)
+		if carry != 0 {
+			return nil, errors.New("punish_height overflow")
+		}
 	}
 
 	digest := CreateDigest(req)

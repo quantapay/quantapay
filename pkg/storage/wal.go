@@ -82,6 +82,9 @@ func (s *Store) SaveCheckpoint(st *DiskState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.checkpointGen++
+	st.CheckpointGen = s.checkpointGen
+
 	chkPath := filepath.Join(s.dir, checkpointFileName)
 	tmpPath := chkPath + ".tmp"
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
@@ -172,6 +175,9 @@ func (s *Store) AppendMeta(m *MetaState) error {
 	if m == nil {
 		return errors.New("nil MetaState")
 	}
+	s.mu.Lock()
+	m.CheckpointGen = s.checkpointGen
+	s.mu.Unlock()
 	var payload bytes.Buffer
 	if err := gob.NewEncoder(&payload).Encode(m); err != nil {
 		return fmt.Errorf("gob encode wal meta: %w", err)
@@ -316,6 +322,9 @@ func (s *Store) LoadStateWithWAL() (*LoadedState, error) {
 	s.checkpointBytes = chkBytes
 	s.walBytes = validOffset
 	s.walEntries = uint64(len(entries))
+	if base != nil {
+		s.checkpointGen = base.CheckpointGen
+	}
 	s.mu.Unlock()
 
 	return &LoadedState{

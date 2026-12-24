@@ -1265,6 +1265,9 @@ func (d *Daemon) handleRemoteVote(v *zkpool.ZKVote) {
 	if v == nil || !d.bft.enabled() || d.snapshotApplying.Load() {
 		return
 	}
+	if v.Phase != zkpool.VotePhasePrevote && v.Phase != zkpool.VotePhaseCommit {
+		return
+	}
 	curHeight := d.pool.Height()
 	if v.Height <= curHeight || v.Height > curHeight+1 {
 		return
@@ -1463,6 +1466,12 @@ func (d *Daemon) submitEquivocationEvidence(pairs [][2]*zkpool.ZKVote) {
 }
 
 func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) (*zkpool.ZKVote, *zkpool.ZKVote) {
+	if v == nil {
+		return nil, nil
+	}
+	if v.Phase != zkpool.VotePhasePrevote && v.Phase != zkpool.VotePhaseCommit {
+		return nil, nil
+	}
 	if v.Height == d.bft.trackedHeight+1 && d.bft.weights[v.VoterID] > 0 {
 		if prevR, ok := d.bft.highestRoundByVoter[v.VoterID]; !ok || v.Round > prevR {
 			d.bft.highestRoundByVoter[v.VoterID] = v.Round
@@ -1480,17 +1489,18 @@ func (d *Daemon) recordVoteLocked(v *zkpool.ZKVote) (*zkpool.ZKVote, *zkpool.ZKV
 	d.bft.voterSightingVotes[vk] = v
 
 	rk := digestRoundKey{digest: v.BlockDigest, round: v.Round}
-	if v.Phase == zkpool.VotePhasePrevote {
+	switch v.Phase {
+	case zkpool.VotePhasePrevote:
 		if d.bft.prevotesByDigest[rk] == nil {
 			d.bft.prevotesByDigest[rk] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
 		}
 		d.bft.prevotesByDigest[rk][v.VoterID] = v
-		return nil, nil
+	case zkpool.VotePhaseCommit:
+		if d.bft.commitsByDigest[rk] == nil {
+			d.bft.commitsByDigest[rk] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
+		}
+		d.bft.commitsByDigest[rk][v.VoterID] = v
 	}
-	if d.bft.commitsByDigest[rk] == nil {
-		d.bft.commitsByDigest[rk] = make(map[pqcrypto.Hash]*zkpool.ZKVote)
-	}
-	d.bft.commitsByDigest[rk][v.VoterID] = v
 	return nil, nil
 }
 

@@ -321,6 +321,8 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 				if limit := payloadLimitFor(mt); int(n) > limit {
 					return nil, oversizedFrameError{msgType: mt, size: int(n), limit: limit}
 				}
+			} else {
+				return nil, oversizedFrameError{msgType: 0, size: int(n), limit: MaxVotePayloadBytes}
 			}
 			buf := make([]byte, n)
 			copy(buf, peek[:peekLen])
@@ -1409,6 +1411,10 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 		var v zkpool.ZKVote
 		if err := decodeEnvelopePayload(env, &v); err != nil {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKBlockVote payload", false)
+			return
+		}
+		if v.Phase != zkpool.VotePhasePrevote && v.Phase != zkpool.VotePhaseCommit {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid vote phase in MsgZKBlockVote", false)
 			return
 		}
 		if n.peekVoteSeen(v.VoteDigest()) {
