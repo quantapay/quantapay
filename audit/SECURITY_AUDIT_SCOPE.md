@@ -1,4 +1,4 @@
-# QuantaPay (`QTP`) — External Security Audit Scope & Verification Guide (`v0.23.11-testnet`)
+# QuantaPay (`QTP`) — External Security Audit Scope & Verification Guide (`v0.23.21-testnet`)
 
 This document defines the cryptographic, consensus, monetary, and operational invariants for independent third-party auditors evaluating QuantaPay prior to **Mainnet Genesis Block `#0`**.
 
@@ -58,5 +58,5 @@ go test -fuzz=FuzzParseDisclosureAndAddresses -fuzztime=30s ./pkg/zkpool
 go test -race -v ./pkg/node -run TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery
 
 # 5. Verify bit-for-bit deterministic release reproducibility
-TZ=UTC VERSION=v0.23.11-testnet make clean release
+TZ=UTC VERSION=v0.23.21-testnet make clean release
 ```
