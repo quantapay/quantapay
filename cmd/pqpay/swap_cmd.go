@@ -586,8 +586,22 @@ func runSwapMakerBot(args []string) {
 				swapNonce++
 				mode := "STANDARD_HTLC"
 				dir := "QTP_TO_" + f.CounterAsset
-				if f.CounterAsset == "XMR" && !f.XMRRefundPub.IsZero() {
+				xmrRefPub := pqcrypto.Hash{}
+				if f.CounterAsset == "XMR" {
 					mode = "XMR_ED25519"
+					// Maker MUST generate and retain its own refund key share s_B -> P_B (R8-P9-1).
+					mkShare, err := swap.GenerateXMRKeyShare()
+					if err != nil {
+						fmt.Printf("[maker-bot] WARN generate XMR refund share for fill %s: %v\n", f.ID.Short(), err)
+						continue
+					}
+					xmrRefPub, err = pqcrypto.ParseHash(mkShare.PublicSpendHex)
+					if err != nil {
+						fmt.Printf("[maker-bot] WARN parse XMR refund pub for fill %s: %v\n", f.ID.Short(), err)
+						continue
+					}
+					fmt.Printf("[maker-bot] XMR REFUND SHARE for fill %s (KEEP SECRET): s_B=%s P_B=%s v_B=%s\n",
+						f.ID.Short(), mkShare.PrivateSpendHex, mkShare.PublicSpendHex, mkShare.PrivateViewHex)
 				} else if f.CounterAsset == "ZEC" {
 					mode = "ZEC_P2SH"
 				} else if f.CounterAsset == "BTC" {
@@ -599,7 +613,7 @@ func runSwapMakerBot(args []string) {
 					RecipientAddress: f.TakerAddress,
 					QTPAmountAtomic:  f.QTPAmountAtomic,
 					HashLock:         f.HashLock,
-					XMRRefundPub:     f.XMRRefundPub,
+					XMRRefundPub:     xmrRefPub,
 					EVMChain:         f.CounterChain,
 					EVMToken:         f.CounterAsset,
 					EVMAmount:        f.CounterAmount,

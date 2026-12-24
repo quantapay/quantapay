@@ -186,12 +186,23 @@ func (w *Wallet) UnspentAssetNotes(assetID pqcrypto.Hash) []*OwnedNote {
 	return out
 }
 
-func (w *Wallet) selectNotesLocked(assetID pqcrypto.Hash, needed uint64) ([]*OwnedNote, uint64, error) {
-	unspent := w.UnspentAssetNotes(assetID)
+func (w *Wallet) reserveNotes(assetID pqcrypto.Hash, needed uint64) ([]*OwnedNote, uint64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	unspent := make([]*OwnedNote, 0, len(w.notes))
+	for _, n := range w.notes {
+		if !n.Spent && !n.IsContract() && n.AssetID == assetID {
+			unspent = append(unspent, n)
+		}
+	}
+	sort.Slice(unspent, func(i, j int) bool {
+		return unspent[i].LeafIndex < unspent[j].LeafIndex
+	})
 	selected := make([]*OwnedNote, 0, 2)
 	var sumIn uint64
 	for _, n := range unspent {
-		selected = append(selected, n)
+		cp := *n
+		selected = append(selected, &cp)
 		sumIn += n.Value
 		if sumIn >= needed {
 			break
@@ -200,14 +211,23 @@ func (w *Wallet) selectNotesLocked(assetID pqcrypto.Hash, needed uint64) ([]*Own
 	if sumIn < needed {
 		return nil, 0, fmt.Errorf("insufficient shielded balance for asset %s: have %d, need %d", assetID.Short(), sumIn, needed)
 	}
-	return selected, sumIn, nil
-}
-
-func (w *Wallet) markTentativelySpent(selected []*OwnedNote) {
-	w.mu.Lock()
+	// Atomically reserve selected notes under w.mu so concurrent calls cannot double-select (R8-P7-1).
 	for _, n := range selected {
 		if own, ok := w.notes[n.Nullifier]; ok {
 			own.Spent = true
+		}
+	}
+	return selected, sumIn, nil
+}
+
+func (w *Wallet) releaseReservedNotes(selected []*OwnedNote) {
+	if len(selected) == 0 {
+		return
+	}
+	w.mu.Lock()
+	for _, n := range selected {
+		if own, ok := w.notes[n.Nullifier]; ok {
+			own.Spent = false
 		}
 	}
 	w.mu.Unlock()
@@ -284,6 +304,12 @@ func (w *Wallet) CreateAssetNote(
 	}
 
 	var selected []*OwnedNote
+	committed := false
+	defer func() {
+		if !committed {
+			w.releaseReservedNotes(selected)
+		}
+	}()
 	outputs := make([]ledger.NoteOutput, 0, 3)
 
 	payOut, err := makeOutput(recipient, amount, memo, pqcrypto.NoteOptions{
@@ -301,7 +327,7 @@ func (w *Wallet) CreateAssetNote(
 		if needed < amount {
 			return nil, errors.New("amount + fee overflow")
 		}
-		sel, sumIn, err := w.selectNotesLocked(pqcrypto.NativeAssetID, needed)
+		sel, sumIn, err := w.reserveNotes(pqcrypto.NativeAssetID, needed)
 		if err != nil {
 			return nil, err
 		}
@@ -315,7 +341,7 @@ func (w *Wallet) CreateAssetNote(
 		}
 	} else {
 		// Select custom asset notes for amount + native PQP notes for fee.
-		selAsset, sumAsset, err := w.selectNotesLocked(assetID, amount)
+		selAsset, sumAsset, err := w.reserveNotes(assetID, amount)
 		if err != nil {
 			return nil, err
 		}
@@ -328,7 +354,7 @@ func (w *Wallet) CreateAssetNote(
 			outputs = append(outputs, chOut)
 		}
 		if fee > 0 {
-			selFee, sumFee, err := w.selectNotesLocked(pqcrypto.NativeAssetID, fee)
+			selFee, sumFee, err := w.reserveNotes(pqcrypto.NativeAssetID, fee)
 			if err != nil {
 				return nil, err
 			}
@@ -384,7 +410,7 @@ func (w *Wallet) CreateAssetNote(
 		tx.Spends[i].SpendAuth = sig
 	}
 
-	w.markTentativelySpent(selected)
+	committed = true
 	return tx, nil
 }
 
@@ -410,10 +436,16 @@ func (w *Wallet) MintConfidentialAsset(
 	if feeNeeded == 0 {
 		feeNeeded = 1
 	}
-	selFee, sumFee, err := w.selectNotesLocked(pqcrypto.NativeAssetID, feeNeeded)
+	selFee, sumFee, err := w.reserveNotes(pqcrypto.NativeAssetID, feeNeeded)
 	if err != nil {
 		return nil, pqcrypto.Hash{}, err
 	}
+	committedMint := false
+	defer func() {
+		if !committedMint {
+			w.releaseReservedNotes(selFee)
+		}
+	}()
 
 	mintOut, err := makeOutput(recipient, amount, memo, pqcrypto.NoteOptions{AssetID: assetID})
 	if err != nil {
@@ -480,7 +512,7 @@ func (w *Wallet) MintConfidentialAsset(
 		tx.Spends[i].SpendAuth = sig
 	}
 
-	w.markTentativelySpent(selFee)
+	committedMint = true
 	return tx, assetID, nil
 }
 

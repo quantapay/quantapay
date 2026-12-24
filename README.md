@@ -1,12 +1,12 @@
 # QuantaPay (QTP)
 
-**Zero-Dependency Pure-Go Post-Quantum Shielded Layer-1 (`v0.23.21-testnet`)**
+**Zero-Dependency Pure-Go Post-Quantum Shielded Layer-1 (`v0.23.22-testnet`)**
 
 [Website](https://quantapay.org) · [Live Testnet Explorer](https://explorer.quantapay.org) · [Web Wallet (Go-WASM)](https://wallet.quantapay.org) · [Validator Call & Setup](https://github.com/quantapay/quantapay/discussions/2) · [Phase 1 Postmortem](docs/POSTMORTEM_PHASE1_STARK_V6.md) · [Security Policy](SECURITY.md) · [Audit Scope](audit/SECURITY_AUDIT_SCOPE.md)
 
 QuantaPay (`QTP`) is an open-source, post-quantum, 100% shielded digital cash protocol written from scratch in pure Go 1.27 with **zero external Go module dependencies** (`go list -m all` outputs only `pqpay`).
 
-> **Public Research Testnet Notice:** QuantaPay is currently an active open research testnet (`v0.23.21-testnet`). Testnet `QTP` has **zero monetary value**, is not offered for sale, and ledger state may be reset before Mainnet. Mainnet will not launch until independent third-party cryptographic and security audits complete and validator signing power is meaningfully decentralized beyond founding nodes.
+> **Public Research Testnet Notice:** QuantaPay is currently an active open research testnet (`v0.23.22-testnet`). Testnet `QTP` has **zero monetary value**, is not offered for sale, and ledger state may be reset before Mainnet. Mainnet will not launch until independent third-party cryptographic and security audits complete and validator signing power is meaningfully decentralized beyond founding nodes.
 
 ---
 
@@ -38,13 +38,13 @@ QuantaPay (`QTP`) is an open-source, post-quantum, 100% shielded digital cash pr
 We treat pre-audit testing adversarially and publish every confirmed finding openly:
 
 - **6 Published GitHub Security Advisories** (3 Critical, 1 High, 2 Medium — including a Goldilocks mod-$p$ 256-output balance wraparound, self-signed snapshot takeover, catch-up sync QC bypass, nil-tx panic DoS, swap metadata bypass, and a fix-induced bootstrap deadlock) were reported, patched across `v0.23.7`–`v0.23.11`, and documented in our **[Phase 1 Security Postmortem](docs/POSTMORTEM_PHASE1_STARK_V6.md)** ([quantapay.org/postmortem-phase1.html](https://quantapay.org/postmortem-phase1.html)) and [GitHub Security Advisories](https://github.com/quantapay/quantapay/security/advisories).
-- **7-Round Pre-Audit Static Hardening (`v0.23.15`–`v0.23.21-testnet`)**: **97 confirmed fixes (+ 3 Info)** across consensus, P2P sync, shielded pool, staking, monetary policy, qUSD, and client-side WASM — converging to **`0 Critical / 0 High`** (zero external Go module dependencies preserved; full `-race` test suite green).
+- **8-Round Pre-Audit Static Hardening (`v0.23.15`–`v0.23.22-testnet`, incl. 100%-Full 134-File Final Audit)**: **117 confirmed fixes (+ 3 Info)** across all production files — **0 Critical** across the entire codebase, **STARK v6 + Python verifier (Pass 3)** and **ZKPool / DiskKV / Staking / Monetary / Governance / Runtime (Pass 4)** completely clean (0 findings), plus end-to-end fixes across compact blocks, sync dedup, orderbook, scanserver, CLI, wallet concurrency, and Web Wallet XMR swaps (zero external Go module dependencies preserved; full `-race` test suite green).
 - **Phase 1 Self-Funded Bug Bounty**: **Closed (2026-12-15)** with **\$3,700 USD** paid across qualifying first-reporter findings.
 - **Ongoing Coordinated Vulnerability Disclosure**: Private disclosures via [GitHub Private Security Advisories](https://github.com/quantapay/quantapay/security/advisories/new) remain open for **GHSA credit / Security Hall of Fame recognition**. Paid Phase 2 rounds will be announced separately ahead of Mainnet code freeze (see [SECURITY.md](SECURITY.md)).
 
 ---
 
-## Join the Live Public Testnet (`v0.23.21-testnet`)
+## Join the Live Public Testnet (`v0.23.22-testnet`)
 
 Active public PQ TLS 1.3 (`X25519MLKEM768`) seed nodes:
 
@@ -72,7 +72,7 @@ GOMAXPROCS=2 go test -race -count=1 ./...
 ```
 
 #### Option 2: Join as a Testnet Validator (Clearnet or `--tor` Behind NAT)
-1. Download `pqpay`, `pqpayd`, `pqpay-visor`, and `SHA256SUMS.txt` from [GitHub Releases (`v0.23.21-testnet`)](https://github.com/quantapay/quantapay/releases/tag/v0.23.21-testnet) and verify checksums:
+1. Download `pqpay`, `pqpayd`, `pqpay-visor`, and `SHA256SUMS.txt` from [GitHub Releases (`v0.23.22-testnet`)](https://github.com/quantapay/quantapay/releases/tag/v0.23.22-testnet) and verify checksums:
    ```bash
    sha256sum -c SHA256SUMS.txt --ignore-missing
    ```

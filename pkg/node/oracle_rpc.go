@@ -11,7 +11,6 @@ import (
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/oracle"
 	"pqpay/pkg/qusd"
-	"pqpay/pkg/stark"
 	"pqpay/pkg/swap"
 )
 
@@ -188,7 +187,7 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 			if ceiled < 1 {
 				ceiled = 1
 			}
-			if math.IsNaN(ceiled) || math.IsInf(ceiled, 0) || ceiled > float64(stark.MaxShieldedValue) {
+			if math.IsNaN(ceiled) || math.IsInf(ceiled, 0) || ceiled >= float64(uint64(1)<<56) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "quoted QTP amount exceeds 56-bit shielded range"})
 				return
 			}
@@ -197,7 +196,7 @@ func (d *Daemon) handleStableQuote(w http.ResponseWriter, r *http.Request) {
 		estStable = targetOut
 	} else if amountQTP > 0 {
 		scaled := math.Round(amountQTP * float64(monetary.AtomicUnitsPerCoin))
-		if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled > float64(stark.MaxShieldedValue) {
+		if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled >= float64(uint64(1)<<56) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount_qtp exceeds 56-bit shielded range"})
 			return
 		}

@@ -127,10 +127,17 @@ type sseMempoolTxEvent struct {
 }
 
 func (d *Daemon) publishBlockEvent(b *zkpool.ZKBlock) {
-	if b == nil || d.events == nil || d.events.ClientCount() == 0 {
-		return
+	if ev := d.prepareBlockEventLocked(b); ev != nil {
+		d.emitBlockEvent(ev)
 	}
-	// Count exact outputs produced by this block so we extract them from the tail of pool outputs.
+}
+
+func (d *Daemon) prepareBlockEventLocked(b *zkpool.ZKBlock) *sseBlockEvent {
+	if b == nil || d.events == nil || d.events.ClientCount() == 0 {
+		return nil
+	}
+	// Count exact outputs produced by this block (including swap EscrowReleases, R8-P1-1)
+	// while caller holds d.syncMu so OutputCount() cannot advance mid-read.
 	blockOutCount := 0
 	if b.ValOutput != nil {
 		blockOutCount++
@@ -148,6 +155,7 @@ func (d *Daemon) publishBlockEvent(b *zkpool.ZKBlock) {
 			spent = append(spent, nf.Hex())
 		}
 	}
+	blockOutCount += len(b.EscrowReleases)
 
 	nextLeaf := d.pool.OutputCount()
 	var since uint64
@@ -172,7 +180,7 @@ func (d *Daemon) publishBlockEvent(b *zkpool.ZKBlock) {
 		})
 	}
 
-	d.events.publish("block", &sseBlockEvent{
+	return &sseBlockEvent{
 		Height:          b.Height,
 		Round:           b.Round,
 		TimestampUnix:   b.TimestampUnix,
@@ -182,7 +190,14 @@ func (d *Daemon) publishBlockEvent(b *zkpool.ZKBlock) {
 		NextLeafIndex:   nextLeaf,
 		Outputs:         compact,
 		SpentNullifiers: spent,
-	})
+	}
+}
+
+func (d *Daemon) emitBlockEvent(ev *sseBlockEvent) {
+	if ev == nil || d.events == nil {
+		return
+	}
+	d.events.publish("block", ev)
 }
 
 func (d *Daemon) publishMempoolTxEvent(tx *zkpool.ZKTransaction) {

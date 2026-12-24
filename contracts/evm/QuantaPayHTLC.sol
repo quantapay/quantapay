@@ -148,7 +148,10 @@ contract QuantaPayHTLC {
             swapByHashLock[hashLock] = swapId;
         }
         bytes32 termsKey = computeTermsKey(hashLock, recipient, address(0), msg.value);
-        if (swapByTerms[termsKey] == bytes32(0)) {
+        bytes32 prevSwapId = swapByTerms[termsKey];
+        if (prevSwapId == bytes32(0) ||
+            swaps[prevSwapId].state == State.Refunded ||
+            (swaps[prevSwapId].state == State.Open && block.timestamp >= swaps[prevSwapId].refundTime)) {
             swapByTerms[termsKey] = swapId;
         }
 
@@ -190,7 +193,10 @@ contract QuantaPayHTLC {
             swapByHashLock[hashLock] = swapId;
         }
         bytes32 termsKey = computeTermsKey(hashLock, recipient, token, amount);
-        if (swapByTerms[termsKey] == bytes32(0)) {
+        bytes32 prevSwapId = swapByTerms[termsKey];
+        if (prevSwapId == bytes32(0) ||
+            swaps[prevSwapId].state == State.Refunded ||
+            (swaps[prevSwapId].state == State.Open && block.timestamp >= swaps[prevSwapId].refundTime)) {
             swapByTerms[termsKey] = swapId;
         }
 
@@ -225,6 +231,10 @@ contract QuantaPayHTLC {
         require(block.timestamp >= s.refundTime, "TIMELOCK_ACTIVE");
 
         s.state = State.Refunded;
+        bytes32 termsKey = computeTermsKey(s.hashLock, s.recipient, s.token, s.amount);
+        if (swapByTerms[termsKey] == swapId) {
+            delete swapByTerms[termsKey];
+        }
 
         _payout(s.token, s.sender, s.amount);
 

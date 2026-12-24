@@ -11,6 +11,7 @@ import (
 
 	"pqpay/pkg/monetary"
 	"pqpay/pkg/pqcrypto"
+	"pqpay/pkg/stark"
 	"pqpay/pkg/zkpool"
 )
 
@@ -602,7 +603,7 @@ func (r *Registry) LinkFillSwap(req *LinkFillRequest) (*SwapOrderFill, error) {
 		return nil, errors.New("swap_id amount or hash_lock does not match order fill")
 	}
 	fill.SwapID = req.SwapID
-	if sw.Status == StatusClaimed {
+	if sw.Status == StatusClaimed || sw.Status == StatusEscrowClaimed {
 		fill.Status = FillStatusCompleted
 	} else {
 		fill.Status = FillStatusLocked
@@ -700,7 +701,7 @@ func (r *Registry) ListFills(offerID, participantPK pqcrypto.Hash) []*SwapOrderF
 		}
 		cp := *f
 		if !cp.SwapID.IsZero() {
-			if sw, ok := r.swaps[cp.SwapID]; ok && sw.Status == StatusClaimed {
+			if sw, ok := r.swaps[cp.SwapID]; ok && (sw.Status == StatusClaimed || sw.Status == StatusEscrowClaimed) {
 				cp.Status = FillStatusCompleted
 			}
 		}
@@ -736,16 +737,22 @@ type ExactOutQuote struct {
 }
 
 func ceilQTPAtomic(targetOut, ratePerQTP float64) uint64 {
-	if !(targetOut > 0) || !(ratePerQTP > 0) {
+	if !(targetOut > 0) || !(ratePerQTP > 0) || math.IsInf(targetOut, 0) || math.IsInf(ratePerQTP, 0) {
 		return 0
 	}
 	raw := (targetOut / ratePerQTP) * float64(monetary.AtomicUnitsPerCoin)
+	if math.IsNaN(raw) || math.IsInf(raw, 0) {
+		return 0
+	}
 	ceiled := math.Ceil(raw - 1e-6)
 	if ceiled < 1 {
 		ceiled = 1
 	}
+	if ceiled >= float64(uint64(1)<<56) {
+		return 0
+	}
 	n := uint64(ceiled)
-	for (float64(n)/float64(monetary.AtomicUnitsPerCoin))*ratePerQTP+1e-9 < targetOut {
+	for step := 0; step < 16 && n < stark.MaxShieldedValue && (float64(n)/float64(monetary.AtomicUnitsPerCoin))*ratePerQTP+1e-9 < targetOut; step++ {
 		n++
 	}
 	return n

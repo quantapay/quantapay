@@ -56,8 +56,12 @@ func BuildZECHTLCScript(hashLock pqcrypto.Hash, recipientPubKeyHex, refundPubKey
 	script = append(script, rcptPub...)
 	script = append(script, 0xac) // OP_CHECKSIG
 	script = append(script, 0x67) // OP_ELSE
-	script = append(script, byte(len(lockBytes)))
-	script = append(script, lockBytes...)
+	if refundLockTime >= 1 && refundLockTime <= 16 {
+		script = append(script, byte(0x50+refundLockTime)) // Minimal OP_1..OP_16
+	} else {
+		script = append(script, byte(len(lockBytes)))
+		script = append(script, lockBytes...)
+	}
 	script = append(script, 0xb1) // OP_CHECKLOCKTIMEVERIFY
 	script = append(script, 0x75) // OP_DROP
 	script = append(script, 33)   // PUSH 33

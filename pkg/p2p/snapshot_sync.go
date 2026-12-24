@@ -762,9 +762,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 				return
 			}
 		}
-		for _, b := range snap.RecentBlocks {
-			n.markBlockSeen(b.HeaderDigest())
-		}
+		// Mark seen only AFTER Daemon validates and applies the snapshot (R8-P2-2).
 		if n.handlers.OnZKSyncSnapshot != nil {
 			n.handlers.OnZKSyncSnapshot(snap)
 		}

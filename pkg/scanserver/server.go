@@ -100,6 +100,7 @@ type Server struct {
 	webhookCh         chan WebhookEvent
 	syncWakeCh        chan struct{}
 	syncMu          sync.Mutex
+	saveMu          sync.Mutex
 	started         time.Time
 	cancel          context.CancelFunc
 	stopOnce        sync.Once
@@ -1026,6 +1027,8 @@ func (s *Server) saveState() error {
 	if s.cfg.DataDir == "" {
 		return nil
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	if !s.dirty {
 		s.mu.Unlock()

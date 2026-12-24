@@ -466,20 +466,37 @@ func runWalletBalanceViaScanServer(scanURL, adminToken, rpcURL string, zw *zkpoo
 		}
 	}
 
-	// 4. Query spent nullifiers from upstream RPC (scan server NEVER sees nullifiers or spends!).
+	// 4. Query spent nullifiers from upstream RPC in <=500 batches (scan server NEVER sees nullifiers or spends!).
 	spentMap := make(map[string]bool)
-	if len(nfHexes) > 0 {
-		body, _ := json.Marshal(map[string]any{"nullifiers": nfHexes})
+	const nfBatchSize = 500
+	for start := 0; start < len(nfHexes); start += nfBatchSize {
+		end := start + nfBatchSize
+		if end > len(nfHexes) {
+			end = len(nfHexes)
+		}
+		batch := nfHexes[start:end]
+		body, _ := json.Marshal(map[string]any{"nullifiers": batch})
 		nfResp, err := client.Post(rpcURL+"/api/nullifiers/check", "application/json", bytes.NewReader(body))
 		if err != nil {
 			fatal(fmt.Errorf("nullifier check against %s: %w", rpcURL, err))
 		}
-		defer nfResp.Body.Close()
+		if nfResp.StatusCode != http.StatusOK {
+			rawErr, _ := io.ReadAll(nfResp.Body)
+			_ = nfResp.Body.Close()
+			fatal(fmt.Errorf("nullifier check HTTP %d from %s: %s", nfResp.StatusCode, rpcURL, strings.TrimSpace(string(rawErr))))
+		}
 		var nfData struct {
 			Spent map[string]bool `json:"spent"`
 		}
-		if err := json.NewDecoder(nfResp.Body).Decode(&nfData); err == nil && nfData.Spent != nil {
-			spentMap = nfData.Spent
+		if err := json.NewDecoder(nfResp.Body).Decode(&nfData); err != nil {
+			_ = nfResp.Body.Close()
+			fatal(fmt.Errorf("decode nullifier check response from %s: %w", rpcURL, err))
+		}
+		_ = nfResp.Body.Close()
+		for k, v := range nfData.Spent {
+			if v {
+				spentMap[k] = true
+			}
 		}
 	}
 

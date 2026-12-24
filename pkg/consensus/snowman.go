@@ -383,7 +383,8 @@ func (e *Engine) TallyPoll(height, round uint64, votes []*Vote) (finalized *ledg
 	}
 
 	counts := make(map[pqcrypto.Hash]int)
-	countedVoter := make(map[pqcrypto.Hash]struct{}, len(votes))
+	voterChoice := make(map[pqcrypto.Hash]pqcrypto.Hash, len(votes))
+	equivocators := make(map[pqcrypto.Hash]struct{})
 
 	for _, vt := range votes {
 		if vt == nil || vt.Height != height || vt.Round != round {
@@ -406,16 +407,27 @@ func (e *Engine) TallyPoll(height, round uint64, votes []*Vote) (finalized *ledg
 					e.validators.Slash(vt.VoterID, 5_000) // 50% stake slash + jail
 					equivocations = append(equivocations, proof)
 				}
+				// Exclude equivocator's earlier vote in this same poll from counts (R8-P1-5).
+				if firstHash, had := voterChoice[vt.VoterID]; had {
+					if counts[firstHash] > 0 {
+						counts[firstHash]--
+					}
+					delete(voterChoice, vt.VoterID)
+				}
+				equivocators[vt.VoterID] = struct{}{}
 				continue
 			}
 		} else {
 			e.seenVotes[vk] = vt
 		}
 
-		if _, dup := countedVoter[vt.VoterID]; dup {
+		if _, eq := equivocators[vt.VoterID]; eq {
 			continue
 		}
-		countedVoter[vt.VoterID] = struct{}{}
+		if _, dup := voterChoice[vt.VoterID]; dup {
+			continue
+		}
+		voterChoice[vt.VoterID] = vt.BlockHash
 		counts[vt.BlockHash]++
 	}
 
@@ -452,7 +464,13 @@ func (e *Engine) TallyPoll(height, round uint64, votes []*Vote) (finalized *ledg
 		if _, err := e.ledger.ApplyBlock(cand); err != nil {
 			return nil, equivocations, fmt.Errorf("finalize block: %w", err)
 		}
-		// Reset per-height consensus state cleanly.
+		// Reset per-height consensus state cleanly and prune historical seenVotes (R8-P1-4).
+		finalHeight := e.ledger.Height()
+		for k := range e.seenVotes {
+			if k.height <= finalHeight {
+				delete(e.seenVotes, k)
+			}
+		}
 		e.candidates = make(map[pqcrypto.Hash]*ledger.Block)
 		e.preference = pqcrypto.Hash{}
 		e.lastMajority = pqcrypto.Hash{}

@@ -4629,12 +4629,13 @@ function updateSendSplitPreview() {
   const box = document.getElementById('send-split-preview');
   if (!box) return;
   const amtFloat = parseFloat(document.getElementById('send-amount')?.value || '');
-  if (!(amtFloat > 0) || !state.unspentNotes || state.unspentNotes.length === 0) {
+  const spendable = getSpendableNotesJS();
+  if (!(amtFloat > 0) || !spendable || spendable.length === 0) {
     box.classList.add('hidden');
     return;
   }
   const amountAtomic = Math.round(amtFloat * ATOMIC_PER_QTP);
-  const plan = planSplitPaymentJS(state.unspentNotes, amountAtomic, state.minTxFee, MAX_NOTES_PER_CHUNK);
+  const plan = planSplitPaymentJS(spendable, amountAtomic, state.minTxFee, MAX_NOTES_PER_CHUNK);
   if (plan.error) {
     box.classList.add('hidden');
     return;
@@ -5882,7 +5883,8 @@ async function doTakeSwapOffer(offerID, asset, chain, makerPK, price, makerSide 
     if (isXMR) {
       const sh = wasmCall('generateXMRKeyShare');
       hashLockHex = sh.public_spend_hex;
-      xmrRefundPubHex = sh.public_spend_hex;
+      // Leave xmr_refund_pub_hex empty: the Maker supplies their own refund share P_B when locking QTP (R8-P9-1).
+      xmrRefundPubHex = '';
       recordSwapSecret({
         kind: 'XMR',
         hash_lock_hex: sh.public_spend_hex,

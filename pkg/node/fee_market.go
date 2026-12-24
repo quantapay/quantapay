@@ -309,6 +309,10 @@ func (d *Daemon) isStateOpAllowedAtHeight(op zkpool.StateOp, height uint64) erro
 	return nil
 }
 
+func isCriticalStateOp(kind zkpool.StateOpKind) bool {
+	return kind == zkpool.StateOpStakeSlashEquivocation || kind == zkpool.StateOpOraclePriceVote
+}
+
 func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 	if err := op.ValidateBasic(); err != nil {
 		return false
@@ -361,8 +365,28 @@ func (d *Daemon) admitStateOp(op zkpool.StateOp) bool {
 		return false
 	}
 	if len(d.stateOpPool) >= maxStateOpMempool {
-		d.mu.Unlock()
-		return false
+		if !isCriticalStateOp(op.Kind) {
+			d.mu.Unlock()
+			return false
+		}
+		// Evict one deterministic non-critical op so equivocation slashes and oracle votes
+		// cannot be censored by saturating the StateOp pool (R8-P1-3).
+		var victimID pqcrypto.Hash
+		foundVictim := false
+		for k, existing := range d.stateOpPool {
+			if isCriticalStateOp(existing.Kind) {
+				continue
+			}
+			if !foundVictim || k.Hex() > victimID.Hex() {
+				victimID = k
+				foundVictim = true
+			}
+		}
+		if !foundVictim {
+			d.mu.Unlock()
+			return false
+		}
+		delete(d.stateOpPool, victimID)
 	}
 	d.stateOpPool[oid] = zkpool.StateOp{Kind: op.Kind, Payload: append([]byte(nil), op.Payload...)}
 	d.mu.Unlock()

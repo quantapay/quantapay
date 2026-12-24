@@ -304,9 +304,13 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 				Payload:   payload,
 			}, nil
 		}
-		// Pre-allocation guard for large JSON envelopes: sniff `"type"` within the first 128 bytes
-		// before allocating an oversized buffer.
-		if prefix[0] == '{' && int(n) > MaxVotePayloadBytes {
+		// Pre-allocation guard for large JSON envelopes: reject non-QP non-JSON oversized frames
+		// even if prefixed with JSON whitespace (R8-P2-3), and sniff `"type"` within the first 128 bytes.
+		if int(n) > MaxVotePayloadBytes {
+			firstNonWS := bytes.TrimLeft(prefix[:], " \t\r\n")
+			if len(firstNonWS) > 0 && firstNonWS[0] != '{' {
+				return nil, oversizedFrameError{msgType: 0, size: int(n), limit: MaxVotePayloadBytes}
+			}
 			peekLen := 128
 			if peekLen > int(n) {
 				peekLen = int(n)
@@ -317,6 +321,10 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 				if _, err := io.ReadFull(r, peek[wireHeaderSz:peekLen]); err != nil {
 					return nil, err
 				}
+			}
+			trimmed := bytes.TrimLeft(peek[:peekLen], " \t\r\n")
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				return nil, oversizedFrameError{msgType: 0, size: int(n), limit: MaxVotePayloadBytes}
 			}
 			if mt, ok := sniffJSONEnvelopeType(peek[:peekLen]); ok {
 				if limit := payloadLimitFor(mt); limit > 0 {
@@ -1341,9 +1349,7 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 					return
 				}
 			}
-			for _, b := range resp.Snapshot.RecentBlocks {
-				n.markBlockSeen(b.HeaderDigest())
-			}
+			// Mark seen only AFTER Daemon validates and applies the snapshot (R8-P2-2).
 			n.handlers.OnZKSyncSnapshot(resp.Snapshot)
 			return
 		}
@@ -1353,10 +1359,8 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 				return
 			}
 		}
-		for _, b := range resp.Blocks {
-			n.markBlockSeen(b.HeaderDigest())
-		}
 		if n.handlers.OnZKSyncBatch != nil {
+			// Mark seen only AFTER OnZKSyncBatch validates and applies each block (R8-P2-2).
 			n.handlers.OnZKSyncBatch(resp.Blocks, resp.HasMore)
 			return
 		}
@@ -1364,6 +1368,7 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			return
 		}
 		for _, b := range resp.Blocks {
+			n.markBlockSeen(b.HeaderDigest())
 			n.handlers.OnZKBlock(b)
 		}
 
@@ -2049,6 +2054,11 @@ func (n *Node) peekBlockSeen(id pqcrypto.Hash) bool {
 	defer n.mu.RUnlock()
 	_, ok := n.seenBlocks[id]
 	return ok
+}
+
+// MarkBlockSeen records a validated block's HeaderDigest in the P2P deduplication cache.
+func (n *Node) MarkBlockSeen(id pqcrypto.Hash) {
+	n.markBlockSeen(id)
 }
 
 func (n *Node) markBlockSeen(id pqcrypto.Hash) bool {

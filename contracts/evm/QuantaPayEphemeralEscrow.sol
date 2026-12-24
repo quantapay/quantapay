@@ -240,7 +240,11 @@ contract QuantaPayEscrowFactory {
             escrowByHashLock[hashLock] = escrow;
         }
         bytes32 termsKey = computeTermsKey(hashLock, recipient, address(0), msg.value);
-        if (escrowByTerms[termsKey] == address(0)) {
+        address prevEscrow = escrowByTerms[termsKey];
+        if (prevEscrow == address(0) ||
+            QuantaPaySingleSwapEscrow(payable(prevEscrow)).state() == 3 ||
+            (QuantaPaySingleSwapEscrow(payable(prevEscrow)).state() == 1 &&
+                block.timestamp >= QuantaPaySingleSwapEscrow(payable(prevEscrow)).refundTime())) {
             escrowByTerms[termsKey] = escrow;
         }
 
@@ -273,7 +277,11 @@ contract QuantaPayEscrowFactory {
             escrowByHashLock[hashLock] = escrow;
         }
         bytes32 termsKey = computeTermsKey(hashLock, recipient, token, amount);
-        if (escrowByTerms[termsKey] == address(0)) {
+        address prevEscrow = escrowByTerms[termsKey];
+        if (prevEscrow == address(0) ||
+            QuantaPaySingleSwapEscrow(payable(prevEscrow)).state() == 3 ||
+            (QuantaPaySingleSwapEscrow(payable(prevEscrow)).state() == 1 &&
+                block.timestamp >= QuantaPaySingleSwapEscrow(payable(prevEscrow)).refundTime())) {
             escrowByTerms[termsKey] = escrow;
         }
 

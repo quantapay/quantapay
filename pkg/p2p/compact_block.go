@@ -64,6 +64,7 @@ func estimateZKTxWireBytes(tx *zkpool.ZKTransaction) int {
 
 type pendingCompact struct {
 	header            *zkpool.ZKBlock
+	headersByPeer     map[pqcrypto.Hash]*zkpool.ZKBlock
 	txHashes          []pqcrypto.Hash
 	txs               []*zkpool.ZKTransaction
 	isProposal        bool
@@ -172,6 +173,37 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 	if !isProposal && n.peekBlockSeen(digest) {
 		return
 	}
+	// Verify any attached proposer signature and finalized QC votes BEFORE inserting into
+	// n.compact.pending so a Byzantine peer cannot poison pending[key] and frame honest peers (R8-P2-1).
+	if cb.HeaderOnly.ProposerSig != nil {
+		if err := pqcrypto.VerifyMessage(cb.HeaderOnly.ProposerSig, pqcrypto.CtxBlockPropose, digest[:]); err != nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "invalid compact block proposer signature", true)
+			return
+		}
+		if pqcrypto.PubKeyHash(cb.HeaderOnly.ProposerSig) != cb.HeaderOnly.ProposerPKHash {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "compact block proposer pubkey hash mismatch", true)
+			return
+		}
+	}
+	if !isProposal && len(cb.HeaderOnly.QuorumCert) > 0 {
+		qcRound := cb.HeaderOnly.Round
+		if cb.HeaderOnly.QuorumCert[0] == nil {
+			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "nil vote in compact block QC", true)
+			return
+		}
+		qcRound = cb.HeaderOnly.QuorumCert[0].Round
+		for _, v := range cb.HeaderOnly.QuorumCert {
+			if v == nil || v.Sig == nil || v.Phase != zkpool.VotePhaseCommit ||
+				v.Height != cb.HeaderOnly.Height || v.Round != qcRound || v.BlockDigest != digest {
+				n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "invalid compact block QC vote metadata", true)
+				return
+			}
+			if err := zkpool.VerifyZKVote(v); err != nil {
+				n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "invalid compact block QC vote signature", true)
+				return
+			}
+		}
+	}
 
 	txs := make([]*zkpool.ZKTransaction, len(cb.TxHashes))
 	var missing []uint32
@@ -205,6 +237,14 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 	}
 	key := pendingCompactKey{digest: digest, isProposal: isProposal}
 	if existing, exists := n.compact.pending[key]; exists {
+		if existing.headersByPeer == nil {
+			existing.headersByPeer = map[pqcrypto.Hash]*zkpool.ZKBlock{existing.from: existing.header}
+		}
+		existing.headersByPeer[from] = cb.HeaderOnly
+		if !isProposal && len(existing.header.QuorumCert) == 0 && len(cb.HeaderOnly.QuorumCert) > 0 {
+			existing.header = cb.HeaderOnly
+			existing.from = from
+		}
 		if existing.queriedPeers == nil {
 			existing.queriedPeers = map[pqcrypto.Hash]struct{}{existing.from: {}}
 		}
@@ -308,14 +348,15 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 		delete(n.compact.pending, oldestKey)
 	}
 	n.compact.pending[key] = &pendingCompact{
-		header:       cb.HeaderOnly,
-		txHashes:     cb.TxHashes,
-		txs:          txs,
-		isProposal:   isProposal,
-		from:         from,
-		queriedPeers: map[pqcrypto.Hash]struct{}{from: {}},
-		createdAt:    now,
-		lastReqAt:    now,
+		header:        cb.HeaderOnly,
+		headersByPeer: map[pqcrypto.Hash]*zkpool.ZKBlock{from: cb.HeaderOnly},
+		txHashes:      cb.TxHashes,
+		txs:           txs,
+		isProposal:    isProposal,
+		from:          from,
+		queriedPeers:  map[pqcrypto.Hash]struct{}{from: {}},
+		createdAt:     now,
+		lastReqAt:     now,
 	}
 	n.compact.mu.Unlock()
 
@@ -502,33 +543,60 @@ func (n *Node) handleCompactTxResp(from pqcrypto.Hash, resp *CompactBlockTxResp)
 		n.compact.mu.Unlock()
 		return
 	}
-	full := *pc.header
-	full.Txs = pc.txs
+	type headerCand struct {
+		owner pqcrypto.Hash
+		hdr   *zkpool.ZKBlock
+	}
+	candidates := make([]headerCand, 0, len(pc.headersByPeer)+1)
+	seenOwners := make(map[pqcrypto.Hash]struct{}, len(pc.headersByPeer)+1)
+	if h, ok := pc.headersByPeer[from]; ok && h != nil {
+		candidates = append(candidates, headerCand{owner: from, hdr: h})
+		seenOwners[from] = struct{}{}
+	} else {
+		candidates = append(candidates, headerCand{owner: pc.from, hdr: pc.header})
+		seenOwners[pc.from] = struct{}{}
+	}
+	for owner, h := range pc.headersByPeer {
+		if h == nil {
+			continue
+		}
+		if _, seen := seenOwners[owner]; !seen {
+			candidates = append(candidates, headerCand{owner: owner, hdr: h})
+			seenOwners[owner] = struct{}{}
+		}
+	}
+	txs := pc.txs
 	isProposal := pc.isProposal
 	delete(n.compact.pending, respKey)
 	n.compact.mu.Unlock()
 
-	if err := validateZKBlockWire(&full); err != nil {
-		n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid reconstructed compact block: "+err.Error(), false)
-		return
+	for _, cand := range candidates {
+		full := *cand.hdr
+		full.Txs = txs
+		if err := validateZKBlockWire(&full); err != nil {
+			n.recordPeerMisbehavior(cand.owner, StrikeInvalidFrame, "invalid reconstructed compact block: "+err.Error(), false)
+			continue
+		}
+		if n.deliverReconstructedBlock(cand.owner, &full, isProposal) {
+			return
+		}
 	}
-	n.deliverReconstructedBlock(from, &full, isProposal)
 }
 
-func (n *Node) deliverReconstructedBlock(from pqcrypto.Hash, full *zkpool.ZKBlock, isProposal bool) {
+func (n *Node) deliverReconstructedBlock(from pqcrypto.Hash, full *zkpool.ZKBlock, isProposal bool) bool {
 	digest := full.HeaderDigest()
 	if isProposal {
 		if n.handlers.ValidateZKProposal != nil {
 			valid, relay := n.handlers.ValidateZKProposal(full)
 			if !valid {
 				n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid MsgZKCompactProposal", true)
-				return
+				return false
 			}
 			n.compact.putFull(full)
 			if relay && n.markProposalSeen(digest) {
 				n.broadcastBlockAdaptive(from, full, true)
 			}
-			return
+			return true
 		}
 		n.compact.putFull(full)
 		if n.handlers.OnZKProposal != nil {
@@ -537,34 +605,35 @@ func (n *Node) deliverReconstructedBlock(from pqcrypto.Hash, full *zkpool.ZKBloc
 		if n.markProposalSeen(digest) {
 			n.broadcastBlockAdaptive(from, full, true)
 		}
-		return
+		return true
 	}
 	if n.peekBlockSeen(digest) {
-		return
+		return true
 	}
 	if n.handlers.ValidateZKBlock != nil {
 		valid, relay := n.handlers.ValidateZKBlock(full)
 		if !valid {
 			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid MsgZKCompactBlock", true)
-			return
+			return false
 		}
 		if !relay {
-			return
+			return true
 		}
 		if n.markBlockSeen(digest) {
 			n.compact.putFull(full)
 			n.broadcastBlockAdaptive(from, full, false)
 		}
-		return
+		return true
 	}
 	n.compact.putFull(full)
 	if !n.markBlockSeen(digest) {
-		return
+		return true
 	}
 	if n.handlers.OnZKBlock != nil {
 		n.handlers.OnZKBlock(full)
 	}
 	n.broadcastBlockAdaptive(from, full, false)
+	return true
 }
 
 // broadcastBlockAdaptive sends a CompactZKBlock (32-byte SigHash references only) to peers

@@ -532,7 +532,7 @@ func (d *Daemon) handleSendTx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scaled := math.Round(amt * float64(monetary.AtomicUnitsPerCoin))
-	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled < 1 || scaled > float64(stark.MaxShieldedValue) {
+	if math.IsNaN(scaled) || math.IsInf(scaled, 0) || scaled < 1 || scaled >= float64(uint64(1)<<56) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "amount_qtp out of 56-bit shielded value range"})
 		return
 	}
@@ -674,12 +674,17 @@ func (d *Daemon) handleVote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
-	choice := stark.VoteYes
-	switch strings.ToLower(req.Choice) {
+	var choice stark.VoteChoice
+	switch strings.ToLower(strings.TrimSpace(req.Choice)) {
+	case "yes":
+		choice = stark.VoteYes
 	case "no":
 		choice = stark.VoteNo
 	case "abstain":
 		choice = stark.VoteAbstain
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choice must be one of: yes, no, abstain"})
+		return
 	}
 	ballot, proveDur, err := d.CastPrivateVote(req.ProposalID, choice)
 	if err != nil {

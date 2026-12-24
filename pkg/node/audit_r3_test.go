@@ -147,7 +147,8 @@ func TestOracleAndSubscriptionRPCReturn429WhenStateOpPoolFull(t *testing.T) {
 	d.mu.Lock()
 	for i := 0; i < maxStateOpMempool; i++ {
 		id := pqcrypto.HashDomain("r3.fill", []byte{byte(i), byte(i >> 8)})
-		d.stateOpPool[id] = zkpool.StateOp{Kind: 1, Payload: id[:]}
+		// Fill with critical ops so even critical oracle votes cannot evict and MUST return 429 (R3-P6-2 + R8-P1-3).
+		d.stateOpPool[id] = zkpool.StateOp{Kind: zkpool.StateOpOraclePriceVote, Payload: id[:]}
 	}
 	d.mu.Unlock()
 

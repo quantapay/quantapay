@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -178,9 +177,11 @@ func runMerchantCmd(args []string) {
 		if err != nil {
 			fatal(err)
 		}
-		var secret [32]byte
-		_, _ = rand.Read(secret[:])
-		hashLock := pqcrypto.HashDomain("pqpay.htlc.sha3.v1", secret[:])
+		// Generate NIST SHA-256 secret/hashLock matching OpSHA256 & EVM HTLC contracts (R8-P8-1).
+		secret, hashLock, err := swap.GenerateSecret()
+		if err != nil {
+			fatal(fmt.Errorf("generate HTLC secret: %w", err))
+		}
 		atoms := uint64(math.Round(*amountQTP * float64(monetary.AtomicUnitsPerCoin)))
 		signed, err := swap.SignTakeOffer(id, &swap.TakeOfferRequest{
 			OfferID:               offerID,

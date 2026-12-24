@@ -940,15 +940,19 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 		d.attachPreTipAuxLocked(st)
 		if err := d.store.SaveCheckpoint(st); err != nil {
 			log.Printf("[pqpayd] WARN: failed to compact binary checkpoint at #%d: %v", b.Height, err)
+			if !d.hasCheckpoint {
+				return
+			}
+			// Fall back to appending block b to blocks.wal so committed state is not lost on restart (R8-P1-2).
+		} else {
+			d.hasCheckpoint = true
+			d.lastCheckpointHeight = st.Pool.Height
+			st = nil
+			if d.pool != nil && d.pool.DiskKVStats().Enabled {
+				debug.FreeOSMemory()
+			}
 			return
 		}
-		d.hasCheckpoint = true
-		d.lastCheckpointHeight = st.Pool.Height
-		st = nil
-		if d.pool != nil && d.pool.DiskKVStats().Enabled {
-			debug.FreeOSMemory()
-		}
-		return
 	}
 	toWrite := b
 	if !d.cfg.ArchiveProofs && len(b.Txs) > 0 {
@@ -1192,10 +1196,15 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 	applied := len(appliedBlocks)
 	newHeight := d.pool.Height()
 	newRoot := d.pool.Root()
+	var tipEvent *sseBlockEvent
 	if applied > 0 {
 		for _, ab := range appliedBlocks {
 			d.persistBlock(ab)
+			if d.net != nil {
+				d.net.MarkBlockSeen(ab.HeaderDigest())
+			}
 		}
+		tipEvent = d.prepareBlockEventLocked(appliedBlocks[len(appliedBlocks)-1])
 		d.bft.mu.Lock()
 		d.bft.resetForHeightLocked(newHeight)
 		d.bft.mu.Unlock()
@@ -1204,8 +1213,10 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 	}
 	d.syncMu.Unlock()
 
+	if tipEvent != nil {
+		d.emitBlockEvent(tipEvent)
+	}
 	if applied > 0 {
-		d.publishBlockEvent(appliedBlocks[len(appliedBlocks)-1])
 		d.maybeAutoVoteOracle(newHeight)
 	}
 	if applied > 0 && hasMore {
@@ -1397,6 +1408,13 @@ func (d *Daemon) handleRemoteSnapshot(snap *zkpool.PoolSnapshot) {
 		log.Printf("[pqpayd] Rejected remote state snapshot #%d: %v", snap.Height, err)
 		d.syncMu.Unlock()
 		return
+	}
+	if d.net != nil {
+		for _, rb := range snap.RecentBlocks {
+			if rb != nil {
+				d.net.MarkBlockSeen(rb.HeaderDigest())
+			}
+		}
 	}
 	if aux != nil {
 		if aux.Staking != nil && d.staking != nil {
