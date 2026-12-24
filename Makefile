@@ -1,4 +1,4 @@
-.PHONY: test audit-verify visual-audit build-oci build-arm64 build-amd64 build-darwin build-wasm build-desktop release clean
+.PHONY: test audit-verify fuzz-smoke visual-audit build-oci build-arm64 build-amd64 build-darwin build-wasm build-desktop release clean
 
 DIST_DIR := dist
 VERSION  ?= $(shell git describe --tags --exact-match 2>/dev/null || echo dev)
@@ -13,6 +13,24 @@ audit-verify:
 	go test -race -v ./pkg/stark -run TestIndependentPythonSecondImplementationVerifier
 	go test -race -v ./pkg/node -run TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery
 	GOMAXPROCS=2 go test -p 1 -race -count=1 ./...
+
+fuzz-smoke:
+	go test -run=^$$ -fuzz=FuzzUnmarshalAndVerifySTARKProof -fuzztime=5s ./pkg/stark
+	go test -run=^$$ -fuzz=FuzzVerifyBlockAggProof -fuzztime=5s ./pkg/stark
+	go test -run=^$$ -fuzz=FuzzDecodeEnvelopePayload -fuzztime=5s ./pkg/p2p
+	go test -run=^$$ -fuzz=FuzzReadEnvelopeMax -fuzztime=5s ./pkg/p2p
+	go test -run=^$$ -fuzz=FuzzSnapshotChunkMerkleAndDecode -fuzztime=5s ./pkg/p2p
+	go test -run=^$$ -fuzz=FuzzCompactBlockWireValidation -fuzztime=5s ./pkg/p2p
+	go test -run=^$$ -fuzz=FuzzParseDisclosureAndAddresses -fuzztime=5s ./pkg/zkpool
+	go test -run=^$$ -fuzz=FuzzVerifyZKQuorumCertStrict -fuzztime=5s ./pkg/zkpool
+	go test -run=^$$ -fuzz=FuzzStateOpValidateBasic -fuzztime=5s ./pkg/zkpool
+	go test -run=^$$ -fuzz=FuzzParseInvoicePointerAndRefundMemo -fuzztime=5s ./pkg/directory
+	go test -run=^$$ -fuzz=FuzzSubscriptionStateOpValidation -fuzztime=5s ./pkg/subscription
+	go test -run=^$$ -fuzz=FuzzOrderbookCeilAndHTLCScripts -fuzztime=5s ./pkg/swap
+	go test -run=^$$ -fuzz=FuzzXMRSplitKeyAndSharedAddress -fuzztime=5s ./pkg/swap
+	go test -run=^$$ -fuzz=FuzzQUSDLiquidationAndRedemptionInvariants -fuzztime=5s ./pkg/qusd
+	go test -run=^$$ -fuzz=FuzzWALAndCheckpointRecovery -fuzztime=5s ./pkg/storage
+	go test -run=^$$ -fuzz=FuzzFeeMarketObserveBlock -fuzztime=5s ./pkg/node
 
 visual-audit:
 	python3 scripts/visual_audit.py

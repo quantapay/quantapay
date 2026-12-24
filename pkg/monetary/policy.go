@@ -157,6 +157,9 @@ func mulDivU64(a, b, d uint64) uint64 {
 		return 0
 	}
 	hi, lo := bits.Mul64(a, b)
+	if hi >= d {
+		return ^uint64(0)
+	}
 	q, _ := bits.Div64(hi, lo, d)
 	return q
 }

@@ -614,7 +614,11 @@ func (e *Engine) Status(currentHeight, ceilingAtomic uint64) Status {
 	var impliedMicro uint64
 	if e.twapPriceMicroUSD > 0 {
 		hi, lo := bits.Mul64(feeAtomic, e.twapPriceMicroUSD)
-		impliedMicro, _ = bits.Div64(hi, lo, monetary.AtomicUnitsPerCoin)
+		if hi >= monetary.AtomicUnitsPerCoin {
+			impliedMicro = ^uint64(0)
+		} else {
+			impliedMicro, _ = bits.Div64(hi, lo, monetary.AtomicUnitsPerCoin)
+		}
 	}
 	return Status{
 		Enabled:                  true,

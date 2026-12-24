@@ -46,16 +46,28 @@ GOMAXPROCS=2 go test -race -count=1 ./...
 python3 audit/verifier_py/verify_stark.py --mode supply
 go test -v ./pkg/stark -run TestIndependentPythonSecondImplementationVerifier
 
-# 3. Run native Go fuzzers across untrusted-input parsers (increase -fuzztime for deep runs)
-go test -fuzz=FuzzUnmarshalAndVerifySTARKProof -fuzztime=30s ./pkg/stark
-go test -fuzz=FuzzVerifyBlockAggProof -fuzztime=30s ./pkg/stark
-go test -fuzz=FuzzDecodeEnvelopePayload -fuzztime=30s ./pkg/p2p
-go test -fuzz=FuzzParseInvoicePointerAndRefundMemo -fuzztime=30s ./pkg/directory
-go test -fuzz=FuzzSubscriptionStateOpValidation -fuzztime=30s ./pkg/subscription
-go test -fuzz=FuzzParseDisclosureAndAddresses -fuzztime=30s ./pkg/zkpool
+# 3. Run native Go fuzzers across untrusted-input parsers (all 16 targets across 9 packages; or `make fuzz-smoke`)
+go test -run='^$' -fuzz='^FuzzUnmarshalAndVerifySTARKProof$' -fuzztime=30s ./pkg/stark
+go test -run='^$' -fuzz='^FuzzVerifyBlockAggProof$' -fuzztime=30s ./pkg/stark
+go test -run='^$' -fuzz='^FuzzDecodeEnvelopePayload$' -fuzztime=30s ./pkg/p2p
+go test -run='^$' -fuzz='^FuzzReadEnvelopeMax$' -fuzztime=30s ./pkg/p2p
+go test -run='^$' -fuzz='^FuzzSnapshotChunkMerkleAndDecode$' -fuzztime=30s ./pkg/p2p
+go test -run='^$' -fuzz='^FuzzCompactBlockWireValidation$' -fuzztime=30s ./pkg/p2p
+go test -run='^$' -fuzz='^FuzzParseDisclosureAndAddresses$' -fuzztime=30s ./pkg/zkpool
+go test -run='^$' -fuzz='^FuzzVerifyZKQuorumCertStrict$' -fuzztime=30s ./pkg/zkpool
+go test -run='^$' -fuzz='^FuzzStateOpValidateBasic$' -fuzztime=30s ./pkg/zkpool
+go test -run='^$' -fuzz='^FuzzParseInvoicePointerAndRefundMemo$' -fuzztime=30s ./pkg/directory
+go test -run='^$' -fuzz='^FuzzSubscriptionStateOpValidation$' -fuzztime=30s ./pkg/subscription
+go test -run='^$' -fuzz='^FuzzOrderbookCeilAndHTLCScripts$' -fuzztime=30s ./pkg/swap
+go test -run='^$' -fuzz='^FuzzXMRSplitKeyAndSharedAddress$' -fuzztime=30s ./pkg/swap
+go test -run='^$' -fuzz='^FuzzQUSDLiquidationAndRedemptionInvariants$' -fuzztime=30s ./pkg/qusd
+go test -run='^$' -fuzz='^FuzzWALAndCheckpointRecovery$' -fuzztime=30s ./pkg/storage
+go test -run='^$' -fuzz='^FuzzFeeMarketObserveBlock$' -fuzztime=30s ./pkg/node
 
-# 4. Run 4-validator BFT network partition, 20% packet loss & crash-recovery Chaos test
-go test -race -v ./pkg/node -run TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery
+# 4. Run 4-validator BFT chaos & cross-component E2E concurrent -race stress tests
+go test -race -v ./pkg/node -run 'TestBFTNetworkPartitionSafetyPacketLossAndCrashRecovery|TestE2EOrderbookHTLCFullLifecycleCompletion|TestE2EOrderbookXMRSplitKeyFullLifecycle|TestE2EStrictEpochSnapshotFastSyncAndRestartConvergence'
+go test -race -v ./pkg/scanserver -run TestE2EScanServerConcurrentRegisterSSEEscrowAndRestart
+go test -race -v ./pkg/wallet -run TestE2EWalletConcurrentSpendsAndScansRace
 
 # 5. Verify bit-for-bit deterministic release reproducibility
 TZ=UTC VERSION=v0.23.22-testnet make clean release

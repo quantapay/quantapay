@@ -88,6 +88,9 @@ func feeMulDivU64(a, b, d uint64) uint64 {
 		return 0
 	}
 	hi, lo := bits.Mul64(a, b)
+	if hi >= d {
+		return ^uint64(0)
+	}
 	q, _ := bits.Div64(hi, lo, d)
 	return q
 }
@@ -96,6 +99,9 @@ func feeMulDivU64(a, b, d uint64) uint64 {
 //   - blockTxs > target: increases up to +12.5% per block proportional to excess
 //   - blockTxs < target: decays up to -12.5% per block back down to baseMinFee floor
 func (f *feeMarketState) ObserveBlock(blockTxs int, baseMinFee uint64) uint64 {
+	if blockTxs < 0 {
+		blockTxs = 0
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.dynamicFee < baseMinFee {
