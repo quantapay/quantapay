@@ -127,7 +127,7 @@ func verifyWeightedVotesParallelWithMode(
 			return fmt.Errorf("QC vote from unauthorized or zero-stake validator %s", v.VoterID.Short())
 		}
 		if _, dup := seen[v.VoterID]; dup {
-			continue
+			return fmt.Errorf("duplicate voter %s in QC", v.VoterID.Short())
 		}
 		seen[v.VoterID] = struct{}{}
 		votedStake += w
@@ -234,7 +234,7 @@ func VerifySnapshotTipWeightedQCStrict(b *ZKBlock, trustedWeights map[pqcrypto.H
 			return errors.New("snapshot QC vote height/round/digest mismatch")
 		}
 		if _, dup := seen[v.VoterID]; dup {
-			continue
+			return fmt.Errorf("duplicate voter %s in snapshot QC", v.VoterID.Short())
 		}
 		seen[v.VoterID] = struct{}{}
 		validVotes = append(validVotes, v)

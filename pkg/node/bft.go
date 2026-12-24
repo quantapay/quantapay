@@ -1060,6 +1060,14 @@ func (d *Daemon) bftTick() {
 	var finalized *zkpool.ZKBlock
 	var roundLeader pqcrypto.Hash
 	d.bft.mu.Lock()
+	if d.bft.trackedHeight+1 != cand.Height || d.currentBFTRoundLocked() != round {
+		d.bft.mu.Unlock()
+		return
+	}
+	if bpDig, hasBP := d.bft.bestPolkaDigest[cand.Height]; hasBP && bpDig != hd {
+		d.bft.mu.Unlock()
+		return
+	}
 	if locked, hasLock := d.bft.lockedDigest[cand.Height]; !hasLock || locked == hd {
 		if _, already := d.bft.prevotedRound[key]; !already {
 			var serr error

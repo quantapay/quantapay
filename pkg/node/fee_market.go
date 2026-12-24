@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/bits"
 	"sort"
 	"strings"
 	"sync"
@@ -82,6 +83,15 @@ func (f *feeMarketState) EffectiveMinFee(baseMinFee uint64) uint64 {
 	return f.dynamicFee
 }
 
+func feeMulDivU64(a, b, d uint64) uint64 {
+	if d == 0 || a == 0 || b == 0 {
+		return 0
+	}
+	hi, lo := bits.Mul64(a, b)
+	q, _ := bits.Div64(hi, lo, d)
+	return q
+}
+
 // ObserveBlock updates the EIP-1559-style dynamic base fee after a finalized block commits:
 //   - blockTxs > target: increases up to +12.5% per block proportional to excess
 //   - blockTxs < target: decays up to -12.5% per block back down to baseMinFee floor
@@ -107,7 +117,7 @@ func (f *feeMarketState) ObserveBlock(blockTxs int, baseMinFee uint64) uint64 {
 	if blockTxs > target {
 		excess := uint64(blockTxs - target)
 		// delta = dynamicFee * excess / target / 8 (up to +12.5% at 2x target = full block)
-		delta := (f.dynamicFee * excess) / (uint64(target) * 8)
+		delta := feeMulDivU64(f.dynamicFee, excess, uint64(target)*8)
 		if delta == 0 {
 			delta = 1
 		}
@@ -118,7 +128,7 @@ func (f *feeMarketState) ObserveBlock(blockTxs int, baseMinFee uint64) uint64 {
 		}
 	} else if blockTxs < target && f.dynamicFee > baseMinFee {
 		slack := uint64(target - blockTxs)
-		delta := (f.dynamicFee * slack) / (uint64(target) * 8)
+		delta := feeMulDivU64(f.dynamicFee, slack, uint64(target)*8)
 		if delta == 0 {
 			delta = 1
 		}

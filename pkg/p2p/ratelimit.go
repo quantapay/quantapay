@@ -390,6 +390,37 @@ func (n *Node) recordPeerMisbehavior(peerID pqcrypto.Hash, strikes int, reason s
 	return banned
 }
 
+// prunePeer releases idle rate-limit tracking state for a disconnected peer that has zero active
+// strikes, and opportunistically sweeps expired strike/ban entries when the table grows beyond 256.
+func (g *peerGuard) prunePeer(peerID pqcrypto.Hash, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if pt, ok := g.peers[peerID]; ok && pt.strikes <= 0 {
+		delete(g.peers, peerID)
+	}
+	if len(g.peers) > 256 {
+		for id, pt := range g.peers {
+			if pt.strikes <= 0 && now.Sub(pt.lastDecay) > 5*time.Minute {
+				delete(g.peers, id)
+			}
+		}
+	}
+	if len(g.bannedPeers) > 256 {
+		for id, until := range g.bannedPeers {
+			if now.After(until) {
+				delete(g.bannedPeers, id)
+			}
+		}
+	}
+	if len(g.bannedIPs) > 256 {
+		for ip, until := range g.bannedIPs {
+			if now.After(until) {
+				delete(g.bannedIPs, ip)
+			}
+		}
+	}
+}
+
 func (n *Node) disconnectPeer(peerID pqcrypto.Hash) {
 	n.mu.Lock()
 	pc, ok := n.peers[peerID]

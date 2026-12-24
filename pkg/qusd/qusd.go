@@ -345,6 +345,12 @@ func (e *Engine) RedeemQUSD(amountMicroQUSD, priceMicroUSD uint64, oracleStale b
 		return active[i].Owner.Hex() < active[j].Owner.Hex()
 	})
 
+	type vaultDelta struct {
+		v        *Vault
+		takeDebt uint64
+		needQTP  uint64
+	}
+	var deltas []vaultDelta
 	remaining := amountMicroQUSD
 	var grossQTP uint64
 	for _, v := range active {
@@ -363,16 +369,23 @@ func (e *Engine) RedeemQUSD(amountMicroQUSD, priceMicroUSD uint64, oracleStale b
 			// Guard rounding edge at exact 100% CR: only clear debt backed by delivered collateral.
 			continue
 		}
-		v.DebtMicroQUSD -= takeDebt
-		v.CollateralQTPAtomic -= needQTP
-		grossQTP += needQTP
-		remaining -= takeDebt
-		if v.DebtMicroQUSD == 0 && v.CollateralQTPAtomic == 0 {
-			delete(e.vaults, v.Owner)
+		nextGross, carry := bits.Add64(grossQTP, needQTP, 0)
+		if carry != 0 {
+			return 0, 0, errors.New("redemption QTP total overflow")
 		}
+		deltas = append(deltas, vaultDelta{v: v, takeDebt: takeDebt, needQTP: needQTP})
+		grossQTP = nextGross
+		remaining -= takeDebt
 	}
 	if remaining > 0 {
 		return 0, 0, errors.New("insufficient vault collateral to fulfill redemption")
+	}
+	for _, d := range deltas {
+		d.v.DebtMicroQUSD -= d.takeDebt
+		d.v.CollateralQTPAtomic -= d.needQTP
+		if d.v.DebtMicroQUSD == 0 && d.v.CollateralQTPAtomic == 0 {
+			delete(e.vaults, d.v.Owner)
+		}
 	}
 	feeHi, feeLo := bits.Mul64(grossQTP, RedemptionFeeBps)
 	feeQTP, _ := bits.Div64(feeHi, feeLo, 10_000)

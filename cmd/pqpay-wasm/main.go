@@ -644,6 +644,25 @@ func jsSignCancelVaultRecovery(_ js.Value, args []js.Value) any {
 	return jsonOK(map[string]any{"request_json": string(b)})
 }
 
+func parseJSUint64(v js.Value) (uint64, error) {
+	switch v.Type() {
+	case js.TypeString:
+		s := strings.TrimSpace(v.String())
+		if s == "" {
+			return 0, errors.New("empty uint64 string")
+		}
+		return strconv.ParseUint(s, 10, 64)
+	case js.TypeNumber:
+		f := v.Float()
+		if f < 0 {
+			return 0, errors.New("negative uint64 value")
+		}
+		return uint64(f), nil
+	default:
+		return 0, fmt.Errorf("expected uint64 string or number, got %s", v.Type().String())
+	}
+}
+
 func jsSignRegisterValidator(_ js.Value, args []js.Value) any {
 	if len(args) < 5 {
 		return jsonErr(errors.New("seedHex, moniker, p2pAddr, rewardAddr, stakeAtomic required"))
@@ -656,7 +675,10 @@ func jsSignRegisterValidator(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(err)
 	}
-	stakeAtomic := uint64(args[4].Float())
+	stakeAtomic, err := parseJSUint64(args[4])
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid stakeAtomic: %w", err))
+	}
 	req, err := staking.SignRegister(id, args[1].String(), args[2].String(), args[3].String(), stakeAtomic)
 	if err != nil {
 		return jsonErr(err)
@@ -1330,9 +1352,15 @@ func jsSignTopUpSubscription(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return jsonErr(fmt.Errorf("invalid subscription_id: %w", err))
 	}
-	addAtomic := uint64(args[2].Float())
+	addAtomic, err := parseJSUint64(args[2])
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid addAtomic: %w", err))
+	}
 	fromYield := args[3].Bool()
-	nonce := uint64(args[4].Float())
+	nonce, err := parseJSUint64(args[4])
+	if err != nil {
+		return jsonErr(fmt.Errorf("invalid nonce: %w", err))
+	}
 	if nonce == 0 {
 		nonce = uint64(time.Now().UnixNano())
 	}

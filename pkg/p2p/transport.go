@@ -161,6 +161,7 @@ type peerConn struct {
 	compactBlocks   bool
 	hotstuffLinear  bool
 	softwareVersion string
+	outbound        bool
 	connectedAt     time.Time
 }
 
@@ -616,7 +617,7 @@ func (n *Node) Connect(addr string) error {
 			return fmt.Errorf("tls dial %s: %w", addr, err)
 		}
 	}
-	return n.handshakeAndRegister(conn, addr)
+	return n.handshakeAndRegister(conn, addr, true)
 }
 
 func (n *Node) acceptLoop() {
@@ -673,12 +674,12 @@ func (n *Node) acceptLoop() {
 				return
 			}
 			_ = c.SetDeadline(time.Time{})
-			_ = n.handshakeAndRegister(c, c.RemoteAddr().String())
+			_ = n.handshakeAndRegister(c, c.RemoteAddr().String(), false)
 		}(tc)
 	}
 }
 
-func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
+func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string, outbound bool) error {
 	state := conn.ConnectionState()
 	ekm, err := state.ExportKeyingMaterial("pqpay.peer.binding.v1", nil, 32)
 	if err != nil {
@@ -725,6 +726,7 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 		addr:        remoteAddr,
 		conn:        conn,
 		curveID:     state.CurveID,
+		outbound:    outbound,
 		connectedAt: time.Now(),
 	}
 
@@ -828,10 +830,19 @@ func (n *Node) handshakeAndRegister(conn *tls.Conn, remoteAddr string) error {
 	var replacedPeer *peerConn
 	if existing, dup := n.peers[pc.id]; dup {
 		if existing.softwareVersion == pc.softwareVersion && !existing.connectedAt.IsZero() && time.Since(existing.connectedAt) < 2*time.Second {
-			existing.addAlias(remoteAddr)
-			n.mu.Unlock()
-			_ = conn.Close()
-			return nil
+			keepExisting := true
+			if existing.outbound != pc.outbound {
+				// Deterministic simultaneous mutual-dial tie-break (R6-P2-1):
+				// both peers agree to retain the connection initiated by the smaller PeerID.
+				preferOutbound := bytes.Compare(n.peerID[:], pc.id[:]) < 0
+				keepExisting = existing.outbound == preferOutbound
+			}
+			if keepExisting {
+				existing.addAlias(remoteAddr)
+				n.mu.Unlock()
+				_ = conn.Close()
+				return nil
+			}
 		}
 		// Peer reconnected after a restart or stale half-open TCP/Tor socket drop:
 		// promote the fresh authenticated connection cleanly instead of stalling for idle timeout.
@@ -1484,9 +1495,12 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or invalid ZKQuorumCert", true)
 			return
 		}
+		if !relay {
+			return
+		}
 		if n.markQCSeen(qc.QCDigest()) {
 			n.wire.linearQCsRecv.Add(1)
-			if relay && env.TTL > 0 {
+			if env.TTL > 0 {
 				n.broadcastQCAdaptive(from, &qc, env.TTL-1)
 			}
 		}

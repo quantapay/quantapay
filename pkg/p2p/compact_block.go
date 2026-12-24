@@ -63,14 +63,16 @@ func estimateZKTxWireBytes(tx *zkpool.ZKTransaction) int {
 }
 
 type pendingCompact struct {
-	header       *zkpool.ZKBlock
-	txHashes     []pqcrypto.Hash
-	txs          []*zkpool.ZKTransaction
-	isProposal   bool
-	from         pqcrypto.Hash
-	queriedPeers map[pqcrypto.Hash]struct{}
-	createdAt    time.Time
-	lastReqAt    time.Time
+	header            *zkpool.ZKBlock
+	txHashes          []pqcrypto.Hash
+	txs               []*zkpool.ZKTransaction
+	isProposal        bool
+	from              pqcrypto.Hash
+	queriedPeers      map[pqcrypto.Hash]struct{}
+	altPeers          []pqcrypto.Hash
+	fallbackScheduled bool
+	createdAt         time.Time
+	lastReqAt         time.Time
 }
 
 type pendingCompactKey struct {
@@ -206,28 +208,52 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 		if existing.queriedPeers == nil {
 			existing.queriedPeers = map[pqcrypto.Hash]struct{}{existing.from: {}}
 		}
-		if _, already := existing.queriedPeers[from]; !already && now.Sub(existing.lastReqAt) >= compactFallbackDelay {
-			existing.queriedPeers[from] = struct{}{}
-			existing.lastReqAt = now
-			missingIdx := make([]uint32, 0, len(existing.txs))
-			for idx, tx := range existing.txs {
-				if tx == nil {
-					missingIdx = append(missingIdx, uint32(idx))
+		if _, already := existing.queriedPeers[from]; !already {
+			if now.Sub(existing.lastReqAt) >= compactFallbackDelay {
+				existing.queriedPeers[from] = struct{}{}
+				existing.lastReqAt = now
+				missingIdx := make([]uint32, 0, len(existing.txs))
+				for idx, tx := range existing.txs {
+					if tx == nil {
+						missingIdx = append(missingIdx, uint32(idx))
+					}
+				}
+				isProp := existing.isProposal
+				n.compact.mu.Unlock()
+				n.mu.RLock()
+				pc := n.peers[from]
+				n.mu.RUnlock()
+				if pc != nil && len(missingIdx) > 0 {
+					_ = pc.sendTyped(MsgZKBlockTxReq, 0, &CompactBlockTxReq{
+						BlockDigest:    digest,
+						MissingIndices: missingIdx,
+						IsProposal:     isProp,
+					}, &n.wire)
+				}
+				return
+			}
+			// Record early alternate announcer and schedule fallback retry so a slow/stalling
+			// primary peer cannot delay reconstruction for pendingCompactTTL (R6-P2-2).
+			foundAlt := false
+			for _, ap := range existing.altPeers {
+				if ap == from {
+					foundAlt = true
+					break
 				}
 			}
-			isProp := existing.isProposal
-			n.compact.mu.Unlock()
-			n.mu.RLock()
-			pc := n.peers[from]
-			n.mu.RUnlock()
-			if pc != nil && len(missingIdx) > 0 {
-				_ = pc.sendTyped(MsgZKBlockTxReq, 0, &CompactBlockTxReq{
-					BlockDigest:    digest,
-					MissingIndices: missingIdx,
-					IsProposal:     isProp,
-				}, &n.wire)
+			if !foundAlt && len(existing.altPeers) < 8 {
+				existing.altPeers = append(existing.altPeers, from)
 			}
-			return
+			if !existing.fallbackScheduled {
+				existing.fallbackScheduled = true
+				wait := compactFallbackDelay - now.Sub(existing.lastReqAt)
+				if wait <= 0 {
+					wait = compactFallbackDelay
+				}
+				time.AfterFunc(wait, func() {
+					n.retryPendingCompactFallback(key)
+				})
+			}
 		}
 		n.compact.mu.Unlock()
 		return
@@ -301,6 +327,67 @@ func (n *Node) handleCompactBlock(from pqcrypto.Hash, cb *CompactZKBlock, isProp
 			BlockDigest:    digest,
 			MissingIndices: missing,
 			IsProposal:     isProposal,
+		}, &n.wire)
+	}
+}
+
+func (n *Node) retryPendingCompactFallback(key pendingCompactKey) {
+	now := time.Now()
+	n.compact.mu.Lock()
+	existing, exists := n.compact.pending[key]
+	if !exists {
+		n.compact.mu.Unlock()
+		return
+	}
+	existing.fallbackScheduled = false
+	if now.Sub(existing.createdAt) > pendingCompactTTL {
+		delete(n.compact.pending, key)
+		n.compact.mu.Unlock()
+		return
+	}
+	var nextPeer pqcrypto.Hash
+	for len(existing.altPeers) > 0 {
+		cand := existing.altPeers[0]
+		existing.altPeers = existing.altPeers[1:]
+		if _, already := existing.queriedPeers[cand]; already {
+			continue
+		}
+		nextPeer = cand
+		break
+	}
+	if nextPeer.IsZero() {
+		n.compact.mu.Unlock()
+		return
+	}
+	existing.queriedPeers[nextPeer] = struct{}{}
+	existing.lastReqAt = now
+	missingIdx := make([]uint32, 0, len(existing.txs))
+	for idx, tx := range existing.txs {
+		if tx == nil {
+			missingIdx = append(missingIdx, uint32(idx))
+		}
+	}
+	if len(missingIdx) == 0 {
+		n.compact.mu.Unlock()
+		return
+	}
+	if len(existing.altPeers) > 0 {
+		existing.fallbackScheduled = true
+		time.AfterFunc(compactFallbackDelay, func() {
+			n.retryPendingCompactFallback(key)
+		})
+	}
+	isProp := existing.isProposal
+	n.compact.mu.Unlock()
+
+	n.mu.RLock()
+	pc := n.peers[nextPeer]
+	n.mu.RUnlock()
+	if pc != nil {
+		_ = pc.sendTyped(MsgZKBlockTxReq, 0, &CompactBlockTxReq{
+			BlockDigest:    key.digest,
+			MissingIndices: missingIdx,
+			IsProposal:     isProp,
 		}, &n.wire)
 	}
 }

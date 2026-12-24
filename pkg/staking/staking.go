@@ -1134,6 +1134,9 @@ func (r *Registry) registerWithPoolMode(req *RegisterRequest, currentHeight uint
 		if existing.Status == StatusSlashed {
 			return nil, errors.New("slashed validator ID is jailed and cannot re-register")
 		}
+		if existing.Status == StatusUnbonding {
+			return nil, errors.New("validator is currently unbonding and cannot re-register until unbonding completes")
+		}
 		if bondVerified {
 			if err := r.recordUsedBondLocked(bondHash); err != nil {
 				return nil, fmt.Errorf("persist used bond: %w", err)

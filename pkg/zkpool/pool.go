@@ -792,8 +792,9 @@ type ZKBlock struct {
 	ProposerPKHash      pqcrypto.Hash               `json:"proposer_pk_hash"`
 	ProposerSig         *pqcrypto.SignatureEnvelope `json:"proposer_sig,omitempty"`
 	QuorumCert          []*ZKVote                   `json:"quorum_cert,omitempty"`
-	AppStateRoot        pqcrypto.Hash               `json:"app_state_root,omitempty"` // Canonical auxiliary state commitment on strict networks (Mainnet)
-	ChainID             string                      `json:"chain_id,omitempty"`       // Bound into HeaderDigest & QC on strict networks (Mainnet)
+	AppStateRoot        pqcrypto.Hash               `json:"app_state_root,omitempty"`       // Canonical auxiliary state commitment on strict networks (Mainnet)
+	PendingRewardsRoot  pqcrypto.Hash               `json:"pending_rewards_root,omitempty"` // Canonical epoch-batched unminted rewards commitment (Mainnet/strict)
+	ChainID             string                      `json:"chain_id,omitempty"`             // Bound into HeaderDigest & QC on strict networks (Mainnet)
 }
 
 // HeaderDigest computes the canonical SHA3-256 digest signed by ProposerSig and QuorumCert votes.
@@ -869,6 +870,9 @@ func (b *ZKBlock) HeaderDigestWithTxHashes(txHashes []pqcrypto.Hash) pqcrypto.Ha
 	}
 	if !b.AppStateRoot.IsZero() {
 		parts = append(parts, []byte("pqpay.app_state_root.v1:"), b.AppStateRoot[:])
+	}
+	if !b.PendingRewardsRoot.IsZero() {
+		parts = append(parts, []byte("pqpay.pending_rewards_root.v1:"), b.PendingRewardsRoot[:])
 	}
 	if b.ChainID != "" {
 		parts = append(parts, []byte("pqpay.chain_id.v1:"+b.ChainID))
@@ -1943,6 +1947,9 @@ func (p *ZKPool) BuildCandidateBlockWithOpsAndReleases(proposer *pqcrypto.Identi
 		if !p.appStateRoot.IsZero() {
 			blk.AppStateRoot = p.appStateRoot
 		}
+		if p.policy.RewardBatchEpochBlocks > 1 {
+			blk.PendingRewardsRoot = p.pendingRewardsRootAfterPlanLocked(proposerPKHash, plan)
+		}
 	}
 	if len(accepted) > 0 {
 		if err := AttachBlockAggProof(blk); err != nil {
@@ -2029,8 +2036,18 @@ func (p *ZKPool) VerifyCandidateBlock(b *ZKBlock) error {
 	if b.TotalMinted != p.totalMinted+newlyMinted || b.FounderMinted != p.founderMinted+founderNewly || b.FeeVaultBalance != nextVault {
 		return errors.New("candidate supply/vault counters mismatch")
 	}
-	if _, err := p.verifyCoinbaseOutputsLocked(b); err != nil {
+	plan, err := p.verifyCoinbaseOutputsLocked(b)
+	if err != nil {
 		return err
+	}
+	if !b.PendingRewardsRoot.IsZero() {
+		wantPR := p.pendingRewardsRootAfterPlanLocked(b.ProposerPKHash, plan)
+		if b.PendingRewardsRoot != wantPR {
+			return fmt.Errorf("candidate pending_rewards_root mismatch: got %s, want %s",
+				b.PendingRewardsRoot.Short(), wantPR.Short())
+		}
+	} else if p.strictChainIDLocked() && p.policy.RewardBatchEpochBlocks > 1 {
+		return errors.New("candidate block missing required pending_rewards_root on strict epoch-batched chain")
 	}
 	sim := p.tree.Clone()
 	if b.ValOutput != nil {
@@ -2263,6 +2280,9 @@ func (p *ZKPool) ProduceBlockWithOpsAndReleases(proposer *pqcrypto.Identity, val
 		if !p.appStateRoot.IsZero() {
 			blk.AppStateRoot = p.appStateRoot
 		}
+		if p.policy.RewardBatchEpochBlocks > 1 {
+			blk.PendingRewardsRoot = p.pendingRewardsRootLocked()
+		}
 	}
 	if len(accepted) > 0 {
 		if err := AttachBlockAggProof(blk); err != nil {
@@ -2436,6 +2456,15 @@ func (p *ZKPool) applyBlockInternal(b *ZKBlock, allowPrunedWAL bool) error {
 	plan, err := p.verifyCoinbaseOutputsLocked(b)
 	if err != nil {
 		return err
+	}
+	if !b.PendingRewardsRoot.IsZero() {
+		wantPR := p.pendingRewardsRootAfterPlanLocked(b.ProposerPKHash, plan)
+		if b.PendingRewardsRoot != wantPR {
+			return fmt.Errorf("replicated block pending_rewards_root mismatch: got %s, want %s",
+				b.PendingRewardsRoot.Short(), wantPR.Short())
+		}
+	} else if p.strictChainIDLocked() && p.policy.RewardBatchEpochBlocks > 1 {
+		return errors.New("replicated block missing required pending_rewards_root on strict epoch-batched chain")
 	}
 
 	// Verify exact Merkle root transition via zero-copy overlay without cloning the entire tree.
@@ -2667,13 +2696,57 @@ func (p *ZKPool) ReplaceFromSnapshot(snap *PoolSnapshot, trustedWeights map[pqcr
 	if err := p.verifyWeakSubjectivitySnapshotLocked(snap); err != nil {
 		return err
 	}
-	rebuilt, err := RestoreFromSnapshot(p.policy, p.founderAddr, snap)
+	// Never trust unauthenticated snap.AnchorQueue from remote peers: derive anchors solely
+	// from the authenticated RecentBlocks chain + verified StateRoot.
+	authSnap := *snap
+	authSnap.AnchorQueue = nil
+	if snap.PendingFounderReward > snap.FounderMinted {
+		return fmt.Errorf("snapshot pending founder reward %d exceeds founder_minted %d",
+			snap.PendingFounderReward, snap.FounderMinted)
+	}
+	if p.policy.FounderMaxTotal > 0 && snap.PendingFounderReward > p.policy.FounderMaxTotal {
+		return fmt.Errorf("snapshot pending founder reward %d exceeds FounderMaxTotal %d",
+			snap.PendingFounderReward, p.policy.FounderMaxTotal)
+	}
+	seenRewardVal := make(map[pqcrypto.Hash]struct{}, len(snap.PendingValRewards))
+	var sumPendingVal uint64
+	for _, pr := range snap.PendingValRewards {
+		if _, dup := seenRewardVal[pr.ValidatorID]; dup {
+			return fmt.Errorf("snapshot contains duplicate pending_val_rewards entry for %s", pr.ValidatorID.Short())
+		}
+		seenRewardVal[pr.ValidatorID] = struct{}{}
+		nextSum, carry := bits.Add64(sumPendingVal, pr.PendingAtomic, 0)
+		if carry != 0 {
+			return errors.New("snapshot pending_val_rewards overflow")
+		}
+		sumPendingVal = nextSum
+	}
+	rebuilt, err := RestoreFromSnapshot(p.policy, p.founderAddr, &authSnap)
 	if err != nil {
 		return err
 	}
 	if rebuilt.tree.Root() != snap.StateRoot {
 		return errors.New("remote snapshot root does not match current depth-32 Merkle tree")
 	}
+	if !tip.PendingRewardsRoot.IsZero() || (p.strictChainIDLocked() && p.policy.RewardBatchEpochBlocks > 1) {
+		gotPR := rebuilt.pendingRewardsRootLocked()
+		if gotPR != tip.PendingRewardsRoot {
+			return fmt.Errorf("snapshot pending_rewards_root mismatch: got %s, tip=%s",
+				gotPR.Short(), tip.PendingRewardsRoot.Short())
+		}
+	}
+	// Reconstruct AnchorQueue exclusively from authenticated RecentBlocks + rebuilt StateRoot.
+	rebuilt.anchorQueue = make([]stark.Digest, 0, AnchorWindow)
+	rebuilt.anchorSet = make(map[stark.Digest]struct{}, AnchorWindow)
+	if first := snap.RecentBlocks[0]; first != nil && first.ParentRoot != (stark.Digest{}) {
+		rebuilt.recordAnchorLocked(first.ParentRoot)
+	}
+	for _, b := range snap.RecentBlocks {
+		if b != nil {
+			rebuilt.recordAnchorLocked(b.NewRoot)
+		}
+	}
+	rebuilt.recordAnchorLocked(rebuilt.tree.Root())
 	if p.disk != nil {
 		if err := p.disk.ResetFromBulk(snap.Outputs, snap.Nullifiers); err != nil {
 			return fmt.Errorf("reset disk kv from snapshot: %w", err)

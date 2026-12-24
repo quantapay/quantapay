@@ -1096,6 +1096,11 @@ func (d *Daemon) handleRemoteBlock(b *zkpool.ZKBlock) (bool, bool) {
 			return false, false
 		}
 	}
+	if d.cfg.MaxBlockTxs > 0 && len(b.Txs) > d.cfg.MaxBlockTxs {
+		log.Printf("[pqpayd] Rejected oversized remote block #%d: %d txs > MaxBlockTxs %d",
+			b.Height, len(b.Txs), d.cfg.MaxBlockTxs)
+		return false, false
+	}
 	if err := d.pool.ApplyReplicatedBlock(b); err != nil {
 		log.Printf("[pqpayd] Rejected remote block #%d: %v", b.Height, err)
 		return false, false
@@ -1147,6 +1152,11 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 				break
 			}
 		}
+		if d.cfg.MaxBlockTxs > 0 && len(b.Txs) > d.cfg.MaxBlockTxs {
+			log.Printf("[pqpayd] Rejected oversized sync block #%d: %d txs > MaxBlockTxs %d",
+				b.Height, len(b.Txs), d.cfg.MaxBlockTxs)
+			break
+		}
 		if err := d.pool.ApplyReplicatedBlock(b); err != nil {
 			log.Printf("[pqpayd] Rejected sync block #%d: %v", b.Height, err)
 			break
@@ -1191,6 +1201,10 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 	}
 	d.syncMu.Unlock()
 
+	if applied > 0 {
+		d.publishBlockEvent(appliedBlocks[len(appliedBlocks)-1])
+		d.maybeAutoVoteOracle(newHeight)
+	}
 	if applied > 0 && hasMore {
 		go func(h uint64) { _ = d.net.RequestZKSync(h) }(newHeight)
 	}
@@ -1208,6 +1222,8 @@ type poolAuxSnapshot struct {
 }
 
 func (d *Daemon) buildFullPoolSnapshot() *zkpool.PoolSnapshot {
+	d.syncMu.Lock()
+	defer d.syncMu.Unlock()
 	d.persistMu.Lock()
 	defer d.persistMu.Unlock()
 	snap := d.pool.Snapshot()
@@ -1777,9 +1793,6 @@ func (d *Daemon) Stop() {
 	d.stopOnce.Do(func() {
 		d.cancel()
 		d.wg.Wait()
-		if d.events != nil {
-			d.events.Close()
-		}
 		if d.httpSrv != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = d.httpSrv.Shutdown(ctx)
@@ -1787,6 +1800,9 @@ func (d *Daemon) Stop() {
 		}
 		if d.net != nil {
 			_ = d.net.Close()
+		}
+		if d.events != nil {
+			d.events.Close()
 		}
 		if d.bft != nil {
 			d.bft.FlushState()

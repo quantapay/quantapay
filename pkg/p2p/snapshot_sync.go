@@ -340,15 +340,43 @@ func (n *Node) snapshotSyncBusy() bool {
 // notePeerDisconnectedSnapshot clears active-stream busy suppression when the peer
 // streaming a partial snapshot disconnects so a reconnect can resume immediately.
 func (n *Node) notePeerDisconnectedSnapshot(peerID pqcrypto.Hash) {
-	if n.snapSync == nil || peerID.IsZero() {
-		return
+	now := time.Now()
+	if n.snapSync != nil && !peerID.IsZero() {
+		n.snapSync.prunePeer(peerID, now)
 	}
-	n.snapSync.mu.Lock()
-	if n.snapSync.lastChunkPeer == peerID {
-		n.snapSync.lastChunkRecv = time.Time{}
-		n.snapSync.lastChunkPeer = pqcrypto.Hash{}
+	if n.guard != nil && !peerID.IsZero() {
+		n.guard.prunePeer(peerID, now)
 	}
-	n.snapSync.mu.Unlock()
+}
+
+func (s *snapshotSyncState) prunePeer(peerID pqcrypto.Hash, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastChunkPeer == peerID {
+		s.lastChunkRecv = time.Time{}
+		s.lastChunkPeer = pqcrypto.Hash{}
+	}
+	delete(s.peerRequestedUntil, peerID)
+	if !s.peerSending[peerID] {
+		delete(s.peerSending, peerID)
+	}
+	if last, ok := s.peerLastSent[peerID]; ok && now.Sub(last) >= s.sendCooldown {
+		delete(s.peerLastSent, peerID)
+	}
+	if len(s.peerRequestedUntil) > 256 {
+		for pid, exp := range s.peerRequestedUntil {
+			if !now.Before(exp) {
+				delete(s.peerRequestedUntil, pid)
+			}
+		}
+	}
+	if len(s.peerLastSent) > 256 {
+		for pid, last := range s.peerLastSent {
+			if now.Sub(last) >= s.sendCooldown {
+				delete(s.peerLastSent, pid)
+			}
+		}
+	}
 }
 
 // incompleteSnapshotResumeInfo returns the highest-height partial snapshot assembly and the

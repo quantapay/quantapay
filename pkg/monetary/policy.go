@@ -152,6 +152,15 @@ func DevnetFullEconomicsPolicy() Policy {
 	return p
 }
 
+func mulDivU64(a, b, d uint64) uint64 {
+	if d == 0 || a == 0 || b == 0 {
+		return 0
+	}
+	hi, lo := bits.Mul64(a, b)
+	q, _ := bits.Div64(hi, lo, d)
+	return q
+}
+
 // ComputeFeeSmoothing calculates exact zero-inflation fee accounting for one block:
 //   - immediateTip goes directly to the block proposer (prevents empty-block free-riding)
 //   - remainder deposits into the Fee Smoothing Vault
@@ -171,7 +180,7 @@ func (p Policy) ComputeFeeSmoothing(oldVault, totalFees uint64) (validatorFeePay
 		relBps = 10_000
 	}
 
-	immediateTip := (totalFees * immBps) / 10_000
+	immediateTip := mulDivU64(totalFees, immBps, 10_000)
 	deposit := totalFees - immediateTip
 	vaultAfterDeposit, carry := bits.Add64(oldVault, deposit, 0)
 	if carry != 0 {
@@ -180,7 +189,7 @@ func (p Policy) ComputeFeeSmoothing(oldVault, totalFees uint64) (validatorFeePay
 
 	var vaultRelease uint64
 	if vaultAfterDeposit > 0 {
-		vaultRelease = (vaultAfterDeposit * relBps) / 10_000
+		vaultRelease = mulDivU64(vaultAfterDeposit, relBps, 10_000)
 		if vaultRelease == 0 {
 			vaultRelease = 1 // Drain sub-threshold dust cleanly without trapping units forever
 		}
@@ -227,7 +236,7 @@ func (p Policy) BlockSubsidySplit(height, alreadyMinted, founderAlreadyMinted ui
 	if bps > 10_000 {
 		bps = 10_000
 	}
-	founderSubsidy = (total * bps) / 10_000
+	founderSubsidy = mulDivU64(total, bps, 10_000)
 	if p.FounderMaxTotal > 0 {
 		if founderAlreadyMinted >= p.FounderMaxTotal {
 			founderSubsidy = 0

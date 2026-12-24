@@ -285,6 +285,73 @@ func (p *ZKPool) snapshotPendingValRewardsLocked() []PendingValidatorReward {
 	return out
 }
 
+func hashPendingRewardsState(pendingFounder uint64, entries []PendingValidatorReward) pqcrypto.Hash {
+	buf := make([]byte, 0, 12+len(entries)*48)
+	var hdr [12]byte
+	binary.LittleEndian.PutUint64(hdr[0:8], pendingFounder)
+	binary.LittleEndian.PutUint32(hdr[8:12], uint32(len(entries)))
+	buf = append(buf, hdr[:]...)
+	for _, e := range entries {
+		var rec [48]byte
+		copy(rec[0:32], e.ValidatorID[:])
+		binary.LittleEndian.PutUint64(rec[32:40], e.PendingAtomic)
+		binary.LittleEndian.PutUint64(rec[40:48], e.LastPayoutEpoch)
+		buf = append(buf, rec[:]...)
+	}
+	return pqcrypto.HashDomain("pqpay.pending_rewards_root.v1", buf)
+}
+
+func (p *ZKPool) pendingRewardsRootLocked() pqcrypto.Hash {
+	return hashPendingRewardsState(p.pendingFounderReward, p.snapshotPendingValRewardsLocked())
+}
+
+func (p *ZKPool) pendingRewardsRootAfterPlanLocked(proposerID pqcrypto.Hash, plan coinbasePlan) pqcrypto.Hash {
+	if !plan.batchingActive {
+		return p.pendingRewardsRootLocked()
+	}
+	ids := make(map[pqcrypto.Hash]struct{}, len(p.pendingValRewards)+len(p.lastValPayoutEpoch)+1)
+	for id, v := range p.pendingValRewards {
+		if v > 0 {
+			ids[id] = struct{}{}
+		}
+	}
+	for id, ep := range p.lastValPayoutEpoch {
+		if ep > 0 {
+			ids[id] = struct{}{}
+		}
+	}
+	if plan.flushVal || plan.nextValPend > 0 {
+		ids[proposerID] = struct{}{}
+	} else {
+		delete(ids, proposerID)
+	}
+	out := make([]PendingValidatorReward, 0, len(ids))
+	for id := range ids {
+		pend := p.pendingValRewards[id]
+		lastEp := p.lastValPayoutEpoch[id]
+		if id == proposerID {
+			if plan.flushVal {
+				pend = 0
+				lastEp = plan.payoutEpoch
+			} else {
+				pend = plan.nextValPend
+			}
+		}
+		if pend == 0 && lastEp == 0 {
+			continue
+		}
+		out = append(out, PendingValidatorReward{
+			ValidatorID:     id,
+			PendingAtomic:   pend,
+			LastPayoutEpoch: lastEp,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ValidatorID.Hex() < out[j].ValidatorID.Hex()
+	})
+	return hashPendingRewardsState(plan.nextFndPend, out)
+}
+
 // EpochRewardStats returns live epoch-batched coinbase accrual & schedule telemetry.
 func (p *ZKPool) EpochRewardStats() EpochRewardStats {
 	p.mu.RLock()
