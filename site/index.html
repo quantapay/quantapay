@@ -233,6 +233,36 @@
     tr:last-child td { border-bottom: none; }
     .mono { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
     .ok { color: var(--emerald); font-weight: 600; }
+    .compare-table {
+      table-layout: fixed;
+      min-width: 820px;
+    }
+    .compare-table th, .compare-table td {
+      vertical-align: top;
+      line-height: 1.45;
+      padding: 13px 16px;
+    }
+    .compare-table th:not(:first-child),
+    .compare-table td:not(:first-child) {
+      border-left: 1px solid rgba(30, 45, 69, 0.55);
+    }
+    .compare-table th:nth-child(2) {
+      color: var(--emerald);
+      background: rgba(52, 211, 153, 0.08);
+    }
+    .compare-table td:nth-child(2) {
+      background: rgba(52, 211, 153, 0.035);
+    }
+    .compare-table tbody tr:hover td {
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .compare-table tbody tr:hover td:nth-child(2) {
+      background: rgba(52, 211, 153, 0.06);
+    }
+    .compare-table td:first-child {
+      color: var(--fg);
+      font-weight: 600;
+    }
 
     /* Code blocks */
     pre {
@@ -420,7 +450,14 @@
       <div style="margin-top:42px;">
         <h3 style="margin:0 0 12px;font-size:20px;letter-spacing:-0.02em;">Protocol Comparison at a Glance</h3>
         <div class="table-wrap">
-          <table>
+          <table class="compare-table">
+            <colgroup>
+              <col style="width:18%;" />
+              <col style="width:25%;" />
+              <col style="width:19%;" />
+              <col style="width:19%;" />
+              <col style="width:19%;" />
+            </colgroup>
             <thead>
               <tr>
                 <th>Property</th>
