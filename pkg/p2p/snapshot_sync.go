@@ -40,7 +40,7 @@ const (
 	snapshotAssemblyTTL = 5 * time.Minute
 
 	// maxConcurrentSnapshotAssemblies limits simultaneous in-flight reassemblies across all peers.
-	maxConcurrentSnapshotAssemblies = 2
+	maxConcurrentSnapshotAssemblies = 4
 
 	// snapshotSendCooldown prevents a spamming peer from triggering back-to-back snapshot streams.
 	snapshotSendCooldown = 10 * time.Second
@@ -79,6 +79,7 @@ type snapshotAssembly struct {
 	chunks      [][]byte
 	received    uint32
 	totalGot    uint64
+	createdAt   time.Time
 	updatedAt   time.Time
 }
 
@@ -92,32 +93,34 @@ type cachedCompressedSnapshot struct {
 }
 
 type snapshotSyncState struct {
-	mu              sync.Mutex
-	assemblies      map[pqcrypto.Hash]*snapshotAssembly
-	lastChunkRecv   time.Time
-	lastChunkPeer   pqcrypto.Hash
+	mu                 sync.Mutex
+	assemblies         map[pqcrypto.Hash]*snapshotAssembly
+	lastChunkRecv      time.Time
+	lastChunkPeer      pqcrypto.Hash
 	applying           bool
 	syncRequestedUntil time.Time
+	peerRequestedUntil map[pqcrypto.Hash]time.Time
 	peerSending        map[pqcrypto.Hash]bool
-	peerLastSent    map[pqcrypto.Hash]time.Time
-	cache           *cachedCompressedSnapshot
-	sendSem         chan struct{}
-	chunkSize       int // defaults to SnapshotChunkBytes; overridable in tests
-	sendCooldown    time.Duration
-	cacheTTL        time.Duration
-	maxUncompressed int64
+	peerLastSent       map[pqcrypto.Hash]time.Time
+	cache              *cachedCompressedSnapshot
+	sendSem            chan struct{}
+	chunkSize          int // defaults to SnapshotChunkBytes; overridable in tests
+	sendCooldown       time.Duration
+	cacheTTL           time.Duration
+	maxUncompressed    int64
 }
 
 func newSnapshotSyncState() *snapshotSyncState {
 	return &snapshotSyncState{
-		assemblies:      make(map[pqcrypto.Hash]*snapshotAssembly),
-		peerSending:     make(map[pqcrypto.Hash]bool),
-		peerLastSent:    make(map[pqcrypto.Hash]time.Time),
-		sendSem:         make(chan struct{}, maxConcurrentSnapshotSends),
-		chunkSize:       SnapshotChunkBytes,
-		sendCooldown:    snapshotSendCooldown,
-		cacheTTL:        snapshotCacheTTL,
-		maxUncompressed: MaxSnapshotUncompressedBytes,
+		assemblies:         make(map[pqcrypto.Hash]*snapshotAssembly),
+		peerRequestedUntil: make(map[pqcrypto.Hash]time.Time),
+		peerSending:        make(map[pqcrypto.Hash]bool),
+		peerLastSent:       make(map[pqcrypto.Hash]time.Time),
+		sendSem:            make(chan struct{}, maxConcurrentSnapshotSends),
+		chunkSize:          SnapshotChunkBytes,
+		sendCooldown:       snapshotSendCooldown,
+		cacheTTL:           snapshotCacheTTL,
+		maxUncompressed:    MaxSnapshotUncompressedBytes,
 	}
 }
 
@@ -308,13 +311,22 @@ func (n *Node) snapshotSyncBusy() bool {
 	applying := n.snapSync.applying
 	lastRecv := n.snapSync.lastChunkRecv
 	lastPeer := n.snapSync.lastChunkPeer
-	hasAsm := len(n.snapSync.assemblies) > 0
+	makingProgress := false
+	for _, asm := range n.snapSync.assemblies {
+		if asm.lastPeerID == lastPeer {
+			elapsed := time.Since(asm.createdAt)
+			if elapsed < 15*time.Second || asm.totalGot >= uint64(elapsed.Seconds())*32*1024 {
+				makingProgress = true
+			}
+			break
+		}
+	}
 	n.snapSync.mu.Unlock()
 
 	if applying {
 		return true
 	}
-	if hasAsm && !lastRecv.IsZero() && !lastPeer.IsZero() && time.Since(lastRecv) < 8*time.Second {
+	if makingProgress && !lastRecv.IsZero() && !lastPeer.IsZero() && time.Since(lastRecv) < 8*time.Second {
 		n.mu.RLock()
 		_, peerStillConnected := n.peers[lastPeer]
 		n.mu.RUnlock()
@@ -358,7 +370,7 @@ func (n *Node) incompleteSnapshotResumeInfo() (pqcrypto.Hash, []uint32) {
 		if asm.received == 0 || asm.received >= asm.totalChunks {
 			continue
 		}
-		if best == nil || asm.height > best.height {
+		if best == nil || asm.received > best.received || (asm.received == best.received && asm.updatedAt.After(best.updatedAt)) {
 			best = asm
 		}
 	}
@@ -581,9 +593,17 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		n.snapSync.mu.Unlock()
 		return
 	}
-	// Reject unsolicited snapshot chunks unless a sync request window is active or this SnapshotID is already being resumed.
+	// Reject unsolicited snapshot chunks unless a sync request window is active for this peer
+	// (or a legacy global window is set with no per-peer tracking) or this SnapshotID is already being resumed.
+	for pid, exp := range n.snapSync.peerRequestedUntil {
+		if now.After(exp) {
+			delete(n.snapSync.peerRequestedUntil, pid)
+		}
+	}
 	_, existingAsm := n.snapSync.assemblies[key]
-	if !existingAsm && now.After(n.snapSync.syncRequestedUntil) {
+	peerAllowed := now.Before(n.snapSync.peerRequestedUntil[from]) ||
+		(len(n.snapSync.peerRequestedUntil) == 0 && now.Before(n.snapSync.syncRequestedUntil))
+	if !existingAsm && !peerAllowed {
 		n.snapSync.mu.Unlock()
 		return
 	}
@@ -603,12 +623,12 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			}
 		}
 		if len(n.snapSync.assemblies) >= maxConcurrentSnapshotAssemblies {
-			// Evict the oldest/lowest-height assembly from another peer when a strictly higher snapshot arrives.
+			// Only evict a stalled assembly from another peer — never trust unauthenticated chunk.Height for eviction priority.
 			var evictKey pqcrypto.Hash
 			var evictAsm *snapshotAssembly
 			for k, a := range n.snapSync.assemblies {
-				if chunk.Height > a.height {
-					if evictAsm == nil || a.height < evictAsm.height || (a.height == evictAsm.height && a.updatedAt.Before(evictAsm.updatedAt)) {
+				if now.Sub(a.updatedAt) >= 15*time.Second {
+					if evictAsm == nil || a.updatedAt.Before(evictAsm.updatedAt) {
 						evictKey = k
 						evictAsm = a
 					}
@@ -628,6 +648,7 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			totalChunks: chunk.TotalChunks,
 			totalBytes:  chunk.TotalBytes,
 			chunks:      make([][]byte, chunk.TotalChunks),
+			createdAt:   now,
 			updatedAt:   now,
 		}
 		n.snapSync.assemblies[key] = asm
@@ -665,7 +686,6 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		asm.updatedAt = now
 		n.snapSync.lastChunkRecv = now
 		n.snapSync.lastChunkPeer = from
-		n.snapSync.syncRequestedUntil = now.Add(2 * time.Minute)
 	}
 
 	if asm.received == asm.totalChunks {

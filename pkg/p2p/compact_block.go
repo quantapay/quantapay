@@ -43,9 +43,24 @@ type CompactBlockTxResp struct {
 }
 
 const (
-	maxPendingCompactPerPeer = 4
-	compactFallbackDelay     = 500 * time.Millisecond
+	maxPendingCompactPerPeer   = 4
+	compactFallbackDelay       = 500 * time.Millisecond
+	maxCompactTxRespBatchBytes = 8 << 20 // 8 MiB batch ceiling (well below MaxCompactTxRespPayloadBytes = 16 MiB)
 )
+
+func estimateZKTxWireBytes(tx *zkpool.ZKTransaction) int {
+	if tx == nil {
+		return 0
+	}
+	sz := 1024 + len(tx.ProofBytes)
+	sz += (len(tx.Nullifiers) + len(tx.AnchorRoots) + len(tx.OutCommitments)) * 32
+	for _, note := range tx.EncryptedNotes {
+		if note != nil {
+			sz += len(note.KEMCiphertext) + len(note.Ciphertext) + len(note.Nonce) + 64
+		}
+	}
+	return sz
+}
 
 type pendingCompact struct {
 	header       *zkpool.ZKBlock
@@ -320,11 +335,33 @@ func (n *Node) handleCompactTxReq(from pqcrypto.Hash, req *CompactBlockTxReq) {
 	n.mu.RLock()
 	pc := n.peers[from]
 	n.mu.RUnlock()
-	if pc != nil {
+	if pc == nil || len(indices) == 0 {
+		return
+	}
+	batchStart := 0
+	batchBytes := 0
+	for i := 0; i < len(indices); i++ {
+		txBytes := estimateZKTxWireBytes(txs[i])
+		if i > batchStart && batchBytes+txBytes > maxCompactTxRespBatchBytes {
+			if err := pc.sendTyped(MsgZKBlockTxResp, 0, &CompactBlockTxResp{
+				BlockDigest: req.BlockDigest,
+				Indices:     indices[batchStart:i],
+				Txs:         txs[batchStart:i],
+				IsProposal:  req.IsProposal,
+			}, &n.wire); err != nil {
+				log.Printf("[p2p] Failed sending compact block missing txs batch to %s: %v", pc.id.Short(), err)
+				return
+			}
+			batchStart = i
+			batchBytes = 0
+		}
+		batchBytes += txBytes
+	}
+	if batchStart < len(indices) {
 		if err := pc.sendTyped(MsgZKBlockTxResp, 0, &CompactBlockTxResp{
 			BlockDigest: req.BlockDigest,
-			Indices:     indices,
-			Txs:         txs,
+			Indices:     indices[batchStart:],
+			Txs:         txs[batchStart:],
 			IsProposal:  req.IsProposal,
 		}, &n.wire); err != nil {
 			log.Printf("[p2p] Failed sending compact block missing txs to %s: %v", pc.id.Short(), err)

@@ -171,8 +171,20 @@ func Start(cfg Config) (*Daemon, error) {
 		return nil, err
 	}
 	startedOK := false
+	var closePool *zkpool.ZKPool
+	var closeDir *directory.Registry
+	var closeStake *staking.Registry
 	defer func() {
 		if !startedOK {
+			if closeStake != nil {
+				_ = closeStake.CloseDiskStore()
+			}
+			if closeDir != nil {
+				_ = closeDir.CloseDiskStore()
+			}
+			if closePool != nil {
+				_ = closePool.CloseDiskStore()
+			}
 			_ = store.Close()
 		}
 	}()
@@ -454,6 +466,7 @@ func Start(cfg Config) (*Daemon, error) {
 		_ = kvStore.Close()
 		return nil, fmt.Errorf("attach disk kv store: %w", err)
 	}
+	closePool = pool
 	// Release temporary startup checkpoint/WAL output slices immediately back to the Go runtime.
 	loaded = nil
 	diskState = nil
@@ -474,6 +487,7 @@ func Start(cfg Config) (*Daemon, error) {
 		_ = pool.CloseDiskStore()
 		return nil, fmt.Errorf("attach directory_kv store: %w", err)
 	}
+	closeDir = dirReg
 	if dStats := dirReg.DiskStats(); dStats.TotalPointers > 0 || cfg.DirectoryPolicy.EnforceHandleFees {
 		log.Printf("[pqpayd] Directory DiskKV ACTIVE (pointers=%d, handles=%d, handle_fees=%v)",
 			dStats.TotalPointers, dStats.TotalHandles, cfg.DirectoryPolicy.EnforceHandleFees)
@@ -490,6 +504,7 @@ func Start(cfg Config) (*Daemon, error) {
 		_ = pool.CloseDiskStore()
 		return nil, fmt.Errorf("attach staking_kv store: %w", err)
 	}
+	closeStake = stakeReg
 	if sStats := stakeReg.DiskStats(); sStats.TotalDelegations > 0 || stakePol.MaxDelegationMultiplier > 0 || stakePol.SaturationCapBps > 0 {
 		log.Printf("[pqpayd] Staking DiskKV ACTIVE (delegations=%d, active=%d, max_del_mult=%dx, sat_cap=%.1f%%@>=%dvals)",
 			sStats.TotalDelegations, sStats.ActiveDelegations, stakePol.MaxDelegationMultiplier,
@@ -1005,7 +1020,7 @@ func (d *Daemon) applyPostCommitAuxForBlock(b *zkpool.ZKBlock) (oracleClosed boo
 func (d *Daemon) onBlockCommitted(b *zkpool.ZKBlock) {
 	d.pruneMempool(b)
 	d.pruneStateOps(b)
-	if d.pool.StrictChainID() {
+	if d.pool.StrictChainID() || !b.AppStateRoot.IsZero() {
 		preAux, _ := d.captureAuxSnapshot(false)
 		d.persistMu.Lock()
 		d.preTipAux = preAux
@@ -1138,7 +1153,7 @@ func (d *Daemon) handleRemoteSyncBatch(blocks []*zkpool.ZKBlock, hasMore bool) {
 		}
 		d.pruneMempool(b)
 		d.pruneStateOps(b)
-		if d.pool.StrictChainID() {
+		if d.pool.StrictChainID() || !b.AppStateRoot.IsZero() {
 			preAux, _ := d.captureAuxSnapshot(false)
 			d.persistMu.Lock()
 			d.preTipAux = preAux

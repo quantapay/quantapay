@@ -1438,10 +1438,18 @@ func (n *Node) handleEnvelope(from pqcrypto.Hash, env *Envelope) {
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "malformed MsgZKVoteDirect payload", false)
 			return
 		}
+		if v.Phase != zkpool.VotePhasePrevote && v.Phase != zkpool.VotePhaseCommit {
+			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "invalid vote phase in MsgZKVoteDirect", false)
+			return
+		}
+		if n.peekVoteSeen(v.VoteDigest()) {
+			return
+		}
 		if v.Sig == nil || zkpool.VerifyZKVote(&v) != nil {
 			n.recordPeerMisbehavior(from, StrikeInvalidSTARK, "forged or unsigned MsgZKVoteDirect", true)
 			return
 		}
+		n.markVoteSeen(v.VoteDigest())
 		if n.handlers.OnZKVote != nil {
 			n.handlers.OnZKVote(&v)
 		}
@@ -1747,7 +1755,9 @@ func (n *Node) RequestZKSync(afterHeight uint64) error {
 			delete(n.pendingSyncReq, id)
 		}
 	}
+	reqPeers := make([]pqcrypto.Hash, 0, len(n.peers))
 	for id := range n.peers {
+		reqPeers = append(reqPeers, id)
 		st := n.pendingSyncReq[id]
 		if now.After(st.expiresAt) {
 			st.count = 0
@@ -1760,8 +1770,12 @@ func (n *Node) RequestZKSync(afterHeight uint64) error {
 	}
 	n.mu.Unlock()
 	if n.snapSync != nil {
+		snapExp := now.Add(2 * time.Minute)
 		n.snapSync.mu.Lock()
-		n.snapSync.syncRequestedUntil = now.Add(2 * time.Minute)
+		n.snapSync.syncRequestedUntil = snapExp
+		for _, pid := range reqPeers {
+			n.snapSync.peerRequestedUntil[pid] = snapExp
+		}
 		n.snapSync.mu.Unlock()
 	}
 

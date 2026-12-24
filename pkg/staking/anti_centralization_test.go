@@ -67,7 +67,9 @@ func TestMaxDelegationMultiplierEnforcement(t *testing.T) {
 	if vals = reg.List(); vals[0].MaxDelegationAtomic != 40_000*monetary.AtomicUnitsPerCoin {
 		t.Fatalf("expected 40,000 QTP max delegation after top-up, got %d", vals[0].MaxDelegationAtomic)
 	}
-	moreReq, _ := SignDelegate(bob, valID, bobAddr, 10_000*monetary.AtomicUnitsPerCoin, 3)
+	carol, _ := pqcrypto.GenerateIdentity()
+	carolAddr := zkpool.NewZKWallet(carol).Address().Encode()
+	moreReq, _ := SignDelegate(carol, valID, carolAddr, 10_000*monetary.AtomicUnitsPerCoin, 1)
 	if _, err := reg.Delegate(moreReq, 9); err != nil {
 		t.Fatalf("delegation after self-bond top-up failed: %v", err)
 	}

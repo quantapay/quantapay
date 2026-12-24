@@ -333,15 +333,12 @@ func (r *Registry) delegateWithPoolMode(req *DelegateRequest, currentHeight uint
 		if existing.HasDelegated && req.Nonce <= existing.LastDelegateNonce {
 			return nil, fmt.Errorf("stale or replayed delegate nonce %d (must be > %d)", req.Nonce, existing.LastDelegateNonce)
 		}
+		if existing.Status == StatusUnbonding {
+			return nil, errors.New("existing delegation to this validator is UNBONDING; wait for unbonding cooldown to finish before re-delegating")
+		}
 		prevActive = existing.Status == StatusActive
 		r.settleDelegationLocked(existing, v)
-		if existing.Status == StatusUnbonding {
-			existing.AmountAtomic = effectiveAmt
-			existing.Status = StatusActive
-			existing.UnbondCompleteHeight = 0
-		} else {
-			existing.AmountAtomic += effectiveAmt
-		}
+		existing.AmountAtomic += effectiveAmt
 		existing.RewardAddress = rewardAddr
 		existing.ValidatorMoniker = v.Moniker
 		if bondVerified {

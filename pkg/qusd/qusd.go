@@ -323,12 +323,17 @@ func (e *Engine) RedeemQUSD(amountMicroQUSD, priceMicroUSD uint64, oracleStale b
 	var totalDebt uint64
 	for _, v := range e.vaults {
 		if v.DebtMicroQUSD > 0 && v.CollateralQTPAtomic > 0 {
+			// Skip underwater (< 100% CR) vaults so redeemers never receive less than $1.00/qUSD;
+			// underwater vaults must be cleared via Stability Pool liquidation.
+			if CollateralRatioBps(v.CollateralQTPAtomic, v.DebtMicroQUSD, priceMicroUSD) < 10_000 {
+				continue
+			}
 			active = append(active, v)
 			totalDebt += v.DebtMicroQUSD
 		}
 	}
 	if amountMicroQUSD > totalDebt {
-		return 0, 0, fmt.Errorf("redemption %d exceeds total system debt %d", amountMicroQUSD, totalDebt)
+		return 0, 0, fmt.Errorf("redemption %d exceeds total solvent system debt %d", amountMicroQUSD, totalDebt)
 	}
 	// Deterministic lowest-CR-first redemption order (tie-break by Owner hex).
 	sort.Slice(active, func(i, j int) bool {
@@ -355,7 +360,8 @@ func (e *Engine) RedeemQUSD(amountMicroQUSD, priceMicroUSD uint64, oracleStale b
 			return 0, 0, err
 		}
 		if needQTP > v.CollateralQTPAtomic {
-			needQTP = v.CollateralQTPAtomic
+			// Guard rounding edge at exact 100% CR: only clear debt backed by delivered collateral.
+			continue
 		}
 		v.DebtMicroQUSD -= takeDebt
 		v.CollateralQTPAtomic -= needQTP

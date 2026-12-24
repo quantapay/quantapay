@@ -121,26 +121,49 @@ func (b *RuntimeBundle) Clone() *RuntimeBundle {
 
 // CodeHash computes the canonical SHA3-256 commitment identifying this runtime version.
 func (b *RuntimeBundle) CodeHash() pqcrypto.Hash {
-	var nums [28]byte
+	var nums [120]byte
 	binary.LittleEndian.PutUint32(nums[0:4], b.Version)
 	binary.LittleEndian.PutUint64(nums[4:12], b.MinTxFee)
 	binary.LittleEndian.PutUint64(nums[12:20], b.MaxBlockGas)
 	binary.LittleEndian.PutUint64(nums[20:28], b.Policy.MaxSupply)
-	var zkByte byte
+	binary.LittleEndian.PutUint64(nums[28:36], b.Policy.InitialReward)
+	binary.LittleEndian.PutUint64(nums[36:44], b.Policy.HalvingInterval)
+	binary.LittleEndian.PutUint64(nums[44:52], b.Policy.FounderStreamEpochs)
+	binary.LittleEndian.PutUint64(nums[52:60], b.Policy.FounderShareBps)
+	binary.LittleEndian.PutUint64(nums[60:68], b.Policy.FounderMaxTotal)
+	binary.LittleEndian.PutUint64(nums[68:76], b.Policy.FeeImmediateBps)
+	binary.LittleEndian.PutUint64(nums[76:84], b.Policy.FeeVaultReleaseBps)
+	binary.LittleEndian.PutUint64(nums[84:92], b.Policy.RewardBatchEpochBlocks)
+	binary.LittleEndian.PutUint64(nums[92:100], b.Policy.RewardBatchActivationHeight)
+	binary.LittleEndian.PutUint64(nums[100:108], b.Policy.FounderVestingStartHeight)
+	binary.LittleEndian.PutUint32(nums[108:112], uint32(b.Crypto.ActiveSTARKVersion))
 	if b.ZeroKnowledgeMode {
-		zkByte = 1
+		nums[112] = 1
 	}
 	parts := [][]byte{
-		nums[:],
+		nums[:113],
 		[]byte(b.Name),
-		{zkByte},
 		b.PolicyHookBytecode,
 	}
 	for _, a := range b.Crypto.SigAlgorithms {
-		parts = append(parts, []byte{a.ID}, []byte(a.Name))
+		var flags byte
+		if a.PostQuantum {
+			flags |= 1
+		}
+		if a.Active {
+			flags |= 2
+		}
+		parts = append(parts, []byte{a.ID, flags}, []byte(a.Name))
 	}
 	for _, a := range b.Crypto.KEMAlgorithms {
-		parts = append(parts, []byte{a.ID}, []byte(a.Name))
+		var flags byte
+		if a.PostQuantum {
+			flags |= 1
+		}
+		if a.Active {
+			flags |= 2
+		}
+		parts = append(parts, []byte{a.ID, flags}, []byte(a.Name))
 	}
 	return pqcrypto.HashDomain("pqpay.runtime.bundle.v3", parts...)
 }

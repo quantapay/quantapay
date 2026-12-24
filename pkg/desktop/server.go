@@ -122,6 +122,9 @@ func Start(cfg Config) (*Server, error) {
 		s.proxyClient = &http.Client{
 			Transport: tr,
 			Timeout:   30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		}
 	}
 
