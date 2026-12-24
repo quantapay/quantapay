@@ -105,8 +105,9 @@ func (f *feeMarketState) ObserveBlock(blockTxs int, baseMinFee uint64) uint64 {
 	if baseMinFee == 0 {
 		return f.dynamicFee
 	}
-	maxFee := baseMinFee * maxFeeMultiplier
-	if maxFee < baseMinFee {
+	hi, lo := bits.Mul64(baseMinFee, maxFeeMultiplier)
+	maxFee := lo
+	if hi != 0 {
 		maxFee = ^uint64(0)
 	}
 	target := f.targetBlockTxs

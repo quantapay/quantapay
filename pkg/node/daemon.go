@@ -923,6 +923,9 @@ func (d *Daemon) persistBlock(b *zkpool.ZKBlock) {
 	}
 	d.persistMu.Lock()
 	defer d.persistMu.Unlock()
+	if d.hasCheckpoint && b.Height <= d.lastCheckpointHeight {
+		return
+	}
 	if !d.hasCheckpoint || b.Height >= d.lastCheckpointHeight+storage.DefaultCheckpointInterval {
 		st := &storage.DiskState{
 			Pool:          d.pool.Snapshot(),

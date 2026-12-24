@@ -690,7 +690,6 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 			n.recordPeerMisbehavior(from, StrikeInvalidFrame, "inconsistent snapshot chunk metadata", false)
 			return
 		}
-		asm.lastPeerID = from
 	}
 
 	addedNew := false
@@ -711,6 +710,9 @@ func (n *Node) handleSnapshotChunk(from pqcrypto.Hash, rawPayload json.RawMessag
 		addedNew = true
 	}
 	if addedNew {
+		if peerAllowed {
+			asm.lastPeerID = from
+		}
 		asm.updatedAt = now
 		n.snapSync.lastChunkRecv = now
 		n.snapSync.lastChunkPeer = from

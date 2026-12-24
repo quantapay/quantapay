@@ -322,8 +322,6 @@ func (p *ZKPool) pendingRewardsRootAfterPlanLocked(proposerID pqcrypto.Hash, pla
 	}
 	if plan.flushVal || plan.nextValPend > 0 {
 		ids[proposerID] = struct{}{}
-	} else {
-		delete(ids, proposerID)
 	}
 	out := make([]PendingValidatorReward, 0, len(ids))
 	for id := range ids {

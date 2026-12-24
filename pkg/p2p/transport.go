@@ -319,8 +319,14 @@ func readEnvelopeMax(r io.Reader, maxBytes int) (*Envelope, error) {
 				}
 			}
 			if mt, ok := sniffJSONEnvelopeType(peek[:peekLen]); ok {
-				if limit := payloadLimitFor(mt); int(n) > limit {
-					return nil, oversizedFrameError{msgType: mt, size: int(n), limit: limit}
+				if limit := payloadLimitFor(mt); limit > 0 {
+					maxLen := limit + 128
+					if maxLen > MaxFrameBytes {
+						maxLen = MaxFrameBytes
+					}
+					if int(n) > maxLen {
+						return nil, oversizedFrameError{msgType: mt, size: int(n), limit: limit}
+					}
 				}
 			} else {
 				return nil, oversizedFrameError{msgType: 0, size: int(n), limit: MaxVotePayloadBytes}

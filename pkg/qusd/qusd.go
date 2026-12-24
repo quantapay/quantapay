@@ -285,7 +285,15 @@ func (e *Engine) LiquidateVault(targetOwner pqcrypto.Hash, priceMicroUSD uint64)
 	var burnedSum, creditedSum uint64
 	for idx, p := range depositors {
 		var burnShare, gainShare uint64
-		if idx == len(depositors)-1 {
+		if debtToClear == poolTotal {
+			burnShare = p.DepositMicroQUSD
+			if idx == len(depositors)-1 {
+				gainShare = collatSeized - creditedSum
+			} else {
+				hiG, loG := bits.Mul64(collatSeized, p.DepositMicroQUSD)
+				gainShare, _ = bits.Div64(hiG, loG, poolTotal)
+			}
+		} else if idx == len(depositors)-1 {
 			burnShare = debtToClear - burnedSum
 			gainShare = collatSeized - creditedSum
 		} else {
@@ -301,6 +309,21 @@ func (e *Engine) LiquidateVault(targetOwner pqcrypto.Hash, priceMicroUSD uint64)
 		p.EarnedCollateralAtomic += gainShare
 		burnedSum += burnShare
 		creditedSum += gainShare
+	}
+	if burnedSum < debtToClear {
+		rem := debtToClear - burnedSum
+		for _, p := range depositors {
+			if rem == 0 {
+				break
+			}
+			take := rem
+			if take > p.DepositMicroQUSD {
+				take = p.DepositMicroQUSD
+			}
+			p.DepositMicroQUSD -= take
+			burnedSum += take
+			rem -= take
+		}
 	}
 
 	delete(e.vaults, targetOwner)
